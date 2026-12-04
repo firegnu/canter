@@ -54,6 +54,9 @@ pub(crate) mod account;
 #[path = "doctor.rs"]
 pub(crate) mod doctor;
 
+#[path = "directories.rs"]
+mod directories;
+
 pub(crate) struct App {
     pub remote: Option<Arc<crate::remote::Remote>>,
     pub instance: String,
@@ -327,6 +330,7 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
     let image_body_limit = (MAX_INPUT_IMAGE_BYTES as usize).div_ceil(3) * 4 + 2 * 1024 * 1024;
     Router::new()
         .route(routes::INFO, get(info))
+        .route(routes::DIRECTORIES, get(directories::list))
         .route(routes::DOCTOR, get(doctor::handle))
         .route(routes::RUNNING_TURNS, get(running_turns))
         .route(routes::FOLDER_TRUST, get(folder_trust).post(trust_folder))
@@ -521,6 +525,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         home: Some(app.session_environment.home.clone()),
         features: Some(vec![
             "workspaceQueries".into(),
+            "directoryListing".into(),
             "untrackedDiff".into(),
             "imageData".into(),
             "optionalSessionEnv".into(),
