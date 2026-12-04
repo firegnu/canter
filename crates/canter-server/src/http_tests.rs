@@ -12,6 +12,9 @@ mod image_data;
 #[path = "workspace_tests.rs"]
 mod workspace;
 
+#[path = "directories_tests.rs"]
+mod directories;
+
 #[tokio::test]
 async fn account_status_lists_empty_accounts_and_rejects_unsupported_provider() {
     let test = BtwTest::new().await;

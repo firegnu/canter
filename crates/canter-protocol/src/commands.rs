@@ -45,6 +45,7 @@ pub mod routes {
     pub const MEMORIES: &str = "/v1/sessions/{id}/memories";
     pub const MEMORY_DELETE: &str = "/v1/sessions/{id}/memories/delete";
     pub const INFO: &str = "/v1/info";
+    pub const DIRECTORIES: &str = "/v1/directories";
     pub const DOCTOR: &str = "/v1/doctor";
     pub const RUNNING_TURNS: &str = "/v1/runningTurns";
     pub const FOLDER_TRUST: &str = "/v1/folderTrust";
@@ -320,6 +321,26 @@ pub struct InfoResponse {
     pub server_version: String,
     pub protocol_version: u32,
     pub sessions: Vec<SessionSummary>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct DirectoryListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct DirectoryEntry {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct DirectoryListResponse {
+    pub path: String,
+    pub entries: Vec<DirectoryEntry>,
+    pub truncated: bool,
 }
 
 /// GET /v1/models. The configured catalog is returned in full.

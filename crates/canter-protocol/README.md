@@ -174,7 +174,7 @@ No API-key, device-code, or externally supplied token login variant is exposed.
 `InfoResponse` 的字段：
 
 - `features`：可选字符串数组，每项是一项扩展能力（如 `review`、`addDirectories`、
-  `managedClients`、`subagentTools`、`workspaceQueries`）。本版服务端总是给出；旧服务端省略或为 null，
+  `managedClients`、`subagentTools`、`workspaceQueries`、`directoryListing`）。本版服务端总是给出；旧服务端省略或为 null，
   客户端缺少某项时不调用对应接口，按各节写的旧服务端行为处理。
 - `instance`：运行中服务端的实例标识，与 `server.json` 的 `instance` 一致；重启后改变，用于判断是否连回同一服务端。
 - `home`：passwd 中服务端用户的 HOME，供客户端缩写服务端路径。这两个字段在旧服务端可省略/null，本版总是返回；`home` 不随会话的 `env` 或配置覆盖改变。
@@ -823,3 +823,26 @@ documented in `docs/DESIGN.md` under P2-30.
 先遍历 cwd（相对路径），再按顺序遍历 `additionalDirectories`（绝对路径）；目录 label 以 `/` 结尾。每个目录分别最多 10,000 项，合计可超过 10,000，某个目录超限后仍继续下一个目录；这是保留原有候选及超限表现的明确约定。忽略规则、名字顺序、不跟随符号链接、跳过版本控制目录及不能输入的名字均与原终端遍历一致。`truncated` 累计表示至少一个目录超限；最后一批 `done:true`，可以没有 entries。失败的结束批次带可选 `error`；流在 `done:true` 之前断开应视为失败，不把残缺结果当完整列表。不提供游标或重放；一次请求只遍历一次，关闭响应取消遍历。客户端保留原来的过滤和排序算法。
 
 为了让 `ignore` 库的进程级 HOME/XDG/git 配置发现严格使用会话环境，服务端以内部 worker 运行原遍历代码，并流式转发结果；不会修改常驻服务端的进程环境。原有文件路径输入等协议不变。本组是 canter 的窄查询扩展，和 Codex 的 `fuzzyFileSearch`、`gitDiffToRemote`、`review/start` 不同：canter 在客户端筛选文件，在当前会话提交普通审查输入，不增加通用命令执行或文件读写接口。
+
+## 列目录（P2-312）
+
+`GET /v1/info` 的 `features` 含 `directoryListing` 时，客户端可在创建会话前调用 `GET /v1/directories?path=<路径>` 逐层选择工作目录。接口沿用服务端已有认证，查询只读，无需会话 ID。
+
+`path` 省略、为空字符串或等于 `~` 时，列出 `/v1/info.home`。以 `~/` 开头的路径按此 HOME 展开，其余路径必须是绝对路径。服务端仅做字面展开并去掉末尾多余的 `/`，根目录保留为 `/`。例如，若 HOME 是 `/home/dev`，请求 `?path=~/projects/` 的响应可以是：
+
+```json
+{"path":"/home/dev/projects","entries":[{"name":"demo","path":"/home/dev/projects/demo"}],"truncated":false}
+```
+
+`path` 是本次列出的目录；每项的 `name` 是直接子目录名，`path` 是在顶层路径后拼上该名字的完整路径，可直接用于下一次查询。隐藏目录照列，由客户端选择是否显示。指向目录的符号链接保留链接自身的路径。文件、指向文件的链接、断链、无法读取元数据的项和非 UTF-8 名字均跳过。按名字的 UTF-8 字节序升序返回前 1000 项，仅在合格项超过 1000 时 `truncated` 为 true。
+
+目录读取在阻塞线程执行，整次查询限时 5 秒。错误响应沿用 `{code, message}`：
+
+| 情况 | HTTP | code | message |
+| --- | --- | --- | --- |
+| 相对路径或 `~user` | 400 | `invalid_request` | `path must be absolute` |
+| 目录不存在 | 400 | `invalid_request` | `directory not found` |
+| 路径不是目录 | 400 | `invalid_request` | `not a directory` |
+| 没有读取权限 | 400 | `invalid_request` | `permission denied` |
+| 查询超时 | 500 | `internal` | `listing directory timed out` |
+| 其他读取失败 | 500 | `internal` | `server operation failed` |
