@@ -405,6 +405,7 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .method_not_allowed_fallback(|| async { ApiError::invalid() })
         .with_state(app)
         .merge(accounts)
+        .layer(tower_http::compression::CompressionLayer::new())
 }
 
 async fn goal(

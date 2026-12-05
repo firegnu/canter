@@ -86,6 +86,15 @@ canter remote token remove <客户端名>
 或无法读取的原因；不显示令牌和摘要。TCP 连接开启 keepalive（空闲 30 秒、间隔 10 秒、3 次探测）。
 替换进程沿用原来的服务端锁交接顺序：旧进程关闭 TCP 监听后释放锁，新进程再绑定同一端口。
 
+### 响应压缩（P2-315）
+
+客户端发送 `Accept-Encoding: gzip` 时，服务端对至少 32 字节的 JSON、文本等可压缩响应使用 gzip。
+压缩后的响应带 `Content-Encoding: gzip`，省略 `Content-Length`。未发送该请求头时，响应正文照旧以原始字节传输。
+Unix socket 和已认证的 TCP 请求遵循同一规则，TCP 认证失败的 401 响应不压缩。
+
+所有 `text/event-stream` 事件流均不压缩，以便逐条交付事件和心跳。新增流式事件接口必须使用这个 content-type。
+服务端不支持压缩的请求体。
+
 ### Accounts (P2-203)
 
 `info.features` includes `accounts`. Account commands use the local Unix socket;

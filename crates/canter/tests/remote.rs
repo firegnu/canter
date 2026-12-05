@@ -9,6 +9,9 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::process::Command;
 
+#[path = "support/response_compression.rs"]
+mod response_compression;
+
 struct Server {
     root: tempfile::TempDir,
     child: tokio::process::Child,
@@ -137,12 +140,16 @@ impl Server {
     }
 
     async fn create(&self) -> String {
+        self.create_in(self.root.path(), json!({})).await
+    }
+
+    async fn create_in(&self, cwd: &Path, env: Value) -> String {
         let response = self
             .local
             .post("http://localhost/v1/sessions")
             .json(&json!({
-                "cwd":self.root.path(), "model":"fake", "approvalPolicy":"alwaysAsk",
-                "clientName":"test", "env":{}, "restrictedMode":true
+                "cwd":cwd, "model":"fake", "approvalPolicy":"alwaysAsk",
+                "clientName":"test", "env":env, "restrictedMode":true
             }))
             .send()
             .await
@@ -1306,8 +1313,7 @@ async fn named_clients_connect_to_tcp_without_starting_a_local_server() {
     server.stop().await;
 }
 
-#[tokio::test]
-async fn remote_exec_with_different_commit_runs_and_continues_without_version_warning() {
+async fn server_with_model() -> (Server, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let router = axum::Router::new().route("/v1/chat/completions", axum::routing::post(|| async {
@@ -1318,6 +1324,12 @@ async fn remote_exec_with_different_commit_runs_and_continues_without_version_wa
         axum::serve(listener, router).await.unwrap();
     });
     let server = Server::configured(Some(json!(true)), Some(format!("http://{address}/v1"))).await;
+    (server, model)
+}
+
+#[tokio::test]
+async fn remote_exec_with_different_commit_runs_and_continues_without_version_warning() {
+    let (server, model) = server_with_model().await;
     // Keep the real session/SSE flow, but advertise a different build of the same protocol.
     let token = server.token("client").await;
     let mut info: Value = server
