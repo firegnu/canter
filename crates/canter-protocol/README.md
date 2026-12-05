@@ -174,7 +174,7 @@ No API-key, device-code, or externally supplied token login variant is exposed.
 `InfoResponse` 的字段：
 
 - `features`：可选字符串数组，每项是一项扩展能力（如 `review`、`addDirectories`、
-  `managedClients`、`subagentTools`、`workspaceQueries`、`directoryListing`）。本版服务端总是给出；旧服务端省略或为 null，
+  `managedClients`、`subagentTools`、`workspaceQueries`、`directoryListing`、`directoryDetails`、`directorySearch`、`directoryCreate`）。本版服务端总是给出；旧服务端省略或为 null，
   客户端缺少某项时不调用对应接口，按各节写的旧服务端行为处理。
 - `instance`：运行中服务端的实例标识，与 `server.json` 的 `instance` 一致；重启后改变，用于判断是否连回同一服务端。
 - `home`：passwd 中服务端用户的 HOME，供客户端缩写服务端路径。这两个字段在旧服务端可省略/null，本版总是返回；`home` 不随会话的 `env` 或配置覆盖改变。
@@ -846,3 +846,41 @@ documented in `docs/DESIGN.md` under P2-30.
 | 没有读取权限 | 400 | `invalid_request` | `permission denied` |
 | 查询超时 | 500 | `internal` | `listing directory timed out` |
 | 其他读取失败 | 500 | `internal` | `server operation failed` |
+
+### 目录详情（P2-313，`directoryDetails`）
+
+`GET /v1/directories` 在顶层和每个子目录项都返回 `git`。客户端只需确认所选目录的 git 信息时可传 `entries=false`。服务端检查路径是目录，读取其 git 信息，跳过子项枚举，返回 `entries: []` 和 `truncated: false`。省略 `entries` 等同于 `entries=true`。
+
+```json
+{"path":"/home/dev/projects","git":null,"entries":[{"name":"demo","path":"/home/dev/projects/demo","git":{"kind":"repository","branch":"main"},"readable":true,"symlink":false,"hasSubdirectories":false}],"truncated":false}
+```
+
+- `git` 只看这个目录自己的 `.git`，仓库内的普通子目录返回 `null`。`.git` 是目录时，`kind` 为 `repository`。若它是含 `gitdir: <路径>` 的文件，相对路径从当前目录算起。目标 gitdir 内有 `commondir` 文件时为 `worktree`，否则为 `submodule`。无法识别或读取的指针返回 `git: null`。
+- `branch` 取自 gitdir 的 `HEAD`。本地分支去掉 `refs/heads/`，detached HEAD 返回提交名的前 7 位。`HEAD` 读不了或无法识别时保留 `kind`，返回 `branch: null`。服务端直接读 git 元数据，无需启动 git 进程。`.git` 指针和 `HEAD` 只读取不超过 64 KiB 的普通文件，超限按读取失败处理。
+- `readable` 表示能否打开该目录列举内容。`symlink` 表示这一项本身是指向目录的符号链接。链接保留自己的名字和路径，其余详情取自目标目录。
+- `hasSubdirectories` 表示是否至少有一个非隐藏子目录，指向目录的符号链接也算。以 `.` 开头的项（含 `.git`）在这项判断中跳过。每个目录最多检查 1000 项，找到一个即返回 `true`，查完整个目录仍未找到才返回 `false`。读不了、查到上限仍有剩余项，或本次请求的 2 秒探查预算已用尽时返回 `null`。
+
+### 在 HOME 下找目录（P2-313，`directorySearch`）
+
+`GET /v1/directories/search?q=<字>` 从服务端的 `/v1/info.home` 向下搜索。只按目录名做不分大小写的子串匹配。`q` 去掉首尾空白后为空时返回 HTTP 400、`invalid_request`、`query must not be empty`。
+
+HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_modules`、`target`、`__pycache__` 和第 1 层的 `Library` 整棵跳过。指向目录的符号链接、带有 `.git` 目录或文件的仓库均可命中，搜索到此为止。
+
+响应为 `{query, entries, truncated, incomplete}`，`query` 是去掉首尾空白的查询，每项字段同目录详情。仓库在前，同组内先按层数从浅到深，再按完整路径的 UTF-8 字节序排列。命中超过 50 项时仅回前 50 项，并设 `truncated: true`。搜索 3 秒截止，超时返回已找到的结果并设 `incomplete: true`。截止后不再探查命中项的子目录，`hasSubdirectories` 可为 `null`。两个标记分别判断。文件系统操作在阻塞线程执行，整个请求最多等待 5 秒，超过时返回 HTTP 500、`internal`、`searching directories timed out`。
+
+### 新建一层空目录（P2-313，`directoryCreate`）
+
+`POST /v1/directories` 接受 JSON `{"path":"~/projects/demo"}`，在已有父目录下新建最后一层空目录，权限受服务端进程的 umask 控制。成功返回 HTTP 200 和展开后的完整路径，例如 `{"path":"/home/dev/projects/demo"}`。
+
+`path` 必填且不能为空。绝对路径、`~`、`~/` 和末尾的 `/` 按列目录规则处理，保留符号链接路径。任一段为 `.` 或 `..` 时直接拒绝。错误响应沿用 `{code, message}`。
+
+| 情况 | HTTP | code | message |
+| --- | --- | --- | --- |
+| 相对路径、`~user` 或空字符串 | 400 | `invalid_request` | `path must be absolute` |
+| 有 `.` 或 `..` 段、含 NUL、名字过长 | 400 | `invalid_request` | `invalid directory name` |
+| 父目录不存在 | 400 | `invalid_request` | `parent directory not found` |
+| 父路径不是目录 | 400 | `invalid_request` | `not a directory` |
+| 同名目录或文件已存在 | 409 | `conflict` | `already exists` |
+| 没有权限 | 400 | `invalid_request` | `permission denied` |
+| 创建超时（5 秒） | 500 | `internal` | `creating directory timed out` |
+| 其他创建失败 | 500 | `internal` | `server operation failed` |

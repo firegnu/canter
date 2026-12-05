@@ -1,5 +1,6 @@
 use super::*;
 mod git;
+pub(super) use git::branch_from_head;
 mod review;
 #[cfg(test)]
 mod review_tests;

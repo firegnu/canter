@@ -5435,6 +5435,12 @@
             "string",
             "null"
           ]
+        },
+        "entries": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       }
     },
@@ -5443,6 +5449,16 @@
       "properties": {
         "path": {
           "type": "string"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "entries": {
           "type": "array",
@@ -5460,6 +5476,31 @@
         "truncated"
       ]
     },
+    "DirectoryGit": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/DirectoryGitKind"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "DirectoryGitKind": {
+      "type": "string",
+      "enum": [
+        "repository",
+        "worktree",
+        "submodule"
+      ]
+    },
     "DirectoryEntry": {
       "type": "object",
       "properties": {
@@ -5468,10 +5509,93 @@
         },
         "path": {
           "type": "string"
+        },
+        "git": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DirectoryGit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "readable": {
+          "type": "boolean"
+        },
+        "symlink": {
+          "type": "boolean"
+        },
+        "hasSubdirectories": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [
         "name",
+        "path",
+        "readable",
+        "symlink"
+      ]
+    },
+    "DirectorySearchParams": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "q"
+      ]
+    },
+    "DirectorySearchResponse": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DirectoryEntry"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query",
+        "entries",
+        "truncated",
+        "incomplete"
+      ]
+    },
+    "DirectoryCreateParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "DirectoryCreateResponse": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
         "path"
       ]
     },

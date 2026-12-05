@@ -330,7 +330,11 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
     let image_body_limit = (MAX_INPUT_IMAGE_BYTES as usize).div_ceil(3) * 4 + 2 * 1024 * 1024;
     Router::new()
         .route(routes::INFO, get(info))
-        .route(routes::DIRECTORIES, get(directories::list))
+        .route(
+            routes::DIRECTORIES,
+            get(directories::list).post(directories::create),
+        )
+        .route(routes::DIRECTORY_SEARCH, get(directories::search))
         .route(routes::DOCTOR, get(doctor::handle))
         .route(routes::RUNNING_TURNS, get(running_turns))
         .route(routes::FOLDER_TRUST, get(folder_trust).post(trust_folder))
@@ -526,6 +530,9 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         features: Some(vec![
             "workspaceQueries".into(),
             "directoryListing".into(),
+            "directoryDetails".into(),
+            "directorySearch".into(),
+            "directoryCreate".into(),
             "untrackedDiff".into(),
             "imageData".into(),
             "optionalSessionEnv".into(),
