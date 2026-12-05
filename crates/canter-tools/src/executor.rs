@@ -78,6 +78,10 @@ pub trait Executor: Send + Sync {
         self.is_readonly_shell(command)
     }
     async fn resolve_path(&self, path: &Path, cancel: &CancellationToken) -> io::Result<PathBuf>;
+    /// Resolve a workspace query path on a blocking thread, including a missing tail.
+    fn resolve_workspace_file(&self, _path: &Path) -> io::Result<PathBuf> {
+        Err(io::Error::other("workspace files require a local executor"))
+    }
     /// Validate a file change before reading its original bytes for a diff.
     async fn resolve_write_path(
         &self,
@@ -464,6 +468,44 @@ impl Executor for LocalExecutor {
         .await
         .map_err(io::Error::other)??;
         check_cancel(cancel)?;
+        Ok(resolved)
+    }
+
+    fn resolve_workspace_file(&self, path: &Path) -> io::Result<PathBuf> {
+        let mut protected = self.protected_paths.clone();
+        if let Some(sandbox) = &self.sandbox {
+            let sandbox = sandbox.lock().unwrap();
+            let sandbox = sandbox.as_ref().map_err(|e| io::Error::other(e.clone()))?;
+            protected.extend_from_slice(sandbox.unreadable_paths());
+        }
+        let protected = prepare_protected_paths(protected)?;
+        let check = |path: &Path| {
+            if self.sandbox.is_none() {
+                return check_protected(path, &protected);
+            }
+            if protected
+                .iter()
+                .any(|p| crate::sandbox::within_private(path, p))
+            {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "protected path",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        // No exceptions for model-managed memory inside the private state directory.
+        let resolved = resolve_target_checked(path, check).map_err(|e| {
+            // The file tools distinguish dangling links for writes. A read of one
+            // reports the filesystem error for its missing target.
+            if e.kind() == io::ErrorKind::InvalidInput {
+                path.canonicalize().err().unwrap_or(e)
+            } else {
+                e
+            }
+        })?;
+        check(&resolved)?;
         Ok(resolved)
     }
 

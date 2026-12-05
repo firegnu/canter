@@ -840,6 +840,13 @@ impl Tools {
         self.executor.sandbox_scope()
     }
 
+    pub fn resolve_workspace_file(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.executor.resolve_workspace_file(path)
+    }
+
     pub fn definition(&self, tool: Tool) -> ToolDefinition {
         let mut definition = tool.definition();
         if tool == Tool::Shell && self.executor.sandbox_enabled() {

@@ -41,6 +41,222 @@ async fn get(test: &BtwTest, url: String) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn workspace_file_reads_a_range_from_the_session_cwd() {
+    let test = BtwTest::new().await;
+    let cwd = test.root.path();
+    let created = session(&test, cwd).await;
+    let path = cwd.join("notes.txt");
+    fs::write(&path, "one\ntwo\nthree").unwrap();
+    let response = test
+        .client
+        .get(format!(
+            "{}/workspace/file?path=./notes.txt&startLine=2&endLine=2",
+            test.url(&created.session.id)
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap(),
+        json!({
+            "path":path, "text":"two\n", "startLine":2, "endLine":2,
+            "totalLines":3, "totalBytes":13, "truncated":false, "binary":false
+        })
+    );
+    let base = format!(
+        "{}/workspace/file?path=notes.txt",
+        test.url(&created.session.id)
+    );
+    for (query, text, end) in [
+        ("&startLine=2", "two\nthree", Some(3)),
+        ("&endLine=1", "one\n", Some(1)),
+        ("&startLine=4", "", None),
+    ] {
+        let value = get(&test, format!("{base}{query}")).await;
+        assert_eq!(value["text"], text);
+        assert_eq!(value["endLine"], json!(end));
+        assert_eq!(value["truncated"], false);
+    }
+    for query in ["&startLine=0", "&startLine=3&endLine=2"] {
+        let response = test
+            .client
+            .get(format!("{base}{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"code":"invalid_request","message":"invalid line range"})
+        );
+    }
+    let info = get(&test, "http://localhost/v1/info".into()).await;
+    assert!(
+        info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("workspaceFile"))
+    );
+    let after = get(&test, test.url(&created.session.id)).await;
+    assert_eq!(after["eventSeq"], created.event_seq);
+    assert!(test.model.0.lock().unwrap().is_empty());
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_file_limits_reads_to_allowed_regular_files() {
+    use std::os::unix::fs::symlink;
+    let test = BtwTest::new().await;
+    let cwd = test.root.path().join("home");
+    let additional = test.root.path().join("additional");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir(&additional).unwrap();
+    fs::write(cwd.join("inside"), "in").unwrap();
+    fs::write(additional.join("other"), "extra").unwrap();
+    symlink(&additional, cwd.join("linked")).unwrap();
+    symlink(test.root.path().join("file.txt"), cwd.join("outside")).unwrap();
+    symlink(&test.app.home, cwd.join(".canter")).unwrap();
+    fs::write(test.app.home.join("private"), "fixture").unwrap();
+    let created = session(&test, &cwd).await;
+    let url = test.url(&created.session.id);
+    test.client
+        .patch(&url)
+        .json(&json!({"addDirectories":[additional]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let base = format!("{url}/workspace/file");
+    for (path, display, expected) in [
+        (cwd.join("inside"), cwd.join("inside"), "in"),
+        (additional.join("other"), additional.join("other"), "extra"),
+        (
+            PathBuf::from("linked/other"),
+            cwd.join("linked/other"),
+            "extra",
+        ),
+    ] {
+        let url =
+            reqwest::Url::parse_with_params(&base, &[("path", path.to_str().unwrap())]).unwrap();
+        let value = get(&test, url.into()).await;
+        assert_eq!(value["path"], json!(display));
+        assert_eq!(value["text"], expected);
+    }
+    nix::unistd::mkfifo(&cwd.join("pipe"), nix::sys::stat::Mode::S_IRUSR).unwrap();
+    for (path, message) in [
+        (Some("../file.txt"), "outside the workspace"),
+        (Some("../missing"), "outside the workspace"),
+        (Some("outside"), "outside the workspace"),
+        (Some(".canter/private"), "protected path"),
+        (Some("."), "not a file"),
+        (Some("pipe"), "not a file"),
+        (Some("missing"), "file not found"),
+        (Some(""), "path is required"),
+        (None, "path is required"),
+    ] {
+        let url = reqwest::Url::parse_with_params(&base, path.map(|p| ("path", p))).unwrap();
+        let response = test.client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path:?}");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({
+                "code":"invalid_request", "message":message
+            }),
+            "{path:?}"
+        );
+    }
+    test.client
+        .delete(&url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for (url, status, code) in [
+        (
+            format!("{base}?path=inside"),
+            StatusCode::CONFLICT,
+            "session_not_resumed",
+        ),
+        (
+            format!("{}/workspace/file?path=inside", test.url("absent")),
+            StatusCode::NOT_FOUND,
+            "session_not_found",
+        ),
+    ] {
+        let response = test.client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), status);
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap()["code"],
+            code
+        );
+    }
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_file_probes_binary_and_decodes_text() {
+    let test = BtwTest::new().await;
+    let id = test.create().await;
+    let path = test.root.path().join("bytes");
+    let base = format!("{}/workspace/file?path=bytes", test.url(&id));
+    let mut bytes = vec![b'x'; 8000];
+    bytes[7999] = 0;
+    fs::write(&path, bytes).unwrap();
+    let binary = get(&test, format!("{base}&startLine=9&endLine=2")).await;
+    assert_eq!(
+        binary,
+        json!({"path":path,"text":null,"binary":true,"totalLines":null,
+        "totalBytes":8000,"startLine":1,"endLine":null,"truncated":false})
+    );
+    fs::write(&path, b"a\xff\r\n").unwrap();
+    let text = get(&test, base.clone()).await;
+    assert_eq!(text["text"], "a�\r\n");
+    assert_eq!(text["totalLines"], 1);
+    assert_eq!(text["totalBytes"], 4);
+    fs::write(&path, []).unwrap();
+    let empty = get(&test, base).await;
+    assert_eq!(empty["text"], "");
+    assert_eq!(empty["totalLines"], 0);
+    assert_eq!(empty["endLine"], json!(null));
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_file_truncates_at_line_and_utf8_boundaries() {
+    let test = BtwTest::new().await;
+    let id = test.create().await;
+    let path = test.root.path().join("large");
+    let base = format!("{}/workspace/file?path=large", test.url(&id));
+    let prefix = "x".repeat(1024 * 1024 - 1);
+    fs::write(&path, format!("first\n{prefix}界\nlast")).unwrap();
+    let first = get(&test, base.clone()).await;
+    assert_eq!(first["text"], "first\n");
+    assert_eq!(first["endLine"], 1);
+    assert_eq!(first["totalLines"], 3);
+    assert_eq!(first["truncated"], true);
+    let second = get(&test, format!("{base}&startLine=2")).await;
+    assert_eq!(second["text"].as_str().unwrap(), prefix);
+    assert_eq!(second["endLine"], 2);
+    assert_eq!(second["truncated"], true);
+    let bytes = 64 * 1024 * 1024 + 1;
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_len(bytes)
+        .unwrap();
+    let large = get(&test, format!("{base}&endLine=1")).await;
+    assert_eq!(large["text"], "first\n");
+    assert_eq!(large["totalBytes"], bytes);
+    assert_eq!(large["totalLines"], json!(null));
+    assert_eq!(large["truncated"], false);
+    test.finish().await;
+}
+
+#[tokio::test]
 async fn workspace_summary_uses_the_session_repository_and_environment() {
     let test = BtwTest::new().await;
     let repo = test.root.path().join("repo");

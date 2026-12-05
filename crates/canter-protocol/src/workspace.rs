@@ -78,6 +78,40 @@ pub struct WorkspaceReviewParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFileParams {
+    #[serde(default)]
+    #[schemars(!default)]
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub start_line: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub end_line: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceFile {
+    pub path: String,
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub text: Option<String>,
+    #[ts(type = "number")]
+    pub start_line: u64,
+    #[schemars(schema_with = "Option::<u64>::json_schema")]
+    #[ts(type = "number | null")]
+    pub end_line: Option<u64>,
+    #[schemars(schema_with = "Option::<u64>::json_schema")]
+    #[ts(type = "number | null")]
+    pub total_lines: Option<u64>,
+    #[ts(type = "number")]
+    pub total_bytes: u64,
+    pub truncated: bool,
+    pub binary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct WorkspaceEntry {
     /// Relative to cwd; entries in additional directories use absolute paths.
     /// Directories end in `/`, as in the terminal's existing completion list.

@@ -793,9 +793,9 @@ documented in `docs/DESIGN.md` under P2-30.
 
 ## 会话工作区只读查询（P2-299）
 
-`/v1/info.features` 的 `workspaceQueries` 表示支持以下全部接口。协议版本仍为 1，旧客户端可继续使用原有接口；新终端本机和远程都调用这些接口，缺能力时提示 `canter serve --replace`（远程沿用在服务端机器升级的提示），不回退客户端 git 或目录遍历。
+`/v1/info.features` 的 `workspaceQueries` 表示支持 summary、diff、status、review 和 entries。协议版本仍为 1，旧客户端可继续使用原有接口；新终端本机和远程都调用这些接口，缺能力时提示 `canter serve --replace`（远程沿用在服务端机器升级的提示），不回退客户端 git 或目录遍历。
 
-所有路径和环境来自已打开会话，不接受客户端指定执行命令、cwd 或 env。未打开的存盘会话返回 `sessionNotResumed`，不存在的会话返回 `sessionNotFound`。查询不发模型请求、不产生会话事件，也不修改工作区；HTTP、TCP 认证和现有错误体约定不变。
+工作区根目录和环境来自已打开会话，不接受客户端指定执行命令、cwd 或 env。未打开的存盘会话返回 `session_not_resumed`，不存在的会话返回 `session_not_found`。查询不发模型请求、不产生会话事件，也不修改工作区；HTTP、TCP 认证和现有错误体约定不变。
 
 | 方法与路径（前缀 `/v1/sessions/{id}/workspace`） | 返回 |
 | --- | --- |
@@ -804,6 +804,21 @@ documented in `docs/DESIGN.md` under P2-30.
 | `GET /status` | `WorkspaceStatus`：`{type:"repository", branch, entries:[[XY, path], ...]}`，或 `{type:"unavailable", reason}`。路径按会话 cwd、会话 HOME 显示。 |
 | `GET /review?target=...&clientName=...` | 原样组装的 `SessionInputParams`。`target` 缺省/空字符串为未提交改动，否则为 PR 编号或 GitHub PR HTTPS URL；`clientName` 必填。只准备输入，不开始审查；客户端仍通过原有 `/input` 提交，仍要求 `review` 能力。 |
 | `GET /entries` | 一次遍历的 SSE 流，每个 `data` 为 `WorkspaceEntriesBatch`（见下）。 |
+| `GET /file?path=...&startLine=...&endLine=...` | `workspaceFile` 能力。返回单个普通文件的 `WorkspaceFile`，行范围可省略。 |
+
+`workspaceFile`（P2-314）接受相对会话 cwd 的路径或绝对路径，沿用 `/entries` 和工具记录的写法，不展开 `~`。文件和工作区目录都解析符号链接，文件必须位于 cwd 或某个 `additionalDirectories` 内。沿用会话 `read` 工具的受保护路径，canter 状态目录即使位于工作区内也拒绝。响应的 `path` 是去掉 `.`、`..` 的绝对路径，保留请求里的符号链接名。
+
+`startLine`、`endLine` 从 1 开始，两端都包含，默认从第 1 行读到文件尾。`text` 保留换行，非 UTF-8 用替换字符。响应的 `startLine` 是起始行，`endLine` 是实际返回的最后一行。空文件或起始行超出文件末尾时，`text` 为 `""`，`endLine` 为 null。`totalBytes` 给出整个文件的字节数，`totalLines` 统计整个文件的行数，包含末尾没有换行的最后一行。大于 64 MiB 时 `totalLines` 为 null。
+
+返回的 `text` 最多 1 MiB，按整行截断；选区首行单独就超限时，在 UTF-8 字符边界截断该行。仅因大小上限省略了选区内容时 `truncated` 为 true。文件前 8000 字节内有 NUL 时，返回 `binary: true`、`text: null`、`totalLines: null`、`startLine: 1`、`endLine: null`、`truncated: false`，忽略行范围。
+
+| HTTP | `code` | `message` 与条件 |
+| --- | --- | --- |
+| 400 | `invalid_request` | `path is required`（缺少或为空）、`outside the workspace`（越界）、`protected path`（受保护）。 |
+| 400 | `invalid_request` | `file not found`（不存在）、`not a file`（目录、设备、FIFO 等）、`permission denied`（文件系统拒绝访问）。 |
+| 400 | `invalid_request` | `invalid line range`（行号无效，或结束行小于起始行）。 |
+| 404 / 409 | `session_not_found` / `session_not_resumed` | 沿用工作区查询的会话错误。 |
+| 500 | `internal` | 整次查询超过 5 秒时为 `reading file timed out`，其他读取失败返回通用错误。 |
 
 分支、改动数、diff、review 和 status 只查询 cwd 所在的仓库，支持 git worktree。git 仍清空继承环境，仅从会话环境取 PATH，保留原来的配置、hooks、fsmonitor、filter、external diff/textconv 等加固；改动数/status 的 2 秒以及 diff/review 的 15 秒超时不变。PR 准备的 `gh` 在服务端运行，使用会话环境及该环境中的登录，原有 `GIT_*`、`GH_DEBUG` 清理不变；没有安装或没有登录时返回原错误，不尝试客户端登录。review 文本、数据分隔、统计和截断预算不变。
 
@@ -822,7 +837,7 @@ documented in `docs/DESIGN.md` under P2-30.
 
 先遍历 cwd（相对路径），再按顺序遍历 `additionalDirectories`（绝对路径）；目录 label 以 `/` 结尾。每个目录分别最多 10,000 项，合计可超过 10,000，某个目录超限后仍继续下一个目录；这是保留原有候选及超限表现的明确约定。忽略规则、名字顺序、不跟随符号链接、跳过版本控制目录及不能输入的名字均与原终端遍历一致。`truncated` 累计表示至少一个目录超限；最后一批 `done:true`，可以没有 entries。失败的结束批次带可选 `error`；流在 `done:true` 之前断开应视为失败，不把残缺结果当完整列表。不提供游标或重放；一次请求只遍历一次，关闭响应取消遍历。客户端保留原来的过滤和排序算法。
 
-为了让 `ignore` 库的进程级 HOME/XDG/git 配置发现严格使用会话环境，服务端以内部 worker 运行原遍历代码，并流式转发结果；不会修改常驻服务端的进程环境。原有文件路径输入等协议不变。本组是 canter 的窄查询扩展，和 Codex 的 `fuzzyFileSearch`、`gitDiffToRemote`、`review/start` 不同：canter 在客户端筛选文件，在当前会话提交普通审查输入，不增加通用命令执行或文件读写接口。
+为了让 `ignore` 库的进程级 HOME/XDG/git 配置发现严格使用会话环境，服务端以内部 worker 运行原遍历代码，并流式转发结果；不会修改常驻服务端的进程环境。原有文件路径输入等协议不变。本组是 canter 的窄查询扩展，和 Codex 的 `fuzzyFileSearch`、`gitDiffToRemote`、`review/start` 不同：canter 在客户端筛选文件，在当前会话提交普通审查输入。P2-314 起还可以只读会话工作区（cwd 和加进来的目录）里的单个文件，沿用 `read` 工具的工作区范围和受保护路径约束。本组仍不提供写文件和通用命令执行。
 
 ## 列目录（P2-312）
 
