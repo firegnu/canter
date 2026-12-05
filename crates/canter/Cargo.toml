@@ -19,6 +19,7 @@ reqwest.workspace = true
 nix = { workspace = true, features = ["term"] }
 
 [dev-dependencies]
+flate2 = "=1.1.10"
 image.workspace = true
 tokio-util.workspace = true
 canter-server = { path = "../canter-server", features = ["test-support"] }
