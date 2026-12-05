@@ -26,6 +26,10 @@ pub(crate) fn branch(dir: &str) -> Option<String> {
         dot_git
     };
     let head = fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    branch_from_head(&head)
+}
+
+pub(crate) fn branch_from_head(head: &str) -> Option<String> {
     let head = head.trim();
     match head.strip_prefix("ref:") {
         Some(name) => {
