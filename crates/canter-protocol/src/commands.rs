@@ -33,6 +33,7 @@ pub mod routes {
     pub const WORKSPACE_STATUS: &str = "/v1/sessions/{id}/workspace/status";
     pub const WORKSPACE_REVIEW: &str = "/v1/sessions/{id}/workspace/review";
     pub const WORKSPACE_ENTRIES: &str = "/v1/sessions/{id}/workspace/entries";
+    pub const WORKSPACE_FILE: &str = "/v1/sessions/{id}/workspace/file";
     pub const ACCOUNT_READ: &str = "/v1/account/read";
     pub const ACCOUNT_LOGIN_START: &str = "/v1/account/login/start";
     pub const ACCOUNT_LOGIN_WAIT: &str = "/v1/account/login/wait";

@@ -1590,6 +1590,14 @@ impl Session {
         )
     }
 
+    /// Use the open session's file protection rules. Call on a blocking thread.
+    pub fn resolve_workspace_file(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.shared.runtime().tools.resolve_workspace_file(path)
+    }
+
     /// Distinguish clones of this open session from a later reopen of the same id.
     pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.shared, &other.shared)

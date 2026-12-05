@@ -15,7 +15,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const READ_LIMIT: usize = 8 * 1024 * 1024;
-const BINARY_PROBE: usize = 8000;
+pub(super) const BINARY_PROBE: usize = 8000;
 
 pub(super) async fn lines(cwd: &str, env: &BTreeMap<String, String>) -> Option<u64> {
     let count = async {
@@ -134,7 +134,7 @@ fn unquote(name: &[u8]) -> Cow<'_, [u8]> {
     Cow::Owned(bytes)
 }
 
-fn directories(mut dir: File, path: &Path) -> io::Result<File> {
+pub(super) fn directories(mut dir: File, path: &Path) -> io::Result<File> {
     for component in path.components() {
         let Component::Normal(name) = component else {
             return Err(io::Error::other("expected a relative Git path"));
@@ -196,7 +196,7 @@ fn read_file(root: &File, path: &Path, remaining: &mut usize, keep: usize) -> io
     }
 }
 
-fn newlines(bytes: &[u8]) -> u64 {
+pub(super) fn newlines(bytes: &[u8]) -> u64 {
     bytes.iter().filter(|&&b| b == b'\n').count() as u64
 }
 

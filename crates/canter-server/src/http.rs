@@ -361,6 +361,7 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::WORKSPACE_STATUS, get(workspace::status))
         .route(routes::WORKSPACE_REVIEW, get(workspace::review))
         .route(routes::WORKSPACE_ENTRIES, get(workspace::entries))
+        .route(routes::WORKSPACE_FILE, get(workspace::file))
         .route(
             routes::MANAGED_CLIENT,
             get(managed::connect).delete(managed::close),
@@ -529,6 +530,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         home: Some(app.session_environment.home.clone()),
         features: Some(vec![
             "workspaceQueries".into(),
+            "workspaceFile".into(),
             "directoryListing".into(),
             "directoryDetails".into(),
             "directorySearch".into(),
