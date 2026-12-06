@@ -103,6 +103,9 @@ pub(super) async fn summary(
 
 fn display_path(path: &std::path::Path, cwd: &str, home: Option<&str>) -> String {
     if let Ok(relative) = path.strip_prefix(cwd) {
+        if relative.starts_with("~") {
+            return format!("./{}", relative.display());
+        }
         return relative.to_string_lossy().into_owned();
     }
     let text = path.to_string_lossy();

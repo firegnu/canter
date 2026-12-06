@@ -26,6 +26,19 @@ pub struct WorkspaceStageResponse {}
 pub struct WorkspaceDiscardParams {
     #[schemars(length(min = 1))]
     pub paths: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "discard_expect"
+    )]
+    #[schemars(with = "Vec<String>", inner(length(equal = 2)))]
+    #[ts(optional)]
+    pub expect: Option<Vec<String>>,
+}
+
+// Only omission opts out of the check. An explicit null is an invalid request.
+fn discard_expect<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
@@ -97,6 +110,7 @@ pub enum WorkspaceGitReason {
     Dirty,
     WorktreeLocked,
     InUse,
+    Changed,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]

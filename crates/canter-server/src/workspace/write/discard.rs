@@ -6,11 +6,24 @@ pub(in crate::http) async fn discard(
     ApiPath(id): ApiPath<String>,
     data: Payload<WorkspaceDiscardParams>,
 ) -> Result<Json<WorkspaceDiscardResponse>> {
-    let inputs = body(data)?.paths;
+    let params = body(data)?;
+    if let Some(expect) = &params.expect {
+        if expect.len() != params.paths.len() {
+            return Err(Error::invalid("expect and paths must have the same length"));
+        }
+        if expect.iter().any(|xy| xy.chars().count() != 2) {
+            return Err(Error::invalid(
+                "each expected status must be two characters",
+            ));
+        }
+    }
     deadline(60, async {
         let repo = Repo::open(&app, &id).await?;
         repo.check_index_lock().await?;
-        let paths = repo.paths(inputs).await?;
+        let paths = repo.paths(params.paths).await?;
+        if let Some(expect) = params.expect {
+            check_expected(&repo, &paths, &expect).await?;
+        }
         let changes = Changes::collect(&repo, paths).await?;
         let bucket = app.home.join("workspace-trash").join(format!(
             "{}-{}",
@@ -30,6 +43,51 @@ pub(in crate::http) async fn discard(
         }
     })
     .await
+}
+
+async fn check_expected(repo: &Repo, paths: &[PathBuf], expect: &[String]) -> Result<()> {
+    let root = repo.root.to_string_lossy();
+    let filters = git::filter_overrides(&root, &repo.env).await?;
+    let output = capture(
+        git::command(&root, &repo.env)
+            .args(filters)
+            .args([
+                "--literal-pathspecs",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+                "--",
+            ])
+            .args(paths),
+    )
+    .await?
+    .check()?;
+    // A staged deletion and an untracked replacement can share a path.
+    let mut statuses = BTreeMap::new();
+    for entry in output.text()?.split_terminator('\0') {
+        let xy = entry.get(..2).ok_or_else(ApiError::internal)?;
+        let path = entry.get(3..).ok_or_else(ApiError::internal)?;
+        statuses
+            .entry(Path::new(path))
+            .or_insert_with(Vec::new)
+            .push(xy);
+    }
+    for (path, expected) in paths.iter().zip(expect) {
+        let mismatch = match statuses.get(path.as_path()) {
+            Some(states) => states.iter().copied().find(|xy| *xy != expected),
+            None => Some("clean (no status entry)"),
+        };
+        if let Some(current) = mismatch {
+            return Err(Error::git(
+                &format!("worktree path {path:?} now has status {current:?}"),
+                Some(Reason::Changed),
+                None,
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
