@@ -94,12 +94,9 @@ async fn workspace_git_stages_literal_status_paths_and_unstages_the_whole_worktr
         );
     }
     let info = get(&test, "http://localhost/v1/info".into()).await;
-    assert!(
-        info["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("workspaceGit"))
-    );
+    let features = info["features"].as_array().unwrap();
+    assert!(features.contains(&json!("workspaceGit")));
+    assert!(features.contains(&json!("workspaceDiscardExpect")));
     assert_eq!(get(&test, url.clone()).await["eventSeq"], created.event_seq);
     assert!(test.model.0.lock().unwrap().is_empty());
     test.client
@@ -261,6 +258,52 @@ async fn workspace_git_discard_restores_head_and_recovers_new_files_and_director
 }
 
 #[tokio::test]
+async fn workspace_git_discard_rename_source_recovers_index_only_destination() {
+    discard_rename_with_index_only_destination("tracked").await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_rename_destination_recovers_index_only_destination() {
+    discard_rename_with_index_only_destination("renamed").await;
+}
+
+async fn discard_rename_with_index_only_destination(selected: &str) {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let base = format!("{}/workspace", test.url(&created.session.id));
+    let staged = "base\nv2\n";
+    git(&repo, &["mv", "tracked", "renamed"]);
+    fs::write(repo.join("renamed"), staged).unwrap();
+    git(&repo, &["add", "renamed"]);
+    fs::remove_file(repo.join("renamed")).unwrap();
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([["AD", "renamed"], ["D ", "tracked"]])
+    );
+    let result = post(
+        &test,
+        &format!("{base}/discard"),
+        json!({"paths":[selected]}),
+        StatusCode::OK,
+    )
+    .await;
+    let trashed = result["trashed"].as_array().unwrap();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0]["path"], "renamed");
+    assert_eq!(
+        fs::read_to_string(trashed[0]["location"].as_str().unwrap()).unwrap(),
+        staged
+    );
+    assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([])
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
 async fn workspace_git_discard_checks_the_whole_batch_before_changing_files() {
     let test = BtwTest::new().await;
     let repo = repository(&test);
@@ -303,6 +346,49 @@ async fn workspace_git_discard_checks_the_whole_batch_before_changing_files() {
     assert_eq!(
         get(&test, format!("{base}/status")).await["entries"],
         json!([])
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_accepts_either_status_for_the_same_path() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let url = format!("{}/workspace/discard", test.url(&created.session.id));
+    let untrack = || {
+        git(&repo, &["rm", "--cached", "tracked"]);
+        fs::write(repo.join("tracked"), "replacement").unwrap();
+    };
+    for expected in ["D ", "??"] {
+        untrack();
+        let result = post(
+            &test,
+            &url,
+            json!({"paths":["tracked"], "expect":[expected]}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(result["trashed"][0]["path"], "tracked");
+        assert_eq!(
+            fs::read_to_string(result["trashed"][0]["location"].as_str().unwrap()).unwrap(),
+            "replacement"
+        );
+        assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
+    }
+    untrack();
+    let error = post(
+        &test,
+        &url,
+        json!({"paths":["tracked"], "expect":[" M"]}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(error["reason"], "changed");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("D ") && message.contains("??"),
+        "{message}"
     );
     test.finish().await;
 }

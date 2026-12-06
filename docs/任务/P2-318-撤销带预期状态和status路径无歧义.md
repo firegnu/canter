@@ -73,3 +73,10 @@
 - `cargo nextest run -p canter-server` 通过 505 项，按默认配置跳过 5 项。`cargo nextest run -p canter-protocol` 通过 62 项，含生成物逐字节比对。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。
 - 实现取舍是复用 status 的只读 Git 环境和过滤器设置，一次读取所选路径。显式 `expect: null` 按参数格式错误处理。同一路径出现多条状态时，任一条与预期不同就返回 `changed`。
 - 按任务范围只在 `p2-318` 提交。未跑工作区全套测试，未调用真实模型，未合并或推送。踩过的坑没有，无需主控决定。
+
+## 追加和返工记录
+
+- 按交叉审查第 1 条修正双状态核对。`git rm --cached` 后，同一路径同时有 `"D "` 和 `"??"` 两项，传任一项都返回 200，工作副本进入回收处，原路径恢复到 HEAD。传入其他状态时，409 `changed` 消息列出该路径的全部当前状态。按主控决定，消息仍使用相对仓库根的路径。
+- 修复 rein 追加的改名撤销问题。改名目标的工作副本已删除、只剩暂存副本（`AD`）时，复用单独撤销 `AD` 的回收流程，在恢复两端前保存暂存内容并返回 `trashed` 位置。两个 HTTP 回归用例分别只选旧名、只选新名，都核实回收文件含改名后追加并暂存的那一行。
+- `/v1/info.features` 新增 `workspaceDiscardExpect`，表示 discard 接受 `expect` 且 status 提供 `./~/…` 写法。协议 README 已同步三处行为，并说明旧版 discard 因 `deny_unknown_fields` 拒绝带 `expect` 的请求，返回 400。
+- 修改前分别复现了双状态误报 409、改名两端均返回空 `trashed`、能力名缺失。修改后 8 项相关 HTTP 测试全部通过，含工作副本仍在的改名及单独撤销 `AD`。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。没有待主控决定的事项。

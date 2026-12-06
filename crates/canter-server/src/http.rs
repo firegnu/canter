@@ -558,6 +558,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "workspaceQueries".into(),
             "workspaceFile".into(),
             "workspaceGit".into(),
+            "workspaceDiscardExpect".into(),
             "gitWorktrees".into(),
             "directoryListing".into(),
             "directoryDetails".into(),

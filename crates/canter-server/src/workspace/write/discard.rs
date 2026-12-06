@@ -75,17 +75,16 @@ async fn check_expected(repo: &Repo, paths: &[PathBuf], expect: &[String]) -> Re
             .push(xy);
     }
     for (path, expected) in paths.iter().zip(expect) {
-        let mismatch = match statuses.get(path.as_path()) {
-            Some(states) => states.iter().copied().find(|xy| *xy != expected),
-            None => Some("clean (no status entry)"),
+        let current = match statuses.get(path.as_path()) {
+            Some(states) if states.contains(&expected.as_str()) => continue,
+            Some(states) => format!("{states:?}"),
+            None => "clean (no status entry)".to_owned(),
         };
-        if let Some(current) = mismatch {
-            return Err(Error::git(
-                &format!("worktree path {path:?} now has status {current:?}"),
-                Some(Reason::Changed),
-                None,
-            ));
-        }
+        return Err(Error::git(
+            &format!("worktree path {path:?} now has status {current}"),
+            Some(Reason::Changed),
+            None,
+        ));
     }
     Ok(())
 }
@@ -167,7 +166,12 @@ impl Changes {
                         Ok(_) => {
                             plan.trash.insert(path.clone());
                         }
-                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                            if xy == "AD" {
+                                plan.index_only.insert(path.clone());
+                                plan.trash.insert(path.clone());
+                            }
+                        }
                         Err(error) => return Err(error.into()),
                     }
                 }
