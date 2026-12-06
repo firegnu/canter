@@ -80,3 +80,10 @@
 - 修复 rein 追加的改名撤销问题。改名目标的工作副本已删除、只剩暂存副本（`AD`）时，复用单独撤销 `AD` 的回收流程，在恢复两端前保存暂存内容并返回 `trashed` 位置。两个 HTTP 回归用例分别只选旧名、只选新名，都核实回收文件含改名后追加并暂存的那一行。
 - `/v1/info.features` 新增 `workspaceDiscardExpect`，表示 discard 接受 `expect` 且 status 提供 `./~/…` 写法。协议 README 已同步三处行为，并说明旧版 discard 因 `deny_unknown_fields` 拒绝带 `expect` 的请求，返回 400。
 - 修改前分别复现了双状态误报 409、改名两端均返回空 `trashed`、能力名缺失。修改后 8 项相关 HTTP 测试全部通过，含工作副本仍在的改名及单独撤销 `AD`。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。没有待主控决定的事项。
+
+## 主控审查
+
+- 看了 diff：`expect` 在拿到写锁后、动文件前核对，口径和 `/status` 相同（只读加固、`--untracked-files=all --no-renames`）；不带 `expect` 的路径逐字不变；`display_path` 只在相对 cwd 首段正好是 `~` 时写 `./~/`。
+- 交叉审查（canter/review-p2-318，Claude Code opus[1m] xhigh，`docs/任务/P2-318-交叉审查.md`）：必须改 1 条（同一路径 `D ` 加 `??` 两行时带任一行都回 `changed`）。返工时并进 rein 追加的一件（用户 12-06「送吧」：改名配对撤销另一端是 `AD` 时暂存副本丢失，改成先存回收处并列进 `trashed`），主控另加能力名 `workspaceDiscardExpect`（旧服务端收到 `expect` 因 `deny_unknown_fields` 回 400，有能力名 rein 能先判断）。建议改第 2 条（`changed` 消息里的路径写法）不改，记 HANDOFF。返工 1 次，复核「可以合并」。
+- 测试：分支上重跑 `canter-server` + `canter-protocol` 567 项通过、5 项跳过（返工前）；合并后 main 上第一次全套在 `canter-core::suggestions no_example_for_non_git_empty_git_disabled_or_timed_out_git` 失败一次（7 秒，P2-318 没动 canter-core），单跑一次通过，不中途停重跑全套 2278 项通过、50 项跳过，文档测试通过。
+- 结果：返工 1 次
