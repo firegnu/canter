@@ -846,7 +846,50 @@ documented in `docs/DESIGN.md` under P2-30.
 
 先遍历 cwd（相对路径），再按顺序遍历 `additionalDirectories`（绝对路径）；目录 label 以 `/` 结尾。每个目录分别最多 10,000 项，合计可超过 10,000，某个目录超限后仍继续下一个目录；这是保留原有候选及超限表现的明确约定。忽略规则、名字顺序、不跟随符号链接、跳过版本控制目录及不能输入的名字均与原终端遍历一致。`truncated` 累计表示至少一个目录超限；最后一批 `done:true`，可以没有 entries。失败的结束批次带可选 `error`；流在 `done:true` 之前断开应视为失败，不把残缺结果当完整列表。不提供游标或重放；一次请求只遍历一次，关闭响应取消遍历。客户端保留原来的过滤和排序算法。
 
-为了让 `ignore` 库的进程级 HOME/XDG/git 配置发现严格使用会话环境，服务端以内部 worker 运行原遍历代码，并流式转发结果；不会修改常驻服务端的进程环境。原有文件路径输入等协议不变。本组是 canter 的窄查询扩展，和 Codex 的 `fuzzyFileSearch`、`gitDiffToRemote`、`review/start` 不同：canter 在客户端筛选文件，在当前会话提交普通审查输入。P2-314 起还可以只读会话工作区（cwd 和加进来的目录）里的单个文件，沿用 `read` 工具的工作区范围和受保护路径约束。本组仍不提供写文件和通用命令执行。
+为了让 `ignore` 库的进程级 HOME/XDG/git 配置发现严格使用会话环境，服务端以内部 worker 运行原遍历代码，并流式转发结果；不会修改常驻服务端的进程环境。原有文件路径输入等协议不变。本组是 canter 的窄查询扩展，和 Codex 的 `fuzzyFileSearch`、`gitDiffToRemote`、`review/start` 不同：canter 在客户端筛选文件，在当前会话提交普通审查输入。P2-314 起还可以只读会话工作区（cwd 和加进来的目录）里的单个文件，沿用 `read` 工具的工作区范围和受保护路径约束。本组只读查询不改工作区。客户端点选的 Git 写操作见下一节。协议仍不提供写文件和通用命令执行接口。
+
+## 会话工作区 git 写操作（P2-316）
+
+`/v1/info.features` 中的 `workspaceGit` 表示支持以下六个接口，协议版本为 1。前缀为 `/v1/sessions/{id}/workspace`。本机和远程沿用会话工作区的认证与会话查找规则。调用不发模型请求，不写会话事件，不进入模型上下文。
+
+| 方法与路径 | JSON 请求体 | 成功响应 |
+| --- | --- | --- |
+| `POST /stage` | `{"paths":["file"]}` 或 `{"all":true}` | `{}` |
+| `POST /unstage` | 同上 | `{}` |
+| `POST /discard` | `{"paths":["file"]}` | `{trashed:[{path,location}]}`，只列实际回收的项目 |
+| `POST /commit` | `{"message":"说明"}` | `{commit,summary}`，完整提交 SHA 和最终提交说明的第一行 |
+| `POST /push` | `{}` 或 `{"setUpstream":true}`，默认 false | `{output}` |
+| `GET /upstream` | 无 | `{branch,upstream,ahead,behind,remotes}` |
+
+`paths` 是非空数组，接受 `GET /status` 的路径写法。相对路径从会话 cwd 算起，`~/` 从会话 HOME 算起，也可传绝对路径。解析符号链接后须在 cwd 所属工作树内，支持 linked worktree。文件名按字面值传给 Git，空格、通配符和开头的短横线都可直接使用。暂存与取消暂存按整个文件操作。`paths` 和 `all:true` 必须恰好给一个，后者选择整个工作树。
+
+| 撤销时的状态 | 处理 |
+| --- | --- |
+| 已跟踪的修改、删除，或暂存与工作区各有修改 | 暂存区和工作树一起恢复到 HEAD。对于 Git 识别的改名，选中任一端都会恢复两端。若目标端仍在工作树中，先将它连同未暂存的修改移入回收处，并在 `trashed` 中返回位置。 |
+| 新加进暂存区的文件，包括 `A`、`AM`、intent-to-add | 从暂存区拿掉，将工作树中现存的内容放进回收处。对于工作副本已删除的暂存新增文件（`AD`），先把暂存区里仅存的副本存入同一回收处。 |
+| 未跟踪的 `??` 文件或目录 | 整项移到服务端 `<CANTER_HOME>/workspace-trash/<毫秒时间>-<UUID>/<仓库内相对路径>`，跨文件系统时先复制成功再移除源项。`path` 沿用 status 的显示规则，`location` 是找回该项的绝对路径。回收处不自动清理。同批后续文件移动或 Git 命令失败时，错误说明给出已创建的回收目录。 |
+| 冲突、越界或受保护的路径 | 操作前检查所选路径。冲突返回 `unmerged path`，越界返回 `outside the repository`，沿用 `workspaceFile` 的受保护路径，返回 `protected path`。 |
+
+提交说明去掉首尾空白后须非空。只提交当前暂存区，使用用户的 Git 配置，执行正常的提交钩子，不 amend。
+
+已有上游时，Git 选定的推送远程必须与上游远程同名，上游引用也必须是 `refs/heads/<当前分支>`。两项都满足才向该远程推送当前同名分支，不强推。去向不一致时返回 400 `invalid_request`，省略 `reason`，提示从终端推送。`push.default=upstream` 也适用上述检查。没有上游时，只有显式给 `setUpstream:true` 才会向已配置的 `origin` 推送同名分支并设置跟踪关系。detached HEAD 或缺少所需的远程时失败。
+
+上游查询沿用只读 Git 的环境加固，只读本机的跟踪引用，不 fetch。`remotes` 只含远程名。detached HEAD 时 `branch` 为 null，没有上游时 `upstream`、`ahead` 和 `behind` 均为 null。已配置的上游引用在本机缺失时仍给出上游名，两个计数为 null。
+
+写操作由用户在客户端点选，使用服务端会话的完整环境，可用已有的凭证助手、SSH agent、Git 配置和钩子。工作树或 index 被环境重定向到别处时拒绝操作。子进程使用空 stdin 和独立的 Unix 会话，设置 `GIT_TERMINAL_PROMPT=0` 并关闭交互式凭证提示。写操作不经过 agent 沙箱或批准。同一物理工作树一次只接受一个写操作，其他写请求立即返回 409。暂存、取消暂存、撤销整次限时 60 秒，提交和推送为 5 分钟，上游查询为 5 秒。超时或客户端断开会终止正在运行的进程组，包括其中的钩子和传输子进程。
+
+错误保留 `{code,message}`，这组六个接口另可返回 `reason`、`output`。Git 命令失败时带原始输出，`output` 合并标准输出、标准错误，保留末尾最多 32 KiB 的原始字节，非 UTF-8 用替换字符。推送成功时的输出使用同一上限。需要解析的 Git 数据单次最多 8 MiB；例如撤销时若状态列表超限，会先返回错误，避免按不完整的列表操作。
+
+| HTTP | `code` | `reason` | 条件 |
+| --- | --- | --- | --- |
+| 409 | `conflict` | `busy` | canter 正在写同一工作树 |
+| 409 | `conflict` | `locked` | Git 的 index 或引用锁被占用 |
+| 409 | `conflict` | `pushRejected` | 远程有本地没有的提交 |
+| 400 | `invalid_request` | `noUpstream` | 没有上游，且未请求设置上游 |
+| 400 | `invalid_request` | `nothingStaged` | 没有暂存的改动可提交 |
+| 500 | `internal` | `timedOut` | 超过整次调用的时限 |
+| 400 | `invalid_request` | 省略 | 参数、路径、冲突文件、非 Git 工作树或其他 Git 错误 |
+| 404 / 409 | `session_not_found` / `session_not_resumed` | 省略 | 会话不存在或须先 resume |
 
 ## 列目录（P2-312）
 

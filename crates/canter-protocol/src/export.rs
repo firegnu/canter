@@ -110,6 +110,16 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         SessionCloseResponse,
         EventsParams,
         EventsResponse,
+        WorkspaceStageParams,
+        WorkspaceStageResponse,
+        WorkspaceDiscardParams,
+        WorkspaceDiscardResponse,
+        WorkspaceCommitParams,
+        WorkspaceCommitResponse,
+        WorkspacePushParams,
+        WorkspacePushResponse,
+        WorkspaceUpstream,
+        WorkspaceGitError,
     );
     let schema = serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

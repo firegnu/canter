@@ -6,6 +6,8 @@
 mod account;
 mod workspace;
 pub use workspace::*;
+mod workspace_git;
+pub use workspace_git::*;
 mod doctor;
 pub use doctor::*;
 mod event;
