@@ -8201,6 +8201,222 @@
     "EventsResponse": {
       "$ref": "#/$defs/Event",
       "description": "One SSE data frame, encoded as the event itself (not a JSON array)."
+    },
+    "WorkspaceStageParams": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paths": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "paths"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "all": {
+              "type": "boolean",
+              "const": true
+            }
+          },
+          "required": [
+            "all"
+          ]
+        }
+      ]
+    },
+    "WorkspaceStageResponse": {
+      "type": "object"
+    },
+    "WorkspaceDiscardParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "paths"
+      ]
+    },
+    "WorkspaceDiscardResponse": {
+      "type": "object",
+      "properties": {
+        "trashed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceTrashedPath"
+          }
+        }
+      },
+      "required": [
+        "trashed"
+      ]
+    },
+    "WorkspaceTrashedPath": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "location": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "location"
+      ]
+    },
+    "WorkspaceCommitParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ]
+    },
+    "WorkspaceCommitResponse": {
+      "type": "object",
+      "properties": {
+        "commit": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "commit",
+        "summary"
+      ]
+    },
+    "WorkspacePushParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "setUpstream": {
+          "type": "boolean"
+        }
+      }
+    },
+    "WorkspacePushResponse": {
+      "type": "object",
+      "properties": {
+        "output": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "output"
+      ]
+    },
+    "WorkspaceUpstream": {
+      "type": "object",
+      "properties": {
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "upstream": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ahead": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "behind": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "remotes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "branch",
+        "upstream",
+        "ahead",
+        "behind",
+        "remotes"
+      ]
+    },
+    "WorkspaceGitError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceGitReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "output": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "WorkspaceGitReason": {
+      "type": "string",
+      "enum": [
+        "busy",
+        "locked",
+        "pushRejected",
+        "noUpstream",
+        "nothingStaged",
+        "timedOut"
+      ]
     }
   }
 }

@@ -34,6 +34,12 @@ pub mod routes {
     pub const WORKSPACE_REVIEW: &str = "/v1/sessions/{id}/workspace/review";
     pub const WORKSPACE_ENTRIES: &str = "/v1/sessions/{id}/workspace/entries";
     pub const WORKSPACE_FILE: &str = "/v1/sessions/{id}/workspace/file";
+    pub const WORKSPACE_STAGE: &str = "/v1/sessions/{id}/workspace/stage";
+    pub const WORKSPACE_UNSTAGE: &str = "/v1/sessions/{id}/workspace/unstage";
+    pub const WORKSPACE_DISCARD: &str = "/v1/sessions/{id}/workspace/discard";
+    pub const WORKSPACE_COMMIT: &str = "/v1/sessions/{id}/workspace/commit";
+    pub const WORKSPACE_PUSH: &str = "/v1/sessions/{id}/workspace/push";
+    pub const WORKSPACE_UPSTREAM: &str = "/v1/sessions/{id}/workspace/upstream";
     pub const ACCOUNT_READ: &str = "/v1/account/read";
     pub const ACCOUNT_LOGIN_START: &str = "/v1/account/login/start";
     pub const ACCOUNT_LOGIN_WAIT: &str = "/v1/account/login/wait";

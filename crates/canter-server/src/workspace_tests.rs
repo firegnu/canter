@@ -21,7 +21,7 @@ fn git(repo: &Path, args: &[&str]) {
 
 async fn session(test: &BtwTest, cwd: &Path) -> SessionCreateResponse {
     let response = test.client.post("http://localhost/v1/sessions").json(&json!({
-        "cwd":cwd, "env":{"HOME":test.root.path().join("home"),"PATH":"/usr/bin:/bin"},
+        "cwd":cwd, "env":{"HOME":test.root.path().join("home"),"CANTER_HOME":test.app.home,"GIT_CONFIG_NOSYSTEM":"1","PATH":"/usr/bin:/bin"},
         "model":"deepseek-flash", "reasoningEffort":"low", "approvalPolicy":"allowAll", "clientName":"test"
     })).send().await.unwrap().error_for_status().unwrap();
     response.json().await.unwrap()
@@ -547,3 +547,6 @@ async fn workspace_untracked_files_follow_only_complete_list_entries() {
     );
     test.finish().await;
 }
+
+#[path = "workspace_git_tests.rs"]
+mod workspace_git;

@@ -362,6 +362,12 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::WORKSPACE_REVIEW, get(workspace::review))
         .route(routes::WORKSPACE_ENTRIES, get(workspace::entries))
         .route(routes::WORKSPACE_FILE, get(workspace::file))
+        .route(routes::WORKSPACE_STAGE, post(workspace::write::stage))
+        .route(routes::WORKSPACE_UNSTAGE, post(workspace::write::unstage))
+        .route(routes::WORKSPACE_DISCARD, post(workspace::write::discard))
+        .route(routes::WORKSPACE_COMMIT, post(workspace::write::commit))
+        .route(routes::WORKSPACE_PUSH, post(workspace::write::push))
+        .route(routes::WORKSPACE_UPSTREAM, get(workspace::write::upstream))
         .route(
             routes::MANAGED_CLIENT,
             get(managed::connect).delete(managed::close),
@@ -532,6 +538,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         features: Some(vec![
             "workspaceQueries".into(),
             "workspaceFile".into(),
+            "workspaceGit".into(),
             "directoryListing".into(),
             "directoryDetails".into(),
             "directorySearch".into(),

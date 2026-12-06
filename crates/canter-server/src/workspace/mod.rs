@@ -7,6 +7,7 @@ mod review;
 #[cfg(test)]
 mod review_tests;
 mod untracked;
+pub(super) mod write;
 
 // Rendering tests exercise the moved collectors through a disposable HTTP
 // fixture. Process isolation and session lookup are tested against the real server.
