@@ -94,12 +94,9 @@ async fn workspace_git_stages_literal_status_paths_and_unstages_the_whole_worktr
         );
     }
     let info = get(&test, "http://localhost/v1/info".into()).await;
-    assert!(
-        info["features"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("workspaceGit"))
-    );
+    let features = info["features"].as_array().unwrap();
+    assert!(features.contains(&json!("workspaceGit")));
+    assert!(features.contains(&json!("workspaceDiscardExpect")));
     assert_eq!(get(&test, url.clone()).await["eventSeq"], created.event_seq);
     assert!(test.model.0.lock().unwrap().is_empty());
     test.client
@@ -118,6 +115,57 @@ async fn workspace_git_stages_literal_status_paths_and_unstages_the_whole_worktr
         )
         .await["code"],
         "session_not_resumed"
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_literal_tilde_status_paths_round_trip_through_stage_and_discard() {
+    let test = BtwTest::new().await;
+    let home = test.root.path().join("home");
+    let cwd = home.join("sub");
+    fs::create_dir_all(cwd.join("~")).unwrap();
+    git(&home, &["init", "-q", "-b", "topic"]);
+    fs::write(home.join("same"), "home copy").unwrap();
+    fs::write(cwd.join("~/same"), "cwd copy").unwrap();
+    fs::write(cwd.join("~foo"), "keep").unwrap();
+    let created = session(&test, &cwd).await;
+    let base = format!("{}/workspace", test.url(&created.session.id));
+    let status = || get(&test, format!("{base}/status"));
+    let initial = status().await;
+    assert_eq!(
+        initial["entries"],
+        json!([["??", "~/same"], ["??", "./~/same"], ["??", "~foo"]])
+    );
+    post(
+        &test,
+        &format!("{base}/stage"),
+        json!({"paths":[initial["entries"][1][1]]}),
+        StatusCode::OK,
+    )
+    .await;
+    let staged = status().await;
+    assert_eq!(
+        staged["entries"],
+        json!([["A ", "./~/same"], ["??", "~/same"], ["??", "~foo"]])
+    );
+    let entry = &staged["entries"][0];
+    let result = post(
+        &test,
+        &format!("{base}/discard"),
+        json!({"paths":[entry[1]], "expect":[entry[0]]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["trashed"][0]["path"], "./~/same");
+    assert_eq!(
+        fs::read_to_string(result["trashed"][0]["location"].as_str().unwrap()).unwrap(),
+        "cwd copy"
+    );
+    assert_eq!(fs::read_to_string(home.join("same")).unwrap(), "home copy");
+    assert_eq!(
+        status().await["entries"],
+        json!([["??", "~/same"], ["??", "~foo"]])
     );
     test.finish().await;
 }
@@ -205,6 +253,169 @@ async fn workspace_git_discard_restores_head_and_recovers_new_files_and_director
             get(&test, format!("{base}/status")).await["entries"],
             json!([])
         );
+    }
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_rename_source_recovers_index_only_destination() {
+    discard_rename_with_index_only_destination("tracked").await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_rename_destination_recovers_index_only_destination() {
+    discard_rename_with_index_only_destination("renamed").await;
+}
+
+async fn discard_rename_with_index_only_destination(selected: &str) {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let base = format!("{}/workspace", test.url(&created.session.id));
+    let staged = "base\nv2\n";
+    git(&repo, &["mv", "tracked", "renamed"]);
+    fs::write(repo.join("renamed"), staged).unwrap();
+    git(&repo, &["add", "renamed"]);
+    fs::remove_file(repo.join("renamed")).unwrap();
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([["AD", "renamed"], ["D ", "tracked"]])
+    );
+    let result = post(
+        &test,
+        &format!("{base}/discard"),
+        json!({"paths":[selected]}),
+        StatusCode::OK,
+    )
+    .await;
+    let trashed = result["trashed"].as_array().unwrap();
+    assert_eq!(trashed.len(), 1);
+    assert_eq!(trashed[0]["path"], "renamed");
+    assert_eq!(
+        fs::read_to_string(trashed[0]["location"].as_str().unwrap()).unwrap(),
+        staged
+    );
+    assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([])
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_checks_the_whole_batch_before_changing_files() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let base = format!("{}/workspace", test.url(&created.session.id));
+    let url = format!("{base}/discard");
+    fs::write(repo.join("loose"), "keep").unwrap();
+    fs::write(repo.join("new"), "base").unwrap();
+    let request = json!({"paths":["loose","new"], "expect":["??","??"]});
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([["??", "loose"], ["??", "new"]])
+    );
+    git(&repo, &["add", "new"]);
+    git(&repo, &["commit", "-qm", "track new"]);
+    for (contents, state) in [("edited", " M"), ("base", "clean")] {
+        fs::write(repo.join("new"), contents).unwrap();
+        let error = post(&test, &url, request.clone(), StatusCode::CONFLICT).await;
+        assert_eq!(error["code"], "conflict");
+        assert_eq!(error["reason"], "changed");
+        let message = error["message"].as_str().unwrap();
+        assert!(
+            message.contains("new") && message.contains(state),
+            "{message}"
+        );
+        assert_eq!(fs::read_to_string(repo.join("loose")).unwrap(), "keep");
+        assert_eq!(fs::read_to_string(repo.join("new")).unwrap(), contents);
+        assert!(!test.app.home.join("workspace-trash").exists());
+    }
+    fs::write(repo.join("new"), "edited again").unwrap();
+    let result = post(
+        &test,
+        &url,
+        json!({"paths":["new","loose"], "expect":[" M","??"]}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(result["trashed"][0]["path"], "loose");
+    assert_eq!(fs::read_to_string(repo.join("new")).unwrap(), "base");
+    assert_eq!(
+        get(&test, format!("{base}/status")).await["entries"],
+        json!([])
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_accepts_either_status_for_the_same_path() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let url = format!("{}/workspace/discard", test.url(&created.session.id));
+    let untrack = || {
+        git(&repo, &["rm", "--cached", "tracked"]);
+        fs::write(repo.join("tracked"), "replacement").unwrap();
+    };
+    for expected in ["D ", "??"] {
+        untrack();
+        let result = post(
+            &test,
+            &url,
+            json!({"paths":["tracked"], "expect":[expected]}),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(result["trashed"][0]["path"], "tracked");
+        assert_eq!(
+            fs::read_to_string(result["trashed"][0]["location"].as_str().unwrap()).unwrap(),
+            "replacement"
+        );
+        assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
+    }
+    untrack();
+    let error = post(
+        &test,
+        &url,
+        json!({"paths":["tracked"], "expect":[" M"]}),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    assert_eq!(error["reason"], "changed");
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("D ") && message.contains("??"),
+        "{message}"
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_discard_requires_one_two_character_expectation_per_path() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let url = format!("{}/workspace/discard", test.url(&created.session.id));
+    fs::write(repo.join("tracked"), "keep").unwrap();
+    for expect in [
+        json!([]),
+        json!([" M", "??"]),
+        json!(["é"]),
+        json!([" M "]),
+        Value::Null,
+    ] {
+        let error = post(
+            &test,
+            &url,
+            json!({"paths":["tracked"], "expect":expect}),
+            StatusCode::BAD_REQUEST,
+        )
+        .await;
+        assert_eq!(error["code"], "invalid_request");
+        assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "keep");
     }
     test.finish().await;
 }

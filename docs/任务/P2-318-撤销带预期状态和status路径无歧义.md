@@ -64,3 +64,19 @@
 ## 做完
 
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。踩过的坑指试了不行、换了办法的，工具或环境的行为和预想不一样的；没有就写「没有」，不要凑。回复里只写这几样，加上有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+- `POST /discard` 支持按路径传入 `expect`。取得工作树写锁后，按请求顺序核对所选路径的 Git 状态。首个不匹配使整批返回 409 `conflict`、`reason: "changed"`，英文消息给出路径和当前状态。省略字段走原有撤销流程。
+- `GET /status` 和撤销响应的 `trashed[].path` 将 cwd 下首段字面名为 `~` 的路径写成 `./~` 或 `./~/…`。协议 README、JSON Schema 和 TypeScript 类型已同步。README 说明了核对后其他进程仍可能改动文件的短暂空档。
+- HTTP 回归测试先复现了旧版拒绝 `expect`、两个同名文件都显示成 `~/same`。修改后，6 项针对性测试通过，覆盖状态相符、从 `??` 变成 ` M`、已干净、参数格式及省略字段，并验证把 status 路径原样传给 stage、discard 后两个文件各自的内容和状态。
+- `cargo nextest run -p canter-server` 通过 505 项，按默认配置跳过 5 项。`cargo nextest run -p canter-protocol` 通过 62 项，含生成物逐字节比对。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。
+- 实现取舍是复用 status 的只读 Git 环境和过滤器设置，一次读取所选路径。显式 `expect: null` 按参数格式错误处理。同一路径出现多条状态时，任一条与预期不同就返回 `changed`。
+- 按任务范围只在 `p2-318` 提交。未跑工作区全套测试，未调用真实模型，未合并或推送。踩过的坑没有，无需主控决定。
+
+## 追加和返工记录
+
+- 按交叉审查第 1 条修正双状态核对。`git rm --cached` 后，同一路径同时有 `"D "` 和 `"??"` 两项，传任一项都返回 200，工作副本进入回收处，原路径恢复到 HEAD。传入其他状态时，409 `changed` 消息列出该路径的全部当前状态。按主控决定，消息仍使用相对仓库根的路径。
+- 修复 rein 追加的改名撤销问题。改名目标的工作副本已删除、只剩暂存副本（`AD`）时，复用单独撤销 `AD` 的回收流程，在恢复两端前保存暂存内容并返回 `trashed` 位置。两个 HTTP 回归用例分别只选旧名、只选新名，都核实回收文件含改名后追加并暂存的那一行。
+- `/v1/info.features` 新增 `workspaceDiscardExpect`，表示 discard 接受 `expect` 且 status 提供 `./~/…` 写法。协议 README 已同步三处行为，并说明旧版 discard 因 `deny_unknown_fields` 拒绝带 `expect` 的请求，返回 400。
+- 修改前分别复现了双状态误报 409、改名两端均返回空 `trashed`、能力名缺失。修改后 8 项相关 HTTP 测试全部通过，含工作副本仍在的改名及单独撤销 `AD`。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。没有待主控决定的事项。

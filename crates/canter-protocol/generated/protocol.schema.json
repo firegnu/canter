@@ -8248,6 +8248,14 @@
             "type": "string"
           },
           "minItems": 1
+        },
+        "expect": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 2
+          }
         }
       },
       "required": [
@@ -8424,7 +8432,8 @@
         "mainWorktree",
         "dirty",
         "worktreeLocked",
-        "inUse"
+        "inUse",
+        "changed"
       ]
     },
     "GitPathParams": {

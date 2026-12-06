@@ -42,7 +42,8 @@ impl Error {
                 | Reason::MainWorktree
                 | Reason::Dirty
                 | Reason::WorktreeLocked
-                | Reason::InUse,
+                | Reason::InUse
+                | Reason::Changed,
             ) => ErrorCode::Conflict,
             Some(Reason::TimedOut) => ErrorCode::Internal,
             _ => ErrorCode::InvalidRequest,

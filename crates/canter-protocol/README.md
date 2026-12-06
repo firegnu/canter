@@ -810,7 +810,7 @@ documented in `docs/DESIGN.md` under P2-30.
 | --- | --- |
 | `GET /summary` | `WorkspaceSummary`：`branch`（分支或 detached HEAD 的 7 位提交名）、`changedLines`（`[added, removed]` 或 null）。`changedLines=false` 跳过已跟踪文件的计数，此时该字段为 null，调用方保留已有计数。可选 `untrackedLines=true` 另取新文件总行数。 |
 | `GET /diff` | `WorkspaceDiff`：仓库 `root`、`staged`、`unstaged`、`untracked`；后三项各为 `{text, truncated}`。不可用时按原来的 git 错误返回 `invalidRequest`。 |
-| `GET /status` | `WorkspaceStatus`：`{type:"repository", branch, entries:[[XY, path], ...]}`，或 `{type:"unavailable", reason}`。路径按会话 cwd、会话 HOME 显示。 |
+| `GET /status` | `WorkspaceStatus`：`{type:"repository", branch, entries:[[XY, path], ...]}`，或 `{type:"unavailable", reason}`。会话 cwd 内的路径相对 cwd 显示，首段字面名为 `~` 时写成 `./~` 或 `./~/…`。会话 HOME 下、cwd 外的路径显示为 `~/…`。Git 写接口原样接受这些路径。 |
 | `GET /review?target=...&clientName=...` | 原样组装的 `SessionInputParams`。`target` 缺省/空字符串为未提交改动，否则为 PR 编号或 GitHub PR HTTPS URL；`clientName` 必填。只准备输入，不开始审查；客户端仍通过原有 `/input` 提交，仍要求 `review` 能力。 |
 | `GET /entries` | 一次遍历的 SSE 流，每个 `data` 为 `WorkspaceEntriesBatch`（见下）。 |
 | `GET /file?path=...&startLine=...&endLine=...` | `workspaceFile` 能力。返回单个普通文件的 `WorkspaceFile`，行范围可省略。 |
@@ -852,20 +852,26 @@ documented in `docs/DESIGN.md` under P2-30.
 
 `/v1/info.features` 中的 `workspaceGit` 表示支持以下六个接口，协议版本为 1。前缀为 `/v1/sessions/{id}/workspace`。本机和远程沿用会话工作区的认证与会话查找规则。调用不发模型请求，不写会话事件，不进入模型上下文。
 
+`workspaceDiscardExpect` 表示 `POST /discard` 支持 `expect`，且 `GET /status` 将会话 cwd 下字面名为 `~` 的子目录写成 `./~/…`。旧版服务端只有 `workspaceGit`、没有这项能力时，撤销请求体的 `deny_unknown_fields` 会拒绝带 `expect` 的请求，返回 400 `invalid_request`，整批撤销都不会执行。
+
 | 方法与路径 | JSON 请求体 | 成功响应 |
 | --- | --- | --- |
 | `POST /stage` | `{"paths":["file"]}` 或 `{"all":true}` | `{}` |
 | `POST /unstage` | 同上 | `{}` |
-| `POST /discard` | `{"paths":["file"]}` | `{trashed:[{path,location}]}`，只列实际回收的项目 |
+| `POST /discard` | `{"paths":["file"]}`，可选 `"expect":[" M"]` | `{trashed:[{path,location}]}`，只列实际回收的项目 |
 | `POST /commit` | `{"message":"说明"}` | `{commit,summary}`，完整提交 SHA 和最终提交说明的第一行 |
 | `POST /push` | `{}` 或 `{"setUpstream":true}`，默认 false | `{output}` |
 | `GET /upstream` | 无 | `{branch,upstream,ahead,behind,remotes}` |
 
 `paths` 是非空数组，接受 `GET /status` 的路径写法。相对路径从会话 cwd 算起，`~/` 从会话 HOME 算起，也可传绝对路径。解析符号链接后须在 cwd 所属工作树内，支持 linked worktree。文件名按字面值传给 Git，空格、通配符和开头的短横线都可直接使用。暂存与取消暂存按整个文件操作。`paths` 和 `all:true` 必须恰好给一个，后者选择整个工作树。
 
+`POST /discard` 的 `expect` 与 `paths` 按下标一一对应。每项原样传入 `GET /status` 的两个状态字符，包括空格，如 `"??"`、`" M"`、`"A "`。同一路径有两行时，传任一行的状态即可。数组长度不同或状态长度不为两个字符时返回 400 `invalid_request`。省略 `expect` 时直接按当前状态撤销。
+
+提供 `expect` 时，服务端取得工作树写锁后逐项核对。首个状态不符的路径（包括已干净、没有状态条目的路径）会使整批撤销取消，返回 409 `conflict` 和 `reason: "changed"`，英文 `message` 给出该路径及其全部当前状态。核对与实际撤销之间仍有短暂空档，agent 或其他未持有 canter 写锁的进程仍可能改动文件。
+
 | 撤销时的状态 | 处理 |
 | --- | --- |
-| 已跟踪的修改、删除，或暂存与工作区各有修改 | 暂存区和工作树一起恢复到 HEAD。对于 Git 识别的改名，选中任一端都会恢复两端。若目标端仍在工作树中，先将它连同未暂存的修改移入回收处，并在 `trashed` 中返回位置。 |
+| 已跟踪的修改、删除，或暂存与工作区各有修改 | 暂存区和工作树一起恢复到 HEAD。对于 Git 识别的改名，选中任一端都会恢复两端。若目标端仍在工作树中，先将它连同未暂存的修改移入回收处。若目标端的工作副本已删除（`AD`），先保存仅存的暂存副本。两种情况都在 `trashed` 中返回回收位置。 |
 | 新加进暂存区的文件，包括 `A`、`AM`、intent-to-add | 从暂存区拿掉，将工作树中现存的内容放进回收处。对于工作副本已删除的暂存新增文件（`AD`），先把暂存区里仅存的副本存入同一回收处。 |
 | 未跟踪的 `??` 文件或目录 | 整项移到服务端 `<CANTER_HOME>/workspace-trash/<毫秒时间>-<UUID>/<仓库内相对路径>`，跨文件系统时先复制成功再移除源项。`path` 沿用 status 的显示规则，`location` 是找回该项的绝对路径。回收处不自动清理。同批后续文件移动或 Git 命令失败时，错误说明给出已创建的回收目录。 |
 | 冲突、越界或受保护的路径 | 操作前检查所选路径。冲突返回 `unmerged path`，越界返回 `outside the repository`，沿用 `workspaceFile` 的受保护路径，返回 `protected path`。 |
@@ -884,6 +890,7 @@ documented in `docs/DESIGN.md` under P2-30.
 | --- | --- | --- | --- |
 | 409 | `conflict` | `busy` | canter 正在写同一工作树 |
 | 409 | `conflict` | `locked` | Git 的 index 或引用锁被占用 |
+| 409 | `conflict` | `changed` | 撤销时路径的当前状态与 `expect` 不符 |
 | 409 | `conflict` | `pushRejected` | 远程有本地没有的提交 |
 | 400 | `invalid_request` | `noUpstream` | 没有上游，且未请求设置上游 |
 | 400 | `invalid_request` | `nothingStaged` | 没有暂存的改动可提交 |
