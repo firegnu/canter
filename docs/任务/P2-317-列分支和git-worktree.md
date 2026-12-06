@@ -104,3 +104,10 @@
 - 拿主意的地方：非仓库的机器可读原因定为 `notGitRepository`，同时保留约定的 message 和 Git 原始输出。单个 worktree 的 dirty 探查最多用 1 秒，整次仍按 5 秒预算。没有待主控决定的事项。
 - 踩过的坑：Git 接受已经存在的空目录作为 worktree 位置，所以用排他创建预占目标目录。标签与远程引用同名时，直接去掉 `refs/remotes/` 会返回有歧义的 base，已改用 Git 自己给的短名并补了回归断言。
 - 按派工范围只在 `p2-317` 提交。真实模型调用 0 次，未跑工作区全套测试，未合并或推送。
+
+## 主控审查
+
+- 看了 diff：P2-316 的布局校验、index 锁检查挪成共用函数，逐行一致，P2-316 接口行为不变；`resolve_environment` 原样抽出；`session_environment::for_test` 只影响测试；`git::command`、查询超时、沙箱、`ErrorCode`、`ErrorResponse` 没动，`WorkspaceGitReason` 只加值。删不强删、只 `branch -d`；建用 `--no-track` 且起点先解析成提交号；位置用排他建目录预占。
+- 交叉审查（canter/review-p2-317，Claude Code opus[1m] xhigh，`docs/任务/P2-317-交叉审查.md`）：可以合并，必须改 0 条。建议改 3 条（删 detached worktree 会丢只在 HEAD 上的提交、建被中途杀掉留下 locked 半成品、删除连被忽略的文件一起删）按「只有必须改挡合并」不交回，主控在协议 README 写明三条、记进 HANDOFF，第 1 条要不要补列给用户。
+- 测试：分支上重跑 `canter-server` + `canter-protocol` 564 项通过、5 项跳过；合并后 main 上全套 2272 项通过、50 项跳过，文档测试通过。
+- 结果：一次过

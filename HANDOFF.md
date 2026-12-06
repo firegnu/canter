@@ -163,6 +163,8 @@
 
 ## 已知没修的问题
 
+- git 分支和 worktree（P2-317，12-06 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-317-交叉审查.md`（README 已写明这三条）：① 删 detached worktree 时，只在它 HEAD 上的提交（`checkout --detach` 后又提交、交互式 rebase 停在中途）删后没有引用，接口回 200；改法：detached 时删前 `git rev-list -n1 HEAD --not --branches --tags --remotes` 非空就拒绝。② 建 worktree 检出途中被超时或客户端断开杀掉，留下 locked（`initializing`）的半截 worktree 和已建的分支，经 canter 删不掉、重建不了，要回终端 unlock、`remove --force`、删分支；改法：建不跟着客户端断开，或接受现状。③ 删除会连被忽略的文件（`.env`、构建产物）一起删；只被全局 ignore 忽略的文件，列表算 dirty、删除却放行。
+
 - 会话工作区 git 写操作（P2-316，12-06 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-316-交叉审查.md` 第 4～7 条：① 撤销超过 60 秒只回 `timedOut`，不说已有文件挪进了哪个回收目录（文件在 `~/.canter/workspace-trash/` 下，没丢）。② 指向仓库外的符号链接、悬空链接不能按路径暂存或撤销（`all` 暂存不受影响）；未跟踪目录里有这种链接时整个目录撤销不了。③ 钩子输出里带 `'Cargo.lock'` 之类、服务端 cwd 恰有同名文件时，钩子失败会被报成 409 `locked`。④ 提交签名要 pinentry、macOS 钥匙串弹窗时会等到 5 分钟超时（不卡死）。回收处 `~/.canter/workspace-trash/` 不自动清理。
 
 - 可选会话环境（P2-295）交叉审查建议改、没做的，详见 `docs/任务/P2-295-交叉审查.md` 第 1 条：passwd 里查不到服务端用户，或 passwd 的 HOME/SHELL 不能用（含 SHELL 为空）时，服务端直接起不来；改之前不读 passwd，这类机器照样能起。用户的 Mac、5090、Terminal-Bench 容器都碰不到；会碰到的是 `docker run --user <没登记的 uid>`、musl 静态版跑在 LDAP/SSSD 账号上。改法：拿不到可用账号时退回进程环境的 HOME、跳过探测，doctor 写原因。
