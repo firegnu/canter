@@ -30,7 +30,7 @@ pub(super) async fn list(
     .await
 }
 
-fn expand_path(path: &str, home: &str) -> Result<String, ApiError> {
+pub(super) fn expand_path(path: &str, home: &str) -> Result<String, ApiError> {
     let expanded = match path {
         "~" => home.to_owned(),
         path if path.starts_with("~/") => format!("{}{}", home.trim_end_matches('/'), &path[1..]),

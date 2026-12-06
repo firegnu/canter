@@ -891,6 +891,43 @@ documented in `docs/DESIGN.md` under P2-30.
 | 400 | `invalid_request` | 省略 | 参数、路径、冲突文件、非 Git 工作树或其他 Git 错误 |
 | 404 / 409 | `session_not_found` / `session_not_resumed` | 省略 | 会话不存在或须先 resume |
 
+## git 分支和 worktree（P2-317）
+
+`GET /v1/info` 的 `features` 含 `gitWorktrees` 时，新会话页可用下列接口。调用沿用本机 socket 和远程令牌认证，无需会话 ID。`path` 必填，建 worktree 的 `location` 可省略。两者都接受绝对路径、`~` 或 `~/…`，后两种按 `/v1/info.home` 展开。
+
+| 方法与路径 | 参数 | 成功响应 |
+| --- | --- | --- |
+| `GET /v1/git/branches?path=…` | 仓库内的目录 | `{repository,current,base,branches:[{name,upstream,worktree}],truncated}` |
+| `GET /v1/git/worktrees?path=…` | 仓库内的目录 | `{repository,worktrees:[{path,branch,head,main,locked,prunable,dirty}]}` |
+| `POST /v1/git/worktrees` | `{path,branch,create?,base?,location?}` | `{path,branch}`，绝对路径可直接用作新会话的 cwd |
+| `POST /v1/git/worktrees/remove` | `{path,deleteBranch?}`，path 指向待删 worktree 的根目录 | `{path,branch,branchDeleted,branchOutput}` |
+
+`repository` 是主 worktree 的根目录。`current` 是所问目录检出的分支，detached 时为 null。`base` 来自本机的 `refs/remotes/origin/HEAD`（如 `origin/main`），缺失时为 null。有同名标签时 Git 会给出可区分的名字，如 `remotes/origin/main`。分支列表只含本地分支，按最近提交时间降序，超过 1000 个时只回前 1000 个并标记 `truncated`。`upstream` 是上游短名，`worktree` 是检出该分支的目录，各自缺失时为 null。查询只读本机引用，不 fetch。
+
+worktree 列表的 `head` 是提交号前 7 位，unborn 时为 null。`branch` 在 detached 时为 null。`main` 表示主 worktree，`locked` 和 `prunable` 对应 Git 的标记。`dirty` 表示有暂存、未暂存的改动或未忽略的新文件。目录已丢失、状态不可读或探查超时，该项回 null，其他项照常返回。
+
+建 worktree 时，`create` 默认 true，从 `base` 建一个新分支。省略 `base` 使用所问目录所在 worktree 的 HEAD。Git 使用 `worktree add --no-track -b`，所以从 `origin/main` 起步的新分支也没有上游，rein 可用 P2-316 的 `setUpstream:true` 发布到同名远程分支。`create:false` 检出一个已有且空闲的本地分支，此时传 `base` 会返回 400。分支名按 `git check-ref-format --branch` 校验。默认位置为主仓库的同级目录 `<主仓库目录名>-worktrees/<分支名，/ 换成 ->`。指定或默认位置已存在时均拒绝，包括空目录。
+
+删除前，服务端检查主 worktree、Git 的 locked 标记、未提交改动和打开会话的占用。会话的 cwd 或任一 additionalDirectories 位于该 worktree（含子目录）时返回 `inUse`。只存盘、当前未打开的会话不挡删除。删除只用 `git worktree remove`。`deleteBranch` 默认 false。为 true 且原来检出了分支时，成功删除 worktree 后再运行 `git branch -d`。例如分支尚未合并，worktree 已删除，分支保留，响应中 `branchDeleted:false`、`branchOutput` 为 Git 的原始输出。其他情况下 `branchOutput` 为 null。detached worktree 的 `branch` 为 null，`branchDeleted` 为 false。
+
+两项 GET 使用现有只读 Git 加固，各限时 5 秒。检查 dirty 时，每个 worktree 最多用 1 秒，并受整次查询的剩余时间约束。写操作采用服务端给未传 env 的新会话使用的完整环境，沿用 P2-316 的 Git 配置、钩子、空 stdin、独立进程组和非交互凭证设置。按物理 git common dir 串行建删，同仓库的另一项建删立即返回 `busy`。建限时 5 分钟，删（含删分支）限时 60 秒，超时或客户端断开会终止运行中的进程组。canter 不另外执行 setup 脚本。调用不发模型请求、不产生会话事件、不进模型上下文、不走批准。
+
+会话开在 linked worktree 里，启用沙箱也可以直接 `git commit`。macOS 和 Linux 的现有沙箱都放行该 worktree 的 gitdir 和主仓库的 common dir，继续保护 `config`、`hooks` 等路径。已有回归测试见 `crates/canter-tools/tests/sandbox.rs`。
+
+错误使用 `WorkspaceGitError`。Git 命令失败时 `output` 保留标准输出和标准错误末尾最多 32 KiB，同 P2-316。
+
+| HTTP | `code` | `reason` | 条件 |
+| --- | --- | --- | --- |
+| 400 | `invalid_request` | `notGitRepository` | 所问目录不在 Git 仓库里，message 为 `not a git repository` |
+| 400 | `invalid_request` | `branchNotFound` | 检出已有本地分支时找不到该分支 |
+| 400 | `invalid_request` | 省略 | 路径写法错误（`path must be absolute`）、非法分支名、无效 base 或其他 Git 错误 |
+| 409 | `conflict` | `branchExists` / `branchInUse` | 要新建的分支已存在 / 要检出的分支已被占用 |
+| 409 | `conflict` | `locationExists` | 目标位置已存在 |
+| 409 | `conflict` | `mainWorktree` / `worktreeLocked` | 要删除的是主 worktree / Git 标记为 locked 的 worktree |
+| 409 | `conflict` | `dirty` / `inUse` | 要删除的 worktree 有改动或新文件 / 有打开的会话在使用 |
+| 409 | `conflict` | `busy` / `locked` | canter 正在同仓库建删 / Git 的锁已被占用 |
+| 500 | `internal` | `timedOut` | 操作超出时限 |
+
 ## 列目录（P2-312）
 
 `GET /v1/info` 的 `features` 含 `directoryListing` 时，客户端可在创建会话前调用 `GET /v1/directories?path=<路径>` 逐层选择工作目录。接口沿用服务端已有认证，查询只读，无需会话 ID。

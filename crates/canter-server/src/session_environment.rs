@@ -105,7 +105,11 @@ impl SessionEnvironment {
     pub fn for_test(home: &Path) -> Self {
         let home = home.display().to_string();
         Self {
-            variables: BTreeMap::from([("HOME".into(), home.clone())]),
+            variables: BTreeMap::from([
+                ("HOME".into(), home.clone()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+                ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ]),
             home,
             source: Source::InteractiveLogin,
         }

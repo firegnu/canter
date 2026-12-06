@@ -54,6 +54,9 @@ pub mod routes {
     pub const INFO: &str = "/v1/info";
     pub const DIRECTORIES: &str = "/v1/directories";
     pub const DIRECTORY_SEARCH: &str = "/v1/directories/search";
+    pub const GIT_BRANCHES: &str = "/v1/git/branches";
+    pub const GIT_WORKTREES: &str = "/v1/git/worktrees";
+    pub const GIT_WORKTREE_REMOVE: &str = "/v1/git/worktrees/remove";
     pub const DOCTOR: &str = "/v1/doctor";
     pub const RUNNING_TURNS: &str = "/v1/runningTurns";
     pub const FOLDER_TRUST: &str = "/v1/folderTrust";

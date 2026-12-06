@@ -228,16 +228,23 @@ impl App {
             restricted_mode,
             lsp_file_access: Some(crate::trust::file_access(self.home.clone())),
             lsp: config.lsp.clone(),
-            environment: self.session_environment.resolve(
-                environment,
-                self.reload
-                    .as_ref()
-                    .map(|reload| reload.session_environment())
-                    .unwrap_or_default(),
-            ),
+            environment: self.resolve_environment(environment),
             mcp_tools: config.mcp_tools.clone(),
             protected_paths: vec![self.home.clone(), self.home.join("config.json")],
         }
+    }
+
+    fn resolve_environment(
+        &self,
+        environment: Option<BTreeMap<String, String>>,
+    ) -> BTreeMap<String, String> {
+        self.session_environment.resolve(
+            environment,
+            self.reload
+                .as_ref()
+                .map(|reload| reload.session_environment())
+                .unwrap_or_default(),
+        )
     }
 
     async fn session(&self, id: &str) -> Result<Session, ApiError> {
@@ -335,6 +342,18 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
             get(directories::list).post(directories::create),
         )
         .route(routes::DIRECTORY_SEARCH, get(directories::search))
+        .route(
+            routes::GIT_BRANCHES,
+            get(workspace::write::worktrees::branches),
+        )
+        .route(
+            routes::GIT_WORKTREES,
+            get(workspace::write::worktrees::list).post(workspace::write::worktrees::create),
+        )
+        .route(
+            routes::GIT_WORKTREE_REMOVE,
+            post(workspace::write::worktrees::remove),
+        )
         .route(routes::DOCTOR, get(doctor::handle))
         .route(routes::RUNNING_TURNS, get(running_turns))
         .route(routes::FOLDER_TRUST, get(folder_trust).post(trust_folder))
@@ -539,6 +558,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "workspaceQueries".into(),
             "workspaceFile".into(),
             "workspaceGit".into(),
+            "gitWorktrees".into(),
             "directoryListing".into(),
             "directoryDetails".into(),
             "directorySearch".into(),
