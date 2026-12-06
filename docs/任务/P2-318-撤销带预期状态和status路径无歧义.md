@@ -1,5 +1,7 @@
 # 任务：撤销带预期状态，status 路径无歧义
 
+2026-12-06，canter/main 交给 canter/dev-p2-318（Codex，gpt-6.2-astra / xhigh）。
+路由：碰要害 / 交叉审查要 / 影响面：碰要害（路由：重（置信 0.31）、要、碰要害）
 依据：rein 需求第 23 条（rein 仓库 `docs/canter需求.md`，rein P3-83 交叉审查）。在 P2-316 的 `POST /discard` 加可选的预期状态；`GET /status` 和撤销回答里，会话目录下字面叫 `~` 的子目录写成 `./~/…`。不改其他接口和行为。
 类型：功能变更
 执行：派出
@@ -42,7 +44,7 @@
 
 - rein 要的：`POST /discard` 每个路径可带客户端看到的两个字母，执行时状态不一样就整批不动、回 `reason: changed`，不带时照现在；`GET /status` 把会话目录下字面叫 `~` 的子目录写成 `./~/…`，写接口不会当成 HOME；README 写清楚。
 - 其他接口、响应、错误格式、协议版本不变；不带 `expect` 的撤销行为不变；`display_path` 只改字面 `~` 这一种。
-- 验证只做这些（针对测试，再跑相关 crate 的测试一次）：
+- 验证只做这些（针对测试含边角用例，再跑相关 crate 的测试一次）：
   - 针对这件活的测试：`expect` 一致时照常撤销；`??` 预期但现在是 ` M`（提交后再改）时整批不动、回 `changed`、文件和回收处都没变；预期了但现在干净；长度不一致、格式不对 400；不带 `expect` 照旧。cwd 下有字面 `~` 目录时 `/status` 回 `./~/…`，把它原样传给 stage、discard 动的是 cwd 下那个文件、不是 HOME 里的；HOME 下 cwd 外的路径照旧 `~/…`。
   - `cargo nextest run -p canter-server`、`cargo nextest run -p canter-protocol`；
   - `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`；
