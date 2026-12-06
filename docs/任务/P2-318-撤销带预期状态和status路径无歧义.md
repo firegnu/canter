@@ -1,0 +1,64 @@
+# 任务：撤销带预期状态，status 路径无歧义
+
+依据：rein 需求第 23 条（rein 仓库 `docs/canter需求.md`，rein P3-83 交叉审查）。在 P2-316 的 `POST /discard` 加可选的预期状态；`GET /status` 和撤销回答里，会话目录下字面叫 `~` 的子目录写成 `./~/…`。不改其他接口和行为。
+类型：功能变更
+执行：派出
+提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
+你是被委派的 agent：照本文件做，不要再开别的 agent。
+
+## 用户原话
+
+- 用户 12-6（经 rein 主控）：「送吧」；照旧「只加可选字段、不改现有行为，爆炸半径要小」。
+- rein 转来的需求要点（rein `docs/canter需求.md` 第 23 节，字段名、写法由 canter 定）：① `POST /discard` 的每个路径可以带上客户端看到的 git 两个字母，执行时这个文件的状态和预期不一样就整批不动、返回能认出来的 `reason`（比如 `changed`），不带时照现在。② `GET /status` 把会话目录下字面叫 `~` 的子目录写成 `./~/…`，让写接口不会把它当成 HOME 展开。做完在 README 写清楚。
+- 为什么（rein 12-6）：用户看撤销确认框时 agent 可能还在改同一个文件，确认时是 `??`（会挪进回收处），按下时可能已是 ` M`（会被恢复到 HEAD），结果和用户同意的不一样；rein 确认后重读一次 status，但重读到 canter 执行之间还有空档，只有 canter 执行时核对才能补上。`display_path` 把字面 `~` 目录显示成 `~/…`，写接口却把 `~/` 展开成会话 HOME，HOME 本身是工作树时两种解释指向不同文件。都很少碰到，不急。
+
+## 先读
+
+- `CLAUDE.md`（仓库根）的「规矩」。
+- `crates/canter-protocol/README.md`「会话工作区只读查询（P2-299）」里 `/status` 一行和「会话工作区 git 写操作（P2-316）」。
+- `crates/canter-server/src/workspace/write/discard.rs`、`write/mod.rs`（`Repo::paths`、串行锁、错误体）；`crates/canter-server/src/workspace/git.rs` 的 `status`（`--porcelain=v1 --untracked-files=all --no-renames`）；`workspace/mod.rs` 的 `display_path`。
+- `crates/canter-protocol/src/workspace_git.rs` 的 `WorkspaceDiscardParams`、`WorkspaceGitReason`。
+
+## 在哪里干活
+
+- worktree：`../canter-worktrees/p2-318`，分支 `p2-318`（已从 main 建好）。
+- 编译目录：命令前加 `CARGO_TARGET_DIR=$HOME/Developer/personal_projs/canter-worktrees/.target/p2-318`。
+- 测试照 P2-316 的工作区 git 测试，用临时 HOME、`CANTER_HOME` 和仓库，不碰用户真实的目录、配置和凭证。
+
+## 要做的
+
+1. **撤销带预期状态**：
+   - `WorkspaceDiscardParams` 加可选的 `expect`：字符串数组，和 `paths` 一一对应，每项是客户端在 `GET /status` 里看到的那两个字母（比如 `"??"`、`" M"`、`"A "`）。`paths` 的类型不变。省略 `expect` 时行为和现在完全一样。
+   - 给了 `expect`：长度和 `paths` 不一样、某项不是两个字符 → 400 `invalid_request`。
+   - 核对在拿到同仓库写锁之后、动任何东西之前做：按和 `GET /status` 同样的口径（`--porcelain=v1 --untracked-files=all --no-renames`）取每个路径当前的两个字母，有一个和预期不同（含现在已干净、没有条目）就整批不动，回 409 `conflict`，`reason: "changed"`，message 写明第一个不一致的路径和现在的状态（英文）。
+   - 核对和执行之间仍可能有毫秒级空档（agent 不拿 canter 的锁），README 照实写。
+   - `WorkspaceGitReason` 加 `changed`。
+2. **status 路径无歧义**：`display_path` 的结果相对会话 cwd、且第一段正好是 `~` 时，前面加 `./`（`~/x` → `./~/x`）。只改这一种；HOME 下、cwd 外的路径照旧写 `~/…`，`~foo` 这种不动。
+   - 这会让 `GET /status` 的 `entries` 和 `POST /discard` 回答里 `trashed[].path` 在这一种情况下变成 `./~/…`，终端显示同样变化；其余输出逐字不变。
+   - 写接口收到 `./~/…` 按相对 cwd 解析（现在应该已经是这样，测一下）。
+3. **协议类型和文档**：生成物跟着更新。协议 README：P2-316 一节写 `expect`、`changed` 和空档；P2-299 一节 `/status` 那行写明字面 `~` 目录写成 `./~/…`、写接口原样收。DESIGN 不用改。
+
+## 怎么算做完
+
+- rein 要的：`POST /discard` 每个路径可带客户端看到的两个字母，执行时状态不一样就整批不动、回 `reason: changed`，不带时照现在；`GET /status` 把会话目录下字面叫 `~` 的子目录写成 `./~/…`，写接口不会当成 HOME；README 写清楚。
+- 其他接口、响应、错误格式、协议版本不变；不带 `expect` 的撤销行为不变；`display_path` 只改字面 `~` 这一种。
+- 验证只做这些（针对测试，再跑相关 crate 的测试一次）：
+  - 针对这件活的测试：`expect` 一致时照常撤销；`??` 预期但现在是 ` M`（提交后再改）时整批不动、回 `changed`、文件和回收处都没变；预期了但现在干净；长度不一致、格式不对 400；不带 `expect` 照旧。cwd 下有字面 `~` 目录时 `/status` 回 `./~/…`，把它原样传给 stage、discard 动的是 cwd 下那个文件、不是 HOME 里的；HOME 下 cwd 外的路径照旧 `~/…`。
+  - `cargo nextest run -p canter-server`、`cargo nextest run -p canter-protocol`；
+  - `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`；
+  - 不跑全套。觉得不够，在回复里说，不要自己加。
+
+## 不要做
+
+- 不改 `paths` 的类型，不给 stage、unstage、commit、push 加预期状态，不改 discard 的其他行为。
+- 不改其他接口和响应，不加新的 `ErrorCode`，不改现有错误体；不改 `git::command`、`run` 和现有查询的超时、环境。
+- 不改终端代码、会话、事件、配置。
+- 不针对某一家模型写特例。
+- 不调真实的模型接口；测试不碰用户的 `~/.canter`、真实 HOME、真实的 git 配置和凭证。
+- 不要按项目名或路径批量杀进程（`pkill -f canter` 这类）：主控和别的 agent 的进程命令行里都带着项目名和工作目录，一条命令能把它们全杀掉。停自己起的服务用起的时候记下的 PID。
+- 碰到要拿主意的事（比如终端别处也靠 `~/` 开头判断路径），停下来，在回复里写清问题、可选办法和你的建议，然后结束这一轮，等主控回复再接着做；不在自己窗口里问用户，不开着命令等，不要自己换别的办法。主控的决定写进完成记录。
+- 不合并到 main，不推送。只在 `p2-318` 上提交。
+
+## 做完
+
+在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。踩过的坑指试了不行、换了办法的，工具或环境的行为和预想不一样的；没有就写「没有」，不要凑。回复里只写这几样，加上有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
