@@ -1,5 +1,4 @@
-//! Explicit client actions. Only the handlers in this module use session Git
-//! configuration, hooks and credentials.
+//! Explicit client Git actions using the session or server-default environment.
 use super::*;
 use canter_protocol::WorkspaceGitReason as Reason;
 use process::{Output, capture};
@@ -14,6 +13,7 @@ use tokio::process::Command;
 
 mod process;
 mod remote;
+pub(in crate::http) mod worktrees;
 pub(in crate::http) use remote::{push, upstream};
 mod discard;
 pub(in crate::http) use discard::discard;
@@ -32,7 +32,18 @@ impl Error {
 
     fn git(message: &str, reason: Option<Reason>, output: Option<String>) -> Self {
         let code = match reason {
-            Some(Reason::Busy | Reason::Locked | Reason::PushRejected) => ErrorCode::Conflict,
+            Some(
+                Reason::Busy
+                | Reason::Locked
+                | Reason::PushRejected
+                | Reason::BranchExists
+                | Reason::BranchInUse
+                | Reason::LocationExists
+                | Reason::MainWorktree
+                | Reason::Dirty
+                | Reason::WorktreeLocked
+                | Reason::InUse,
+            ) => ErrorCode::Conflict,
             Some(Reason::TimedOut) => ErrorCode::Internal,
             _ => ErrorCode::InvalidRequest,
         };
@@ -79,8 +90,8 @@ async fn deadline<T>(secs: u64, action: impl Future<Output = Result<T>>) -> Resu
         .map_err(|_| Error::git("git operation timed out", Some(Reason::TimedOut), None))?
 }
 
-// A process-wide, non-waiting lock keyed by the physical worktree (shared by
-// sessions under different subdirectories). Removing the key is synchronous on drop.
+// Session writes key on the physical worktree, worktree management on the
+// physical common dir. Removing the key is synchronous on drop.
 static WRITING: LazyLock<StdMutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 struct WorktreeLock(PathBuf);
@@ -129,6 +140,40 @@ fn command(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
     cmd
 }
 
+const SELECTORS: [&str; 5] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+];
+
+async fn validate_layout(root: &Path, env: &BTreeMap<String, String>) -> Result<()> {
+    if SELECTORS.iter().any(|key| env.contains_key(*key)) {
+        let layout = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--show-toplevel",
+            "--absolute-git-dir",
+            "--git-common-dir",
+            "--git-path",
+            "index",
+            "--git-path",
+            "objects",
+        ];
+        let mut expected = command(root, env);
+        for key in SELECTORS {
+            expected.env_remove(key);
+        }
+        let expected = capture(expected.args(layout)).await?.check()?;
+        let selected = capture(command(root, env).args(layout)).await?.check()?;
+        if selected.text()? != expected.text()? {
+            return Err(Error::invalid("outside the repository"));
+        }
+    }
+    Ok(())
+}
+
 impl Repo {
     async fn open(app: &App, id: &str) -> Result<Self> {
         let session = app.session(id).await?;
@@ -137,14 +182,7 @@ impl Repo {
         let mut discover = command(&cwd, &env);
         // Only the repository discovered from cwd may be modified, even if a
         // calling shell exported Git's plumbing variables for a different repo.
-        let selectors = [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_COMMON_DIR",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-        ];
-        for key in selectors {
+        for key in SELECTORS {
             discover.env_remove(key);
         }
         let root = capture(discover.args(["rev-parse", "--show-toplevel"]))
@@ -156,28 +194,7 @@ impl Repo {
             return Err(Error::invalid("outside the repository"));
         }
         let lock = WorktreeLock::acquire(&root)?;
-        if selectors.iter().any(|key| env.contains_key(*key)) {
-            let layout = [
-                "rev-parse",
-                "--path-format=absolute",
-                "--show-toplevel",
-                "--absolute-git-dir",
-                "--git-common-dir",
-                "--git-path",
-                "index",
-                "--git-path",
-                "objects",
-            ];
-            let mut expected = command(&root, &env);
-            for key in selectors {
-                expected.env_remove(key);
-            }
-            let expected = capture(expected.args(layout)).await?.check()?;
-            let selected = capture(command(&root, &env).args(layout)).await?.check()?;
-            if selected.text()? != expected.text()? {
-                return Err(Error::invalid("outside the repository"));
-            }
-        }
+        validate_layout(&root, &env).await?;
         Ok(Self {
             session,
             cwd,
@@ -201,16 +218,7 @@ impl Repo {
         let index = self
             .run(&["rev-parse", "--path-format=absolute", "--git-path", "index"])
             .await?;
-        let index = index.text()?;
-        let lock = format!("{}.lock", index.strip_suffix('\n').unwrap_or(index));
-        if tokio::fs::try_exists(&lock).await? {
-            return Err(Error::git(
-                "git index is locked",
-                Some(Reason::Locked),
-                None,
-            ));
-        }
-        Ok(())
+        check_index_path(index.text()?).await
     }
 
     async fn paths(&self, inputs: Vec<String>) -> Result<Vec<PathBuf>> {
@@ -244,6 +252,18 @@ impl Repo {
         .await
         .map_err(|_| ApiError::internal())?
     }
+}
+
+async fn check_index_path(index: &str) -> Result<()> {
+    let lock = format!("{}.lock", index.strip_suffix('\n').unwrap_or(index));
+    if tokio::fs::try_exists(&lock).await? {
+        return Err(Error::git(
+            "git index is locked",
+            Some(Reason::Locked),
+            None,
+        ));
+    }
+    Ok(())
 }
 
 // Validate the final symlink target but pass its name to Git: staging a link

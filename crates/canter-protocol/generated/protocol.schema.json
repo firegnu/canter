@@ -8415,7 +8415,242 @@
         "pushRejected",
         "noUpstream",
         "nothingStaged",
-        "timedOut"
+        "timedOut",
+        "notGitRepository",
+        "branchExists",
+        "branchNotFound",
+        "branchInUse",
+        "locationExists",
+        "mainWorktree",
+        "dirty",
+        "worktreeLocked",
+        "inUse"
+      ]
+    },
+    "GitPathParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "GitBranchesResponse": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "current": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitBranch"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repository",
+        "current",
+        "base",
+        "branches",
+        "truncated"
+      ]
+    },
+    "GitBranch": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "upstream": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "upstream",
+        "worktree"
+      ]
+    },
+    "GitWorktreesResponse": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "worktrees": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitWorktree"
+          }
+        }
+      },
+      "required": [
+        "repository",
+        "worktrees"
+      ]
+    },
+    "GitWorktree": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "main": {
+          "type": "boolean"
+        },
+        "locked": {
+          "type": "boolean"
+        },
+        "prunable": {
+          "type": "boolean"
+        },
+        "dirty": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "branch",
+        "head",
+        "main",
+        "locked",
+        "prunable",
+        "dirty"
+      ]
+    },
+    "GitWorktreeCreateParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "create": {
+          "type": "boolean",
+          "default": true
+        },
+        "base": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "location": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "branch"
+      ]
+    },
+    "GitWorktreeCreateResponse": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "branch"
+      ]
+    },
+    "GitWorktreeRemoveParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "deleteBranch": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "GitWorktreeRemoveResponse": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "branchDeleted": {
+          "type": "boolean"
+        },
+        "branchOutput": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "branch",
+        "branchDeleted",
+        "branchOutput"
       ]
     }
   }

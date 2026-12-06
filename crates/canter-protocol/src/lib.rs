@@ -8,6 +8,8 @@ mod workspace;
 pub use workspace::*;
 mod workspace_git;
 pub use workspace_git::*;
+mod git_worktrees;
+pub use git_worktrees::*;
 mod doctor;
 pub use doctor::*;
 mod event;

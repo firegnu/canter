@@ -48,6 +48,10 @@ async fn tail(mut pipe: impl AsyncRead + Unpin, limit: usize) -> io::Result<Tail
 }
 
 impl Output {
+    pub fn has_stdout(&self) -> bool {
+        !self.stdout.bytes.is_empty()
+    }
+
     pub fn text(&self) -> Result<&str> {
         if self.stdout.clipped {
             return Err(Error::invalid("git data exceeded the limit"));

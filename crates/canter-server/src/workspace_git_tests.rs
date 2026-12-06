@@ -724,3 +724,6 @@ async fn interrupted_commit(timeout: bool) {
     );
     test.finish().await;
 }
+
+#[path = "git_worktrees_tests.rs"]
+mod git_worktrees;

@@ -88,6 +88,15 @@ pub enum WorkspaceGitReason {
     NoUpstream,
     NothingStaged,
     TimedOut,
+    NotGitRepository,
+    BranchExists,
+    BranchNotFound,
+    BranchInUse,
+    LocationExists,
+    MainWorktree,
+    Dirty,
+    WorktreeLocked,
+    InUse,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
