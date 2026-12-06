@@ -182,17 +182,30 @@ async fn workspace_git_discard_restores_head_and_recovers_new_files_and_director
     )
     .await;
     assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
-    git(&repo, &["mv", "tracked", "renamed"]);
-    let result = post(
-        &test,
-        &format!("{base}/discard"),
-        json!({"paths":["renamed"]}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(result, json!({"trashed":[]}));
-    assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
-    assert!(!repo.join("renamed").exists());
+    for (selected, contents) in [("tracked", "edit after rename"), ("renamed", "base\n")] {
+        git(&repo, &["mv", "tracked", "renamed"]);
+        fs::write(repo.join("renamed"), contents).unwrap();
+        let result = post(
+            &test,
+            &format!("{base}/discard"),
+            json!({"paths":[selected]}),
+            StatusCode::OK,
+        )
+        .await;
+        let trashed = result["trashed"].as_array().unwrap();
+        assert_eq!(trashed.len(), 1);
+        assert_eq!(trashed[0]["path"], "renamed");
+        assert_eq!(
+            fs::read_to_string(trashed[0]["location"].as_str().unwrap()).unwrap(),
+            contents
+        );
+        assert_eq!(fs::read_to_string(repo.join("tracked")).unwrap(), "base\n");
+        assert!(!repo.join("renamed").exists());
+        assert_eq!(
+            get(&test, format!("{base}/status")).await["entries"],
+            json!([])
+        );
+    }
     test.finish().await;
 }
 
@@ -388,8 +401,6 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
         upstream().await,
         json!({"branch":"topic","upstream":"origin/topic","ahead":0,"behind":0,"remotes":["origin"]})
     );
-    // Track a differently named branch. The default push policy would refuse.
-    git(&repo, &["push", "-qu", "origin", "topic:review"]);
     git(&repo, &["commit", "--allow-empty", "-qm", "local"]);
     assert_eq!(upstream().await["ahead"], 1);
     post(&test, &push, json!({}), StatusCode::OK).await;
@@ -401,7 +412,7 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
         &[
             "clone",
             "-qb",
-            "review",
+            "topic",
             bare.to_str().unwrap(),
             peer.to_str().unwrap(),
         ],
@@ -423,12 +434,25 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
     git(&repo, &["commit", "--allow-empty", "-qm", "diverged"]);
     let rejected = post(&test, &push, json!({}), StatusCode::CONFLICT).await;
     assert_eq!(rejected["reason"], "pushRejected");
-    assert!(rejected["output"].as_str().unwrap().contains("!"));
+    assert!(
+        rejected["output"]
+            .as_str()
+            .unwrap()
+            .contains("[rejected] (fetch first)")
+    );
     assert_eq!(upstream().await["behind"], 0);
     git(&repo, &["fetch", "-q", "origin"]);
     assert_eq!(
         upstream().await,
-        json!({"branch":"topic","upstream":"origin/review","ahead":1,"behind":1,"remotes":["origin"]})
+        json!({"branch":"topic","upstream":"origin/topic","ahead":1,"behind":1,"remotes":["origin"]})
+    );
+    let rejected = post(&test, &push, json!({}), StatusCode::CONFLICT).await;
+    assert_eq!(rejected["reason"], "pushRejected");
+    assert!(
+        rejected["output"]
+            .as_str()
+            .unwrap()
+            .contains("[rejected] (non-fast-forward)")
     );
     git(&repo, &["switch", "--detach", "-q"]);
     assert_eq!(
@@ -462,6 +486,70 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
         created.event_seq
     );
     assert!(test.model.0.lock().unwrap().is_empty());
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_push_refuses_an_upstream_with_a_different_branch_or_push_remote() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let created = session(&test, &repo).await;
+    let url = format!("{}/workspace/push", test.url(&created.session.id));
+    let origin = test.root.path().join("origin.git");
+    let fork = test.root.path().join("fork.git");
+    for (name, bare) in [("origin", &origin), ("fork", &fork)] {
+        git(&repo, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+        git(&repo, &["remote", "add", name, bare.to_str().unwrap()]);
+        git(&repo, &["push", "-q", name, "topic"]);
+    }
+    git(&repo, &["push", "-qu", "origin", "topic:review"]);
+    let before = fs::read(origin.join("refs/heads/review")).unwrap();
+    git(&repo, &["commit", "--allow-empty", "-qm", "local only"]);
+    for (tracking, policy, remote) in [
+        ("origin/review", "simple", "origin"),
+        ("origin/review", "upstream", "origin"),
+        ("origin/topic", "simple", "fork"),
+    ] {
+        git(&repo, &["branch", "--set-upstream-to", tracking]);
+        git(&repo, &["config", "push.default", policy]);
+        git(&repo, &["config", "remote.pushDefault", remote]);
+        let error = post(&test, &url, json!({}), StatusCode::BAD_REQUEST).await;
+        assert_eq!(
+            error,
+            json!({"code":"invalid_request","message":"push destination differs from upstream; push from a terminal"})
+        );
+        for path in [
+            origin.join("refs/heads/review"),
+            origin.join("refs/heads/topic"),
+            fork.join("refs/heads/topic"),
+        ] {
+            assert_eq!(fs::read(path).unwrap(), before);
+        }
+    }
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_git_push_preserves_remote_hook_rejection_without_a_reason() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    let bare = test.root.path().join("remote.git");
+    git(&repo, &["init", "-q", "--bare", bare.to_str().unwrap()]);
+    git(&repo, &["remote", "add", "origin", bare.to_str().unwrap()]);
+    git(&repo, &["push", "-qu", "origin", "topic"]);
+    git(&repo, &["commit", "--allow-empty", "-qm", "local only"]);
+    executable(
+        &bare.join("hooks/pre-receive"),
+        "#!/bin/sh\necho 'fixture policy declined' >&2\nexit 1\n",
+    );
+    let created = session(&test, &repo).await;
+    let url = format!("{}/workspace/push", test.url(&created.session.id));
+    let error = post(&test, &url, json!({}), StatusCode::BAD_REQUEST).await;
+    assert_eq!(error["code"], "invalid_request");
+    assert!(error.get("reason").is_none());
+    let output = error["output"].as_str().unwrap();
+    assert!(output.contains("[remote rejected] (pre-receive hook declined)"));
+    assert!(output.contains("fixture policy declined"));
     test.finish().await;
 }
 

@@ -18,12 +18,16 @@ struct Tracking {
     full_ref: String,
     remote: String,
     destination: String,
+    push_remote: String,
 }
 
 async fn tracking(mut git: Command, branch: &str) -> Result<Option<Tracking>> {
     let refs = capture(git.args([
         "for-each-ref",
-        "--format=%(upstream:short)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
+        concat!(
+            "--format=%(upstream:short)%00%(upstream)%00%(upstream:remotename)",
+            "%00%(upstream:remoteref)%00%(push:remotename)"
+        ),
         &format!("refs/heads/{branch}"),
     ]))
     .await?
@@ -34,7 +38,7 @@ async fn tracking(mut git: Command, branch: &str) -> Result<Option<Tracking>> {
         return Ok(None);
     }
     let fields: Vec<_> = row.split('\0').collect();
-    let [name, full_ref, remote, destination] = fields.as_slice() else {
+    let [name, full_ref, remote, destination, push_remote] = fields.as_slice() else {
         return Err(ApiError::internal().into());
     };
     Ok((!full_ref.is_empty()).then(|| Tracking {
@@ -42,6 +46,7 @@ async fn tracking(mut git: Command, branch: &str) -> Result<Option<Tracking>> {
         full_ref: full_ref.to_string(),
         remote: remote.to_string(),
         destination: destination.to_string(),
+        push_remote: push_remote.to_string(),
     }))
 }
 
@@ -114,11 +119,18 @@ pub(in crate::http) async fn push(
             .await?
             .ok_or_else(|| Error::invalid("detached HEAD"))?;
         let source = format!("refs/heads/{branch}");
-        let (remote, destination, set_upstream) = match tracking(repo.git(), &branch).await? {
-            Some(upstream) => (upstream.remote, upstream.destination, false),
+        let (remote, set_upstream) = match tracking(repo.git(), &branch).await? {
+            Some(upstream) => {
+                if upstream.push_remote != upstream.remote || upstream.destination != source {
+                    return Err(Error::invalid(
+                        "push destination differs from upstream; push from a terminal",
+                    ));
+                }
+                (upstream.remote, false)
+            }
             None if params.set_upstream => {
                 repo.run(&["remote", "get-url", "--push", "origin"]).await?;
-                ("origin".into(), source.clone(), true)
+                ("origin".into(), true)
             }
             None => {
                 return Err(Error::git(
@@ -128,8 +140,7 @@ pub(in crate::http) async fn push(
                 ));
             }
         };
-        // Supplying exactly one unforced refspec avoids push.default,
-        // remote.*.push and pushRemote redirecting or adding other branches.
+        // Push only the checked, same-name branch, regardless of remote.*.push.
         let mut cmd = repo.git();
         cmd.arg("-c")
             .arg(format!("remote.{remote}.mirror=false"))
@@ -143,21 +154,30 @@ pub(in crate::http) async fn push(
         if set_upstream {
             cmd.arg("--set-upstream");
         }
-        let output = capture(
-            cmd.arg("--")
-                .arg(remote)
-                .arg(format!("{source}:{destination}")),
-        )
-        .await?;
-        if !output.status.success() {
-            let rejected = output
-                .text()
-                .is_ok_and(|s| s.lines().any(|line| line.starts_with("!\t")));
-            return Err(output.failure(rejected.then_some(Reason::PushRejected)));
+        let output = capture(cmd.arg("--").arg(remote).arg(format!("{source}:{source}"))).await?;
+        if output.status.success() {
+            return Ok(Json(WorkspacePushResponse {
+                output: output.output(),
+            }));
         }
-        Ok(Json(WorkspacePushResponse {
-            output: output.output(),
-        }))
+        let mut reason = None;
+        if let Ok(text) = output.text() {
+            for rejected in text.lines().filter_map(|line| line.strip_prefix("!\t")) {
+                match rejected.split_once('\t') {
+                    Some((_, "[rejected] (non-fast-forward)" | "[rejected] (fetch first)")) => {
+                        reason = Some(Reason::PushRejected);
+                    }
+                    _ => {
+                        return Err(Error::git(
+                            "git command failed",
+                            None,
+                            Some(output.output()),
+                        ));
+                    }
+                }
+            }
+        }
+        Err(output.failure(reason))
     })
     .await
 }

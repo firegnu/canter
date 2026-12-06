@@ -865,12 +865,14 @@ documented in `docs/DESIGN.md` under P2-30.
 
 | 撤销时的状态 | 处理 |
 | --- | --- |
-| 已跟踪的修改、删除，或暂存与工作区各有修改 | 暂存区和工作树一起恢复到 HEAD。对于 Git 识别的改名，按 status 给出的路径选中任一端都会恢复两端。 |
+| 已跟踪的修改、删除，或暂存与工作区各有修改 | 暂存区和工作树一起恢复到 HEAD。对于 Git 识别的改名，选中任一端都会恢复两端。若目标端仍在工作树中，先将它连同未暂存的修改移入回收处，并在 `trashed` 中返回位置。 |
 | 新加进暂存区的文件，包括 `A`、`AM`、intent-to-add | 从暂存区拿掉，将工作树中现存的内容放进回收处。对于工作副本已删除的暂存新增文件（`AD`），先把暂存区里仅存的副本存入同一回收处。 |
 | 未跟踪的 `??` 文件或目录 | 整项移到服务端 `<CANTER_HOME>/workspace-trash/<毫秒时间>-<UUID>/<仓库内相对路径>`，跨文件系统时先复制成功再移除源项。`path` 沿用 status 的显示规则，`location` 是找回该项的绝对路径。回收处不自动清理。同批后续文件移动或 Git 命令失败时，错误说明给出已创建的回收目录。 |
 | 冲突、越界或受保护的路径 | 操作前检查所选路径。冲突返回 `unmerged path`，越界返回 `outside the repository`，沿用 `workspaceFile` 的受保护路径，返回 `protected path`。 |
 
-提交说明去掉首尾空白后须非空。只提交当前暂存区，使用用户的 Git 配置，执行正常的提交钩子，不 amend。推送使用当前分支和其上游的明确 refspec，不强推。没有上游时，只有显式给 `setUpstream:true` 才会向已配置的 `origin` 推送同名分支并设置跟踪关系。detached HEAD 或缺少所需的远程时失败。
+提交说明去掉首尾空白后须非空。只提交当前暂存区，使用用户的 Git 配置，执行正常的提交钩子，不 amend。
+
+已有上游时，Git 选定的推送远程必须与上游远程同名，上游引用也必须是 `refs/heads/<当前分支>`。两项都满足才向该远程推送当前同名分支，不强推。去向不一致时返回 400 `invalid_request`，省略 `reason`，提示从终端推送。`push.default=upstream` 也适用上述检查。没有上游时，只有显式给 `setUpstream:true` 才会向已配置的 `origin` 推送同名分支并设置跟踪关系。detached HEAD 或缺少所需的远程时失败。
 
 上游查询沿用只读 Git 的环境加固，只读本机的跟踪引用，不 fetch。`remotes` 只含远程名。detached HEAD 时 `branch` 为 null，没有上游时 `upstream`、`ahead` 和 `behind` 均为 null。已配置的上游引用在本机缺失时仍给出上游名，两个计数为 null。
 
@@ -882,7 +884,7 @@ documented in `docs/DESIGN.md` under P2-30.
 | --- | --- | --- | --- |
 | 409 | `conflict` | `busy` | canter 正在写同一工作树 |
 | 409 | `conflict` | `locked` | Git 的 index 或引用锁被占用 |
-| 409 | `conflict` | `pushRejected` | Git 的 porcelain 结果报告推送被拒，例如远程已有新的提交 |
+| 409 | `conflict` | `pushRejected` | 远程有本地没有的提交 |
 | 400 | `invalid_request` | `noUpstream` | 没有上游，且未请求设置上游 |
 | 400 | `invalid_request` | `nothingStaged` | 没有暂存的改动可提交 |
 | 500 | `internal` | `timedOut` | 超过整次调用的时限 |

@@ -104,6 +104,15 @@ impl Changes {
                 plan.trash.insert(path.clone());
                 plan.added.push(path);
             } else {
+                if destinations.contains(&path) {
+                    match tokio::fs::symlink_metadata(repo.root.join(&path)).await {
+                        Ok(_) => {
+                            plan.trash.insert(path.clone());
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
                 plan.restore.push(path);
             }
         }
