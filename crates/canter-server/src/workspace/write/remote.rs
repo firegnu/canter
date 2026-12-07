@@ -50,19 +50,27 @@ async fn tracking(mut git: Command, branch: &str) -> Result<Option<Tracking>> {
     }))
 }
 
-fn without_userinfo(url: &str) -> String {
-    if let Some((scheme, rest)) = url.split_once("://")
-        && !scheme.eq_ignore_ascii_case("file")
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+fn is_url_scheme(scheme: &str) -> bool {
+    scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+}
+
+fn without_userinfo(url: &str) -> String {
+    let (prefix, address) = match url.split_once("::") {
+        Some((helper, _)) if is_url_scheme(helper) => url.split_at(helper.len() + 2),
+        _ => ("", url),
+    };
+    if let Some((scheme, rest)) = address.split_once("://")
+        && is_url_scheme(scheme)
+        && !scheme.eq_ignore_ascii_case("file")
     {
         let authority = rest
             .split_once('/')
             .map_or(rest, |(authority, _)| authority);
         if let Some(at) = authority.rfind('@') {
-            return format!("{scheme}://{}", &rest[at + 1..]);
+            return format!("{prefix}{scheme}://{}", &rest[at + 1..]);
         }
     }
     url.to_owned()

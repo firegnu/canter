@@ -884,7 +884,7 @@ documented in `docs/DESIGN.md` under P2-30.
 
 `/v1/info.features` 含 `workspaceRemoteUrls` 时，`remoteUrls` 按 `remotes` 的顺序给出每个远程的名称和 fetch 地址。地址取自 `git remote get-url <名字>`，包含仓库配置中 `insteadOf` 的改写结果。某个地址取不到时，只有该项的 `url` 为 null。没有远程时数组为空。
 
-本地路径和 `file://` 地址原样返回。其他以 `scheme://` 开头的地址去掉整个 userinfo，即从 `://` 后到主机名前最后一个 `@` 为止的部分。例如 `https://user:token@host/o/r.git` 返回 `https://host/o/r.git`，`ssh://git@host/x` 返回 `ssh://host/x`。scp 写法 `git@host:path` 保留 `git@`。
+本地路径和 `file://` 地址原样返回。其他以 `scheme://` 开头的地址去掉整个 userinfo，即从 `://` 后到主机名前最后一个 `@` 为止的部分。例如 `https://user:token@host/o/r.git` 返回 `https://host/o/r.git`，`ssh://git@host/x` 返回 `ssh://host/x`。scp 写法 `git@host:path` 保留 `git@`。`<transport>::<地址>` 保留 `<transport>::` 前缀，对其后的地址应用同一规则。
 
 写操作由用户在客户端点选，使用服务端会话的完整环境，可用已有的凭证助手、SSH agent、Git 配置和钩子。工作树或 index 被环境重定向到别处时拒绝操作。子进程使用空 stdin 和独立的 Unix 会话，设置 `GIT_TERMINAL_PROMPT=0` 并关闭交互式凭证提示。写操作不经过 agent 沙箱或批准。同一物理工作树一次只接受一个写操作，其他写请求立即返回 409。暂存、取消暂存、撤销整次限时 60 秒，提交和推送为 5 分钟，上游查询为 5 秒。超时或客户端断开会终止正在运行的进程组，包括其中的钩子和传输子进程。
 

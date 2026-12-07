@@ -588,6 +588,10 @@ async fn workspace_git_upstream_returns_each_fetch_url_without_credentials() {
         ("missing", "./removed.git"),
         ("local", "./cache://team@host/r.git"),
         ("https", "https://user:FAKE_HTTP_TOKEN@host.invalid/o/r.git"),
+        (
+            "helper",
+            "https::https://user:FAKE_HELPER_TOKEN@host.invalid/o/r.git",
+        ),
         ("file", "file://mirror@files.invalid/tmp/team@host/r.git"),
     ] {
         git(&repo, &["remote", "add", name, url]);
@@ -618,15 +622,19 @@ case " $* " in *" remote ") /usr/bin/git remote remove missing ;; esac
     let response = get(&test, url).await;
     let body = response.to_string();
     assert!(!body.contains("FAKE_HTTP_TOKEN"));
+    assert!(!body.contains("FAKE_HELPER_TOKEN"));
     assert!(!body.contains("FAKE_REWRITE_TOKEN"));
     assert_eq!(
         response["remotes"],
-        json!(["file", "https", "local", "missing", "rewrite", "scp", "ssh"])
+        json!([
+            "file", "helper", "https", "local", "missing", "rewrite", "scp", "ssh"
+        ])
     );
     assert_eq!(
         response["remoteUrls"],
         json!([
             {"name":"file","url":"file://mirror@files.invalid/tmp/team@host/r.git"},
+            {"name":"helper","url":"https::https://host.invalid/o/r.git"},
             {"name":"https","url":"https://host.invalid/o/r.git"},
             {"name":"local","url":"./cache://team@host/r.git"},
             {"name":"missing","url":null},

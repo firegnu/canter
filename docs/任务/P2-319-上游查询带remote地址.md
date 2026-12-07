@@ -66,3 +66,9 @@
 - 先在 HTTP 测试中确认缺少字段和能力名的断言失败，再验证三条针对测试通过。用例覆盖 fetch 与 push 地址不同、直接或改写引入的假令牌均不出现在响应中、SSH 的两种写法、本地路径、`file://`、空数组，以及某一项读取失败后其余项照常返回。
 - 两个 crate 各跑一次 nextest，`canter-server` 509 项通过、5 项跳过，`canter-protocol` 62 项通过，含生成物逐字节比对。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。按任务范围未跑全工作区测试，真实模型调用 0 次，未合并或推送。
 - 测试夹具踩过一个坑。只有 `pushurl` 的 remote 通过 `git -c` 配置时读 fetch 地址会报错，写入仓库配置后 Git 却会成功返回 remote 名本身。测试改为列出名字后从临时仓库删除一个 remote，由真实的 `git remote get-url` 返回错误，稳定覆盖单项为 null 的情况。
+
+## 返工记录
+
+按交叉审查第 1 条修正了 `<helper>::<地址>` 的脱敏。服务端对 Git 完成 `insteadOf` 改写后的地址识别并保留 helper 前缀，对内层地址沿用原有规则。`<helper>::git@host:repo` 原样返回。协议 README 已补充这条规则。
+
+上游查询的 HTTP 测试表新增一项带假令牌的 `https::https://` 地址。修正前响应全文的假令牌断言失败，修正后该断言和完整地址比对均通过。本轮只跑了这条针对测试及 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`，均通过。
