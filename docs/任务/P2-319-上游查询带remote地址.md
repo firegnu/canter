@@ -72,3 +72,11 @@
 按交叉审查第 1 条修正了 `<helper>::<地址>` 的脱敏。服务端对 Git 完成 `insteadOf` 改写后的地址识别并保留 helper 前缀，对内层地址沿用原有规则。`<helper>::git@host:repo` 原样返回。协议 README 已补充这条规则。
 
 上游查询的 HTTP 测试表新增一项带假令牌的 `https::https://` 地址。修正前响应全文的假令牌断言失败，修正后该断言和完整地址比对均通过。本轮只跑了这条针对测试及 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`，均通过。
+
+## 主控审查
+
+- 首轮看 diff：只动了上游查询、协议类型和生成物、能力列表、README，「不要做」里的一件没做；`canter-server`、`canter-protocol` 重跑 571 项通过、5 项跳过，和开发报的一致。
+- 交叉审查（canter/review-p2-319-1，Claude Code opus[1m] xhigh）必须改 1 条：`<transport>::<地址>` 写法令牌原样返回，属于令牌进回答，交回返工；`963da16` 修好，复核「可以合并」。其余 3 条「可以不改」不采纳：起进程失败也回 null 无害；remote 多时多起进程，几百个才会碰 5 秒；用户级 `~/.gitconfig` 的 `insteadOf` 不算（沿用环境加固，README 已写），转告 rein。
+- 主控自己记的两种少见写法（authority 后直接跟 `?`、scp 写法带密码）经交叉审查查证不漏，不另开。
+- 合并前全套：`cargo nextest run --all-targets` 2279 项通过、50 项跳过；`cargo test --doc --workspace` 无失败。
+- 结果：返工 1 次
