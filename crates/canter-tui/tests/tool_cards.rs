@@ -556,6 +556,57 @@ fn failed_file_read_shows_a_red_mark() {
     }
 }
 
+/// A read that failed and was then read again at once, the same file, is
+/// not drawn: the model wrote a wrong argument and put it right (12-07, a
+/// `linePath` it made up). The reads around it stay one `✓ Explored`. A
+/// failed read the next item does not read again stays a red row; so does
+/// one while the read after it is still going.
+#[test]
+fn a_failed_read_read_again_at_once_is_not_drawn() {
+    let mut screen = Screen::new(40);
+    for (id, path, status) in [
+        ("f1", "/work/src/app.rs", "completed"),
+        ("f2", "/work/src/theme.rs", "failed"),
+        ("f3", "/work/src/theme.rs", "completed"),
+        ("f4", "/work/src/cells.rs", "failed"),
+        ("f5", "/work/src/lib.rs", "completed"),
+    ] {
+        screen.completed(json!({
+            "type": "fileRead", "id": id, "path": path, "startLine": 1,
+            "content": "one\n", "status": status,
+        }));
+    }
+    let conversation = screen.conversation();
+    assert_eq!(
+        conversation[2..7],
+        [
+            "✓ Explored",
+            "  └ Read app.rs, theme.rs",
+            "✗ Read src/cells.rs · failed",
+            "✓ Explored",
+            "  └ Read lib.rs",
+        ],
+        "{conversation:#?}"
+    );
+
+    let mut screen = Screen::new(40);
+    screen.completed(json!({
+        "type": "fileRead", "id": "f1", "path": "/work/src/theme.rs",
+        "startLine": 1, "content": "", "status": "failed",
+    }));
+    screen.event(json!({ "type": "item.started", "turnId": "t1", "item": {
+        "type": "fileRead", "id": "f2", "path": "/work/src/theme.rs",
+        "startLine": 1, "content": "", "status": "inProgress",
+    } }));
+    let conversation = screen.conversation();
+    assert!(
+        conversation
+            .iter()
+            .any(|row| row == "✗ Read src/theme.rs · failed"),
+        "{conversation:#?}"
+    );
+}
+
 /// `echo arg01 arg02 …` up to `arg{count}`.
 fn args(count: usize) -> String {
     let mut words = vec!["echo".to_owned()];

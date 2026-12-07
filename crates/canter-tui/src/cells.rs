@@ -1158,31 +1158,55 @@ fn file_read(item: &Item, cwd: &str, width: u16) -> Row {
     read_row(vec![mark], verb, item, cwd, width)
 }
 
-/// Whether a read goes in a `• Explored` block with the reads next to it:
-/// one still going or done, not one that failed or was declined.
-fn explores(item: &Item) -> bool {
+/// Whether the item at `at` goes in a `• Explored` block with the reads
+/// next to it: a read still going or done, not one that failed or was
+/// declined, unless it was read again at once ([`read_again`]).
+fn explores(items: &[Item], at: usize) -> bool {
     matches!(
-        item,
-        Item::FileRead {
+        items.get(at),
+        Some(Item::FileRead {
             status: ItemStatus::InProgress | ItemStatus::Completed,
             ..
-        }
-    )
+        })
+    ) || read_again(items, at)
+}
+
+/// Whether the item at `at` is a read that failed and the next item read
+/// the same file: the model got an argument wrong and put it right, so the
+/// failure is not drawn (12-07). It joins the reads around it, which draw
+/// only the reads that were done.
+fn read_again(items: &[Item], at: usize) -> bool {
+    let (
+        Some(Item::FileRead {
+            path,
+            status: ItemStatus::Failed,
+            ..
+        }),
+        Some(Item::FileRead {
+            path: again,
+            status: ItemStatus::Completed,
+            ..
+        }),
+    ) = (items.get(at), items.get(at + 1))
+    else {
+        return false;
+    };
+    path == again
 }
 
 /// Where the reads in a row with the read at `index` start and end in
 /// `items` ([`explores`]); `None` when that item is not such a read.
 pub(crate) fn reads_around(items: &[Item], index: usize) -> Option<Range<usize>> {
-    if !explores(items.get(index)?) {
+    if !explores(items, index) {
         return None;
     }
     let start = (0..index)
         .rev()
-        .take_while(|&at| explores(&items[at]))
+        .take_while(|&at| explores(items, at))
         .last()
         .unwrap_or(index);
     let end = (index + 1..items.len())
-        .take_while(|&at| explores(&items[at]))
+        .take_while(|&at| explores(items, at))
         .last()
         .map_or(index + 1, |at| at + 1);
     Some(start..end)
