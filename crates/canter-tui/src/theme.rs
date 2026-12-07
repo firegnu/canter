@@ -6,7 +6,7 @@
 //! message are true colours, and only when the terminal can show them and its
 //! background is known to be dark or light; so are the shimmers' shades
 //! and the orange of an edit's card ([`edited`]);
-//! and the welcome header's pony, when the terminal can show them; and
+//! and the welcome header's horseshoe, when the terminal can show them; and
 //! code, when `/theme` chose a theme other than `terminal` and the terminal
 //! shows 256 colours or more.
 
@@ -502,43 +502,44 @@ fn word(background: Option<Color>) -> Style {
     }
 }
 
-/// A part of the pony on the welcome header.
+/// A part of the horseshoe on the welcome header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Pony {
+pub enum Horseshoe {
+    /// The lit edge.
+    Highlight,
     Body,
-    /// The mane, the tail and the hooves.
-    Mane,
-    Eye,
-    /// The light in the eye.
-    Shine,
-    Nose,
-    Blush,
+    /// The edge in shadow.
+    Shadow,
+    NailHole,
 }
 
-/// What a part of the pony is drawn in; `None` leaves it out. True colour
-/// (chestnut body, dark brown mane, cream nose), else one of the 256 colours
-/// past the first 16, picked by hand: the nearest turns the mane grey and the
-/// body red, and the blush into the body. Body 173 (`#D7875F`), mane 94
-/// (`#875F00`), eye 234 (`#1C1C1C`), shine 231 (`#FFFFFF`), nose 223
-/// (`#FFD7AF`), blush 211 (`#FF87AF`). With 16 colours the whole pony is
-/// cyan, the accent, and without colours the text colour; then the eye is
-/// left out, a hole in the head.
-pub fn pony(part: Pony) -> Option<Style> {
-    let ([r, g, b], index) = match part {
-        Pony::Body => ([0xc0, 0x70, 0x3f], 173),
-        Pony::Mane => ([0x5b, 0x32, 0x20], 94),
-        Pony::Eye => ([0x1e, 0x1a, 0x18], 234),
-        Pony::Shine => ([0xff, 0xff, 0xff], 231),
-        Pony::Nose => ([0xf1, 0xd2, 0xa6], 223),
-        Pony::Blush => ([0xe8, 0x9a, 0x8c], 211),
+/// What a part of the horseshoe is drawn in; `None` leaves it out. Steel
+/// grey, a set for a dark terminal and a set for a light one; the dark set
+/// when the background is unknown. With 256 colours the nearest of the
+/// greys 232–255: on a dark terminal highlight 255 (`#EEEEEE`), body 249
+/// (`#B2B2B2`), shadow 242 (`#6C6C6C`), nail hole 235 (`#262626`); on a
+/// light one highlight 246 (`#949494`), body 241 (`#626262`), shadow 236
+/// (`#303030`), nail hole 255 (`#EEEEEE`). With 16 colours or none the
+/// whole horseshoe is the text colour, and the nail holes are left out,
+/// holes in it.
+pub fn horseshoe(part: Horseshoe) -> Option<Style> {
+    let theme = current();
+    let light = theme.background == Background::Light;
+    let ([r, g, b], index) = match (part, light) {
+        (Horseshoe::Highlight, false) => ([0xee, 0xf1, 0xf4], 255),
+        (Horseshoe::Body, false) => ([0xa9, 0xb2, 0xbc], 249),
+        (Horseshoe::Shadow, false) => ([0x5f, 0x68, 0x72], 242),
+        (Horseshoe::NailHole, false) => ([0x1f, 0x23, 0x29], 235),
+        (Horseshoe::Highlight, true) => ([0x8d, 0x97, 0xa2], 246),
+        (Horseshoe::Body, true) => ([0x5b, 0x65, 0x70], 241),
+        (Horseshoe::Shadow, true) => ([0x2c, 0x33, 0x3b], 236),
+        (Horseshoe::NailHole, true) => ([0xf2, 0xf4, 0xf6], 255),
     };
-    let eye = matches!(part, Pony::Eye | Pony::Shine);
-    match current().depth {
+    match theme.depth {
         Depth::TrueColor => Some(Style::new().fg(Color::Rgb(r, g, b))),
         Depth::Ansi256 => Some(Style::new().fg(Color::Indexed(index))),
-        _ if eye => None,
-        Depth::Ansi16 => Some(accent()),
-        Depth::None => Some(Style::new()),
+        _ if part == Horseshoe::NailHole => None,
+        Depth::Ansi16 | Depth::None => Some(Style::new()),
     }
 }
 

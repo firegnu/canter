@@ -1,9 +1,10 @@
-//! The welcome header at the top of the conversation: a pixel pony on the
-//! left (16 × 8 pixels, two to a cell), three columns, then four rows of
-//! text: `canter` and the version line, the session's directory, and two
-//! rows of keys. It scrolls with the conversation, is drawn again after a
-//! rewind, copies without the pony and is searched without it. Narrow
-//! windows show the text alone, with fewer keys.
+//! The welcome header at the top of the conversation: a pixel horseshoe on
+//! the left (14 × 12 pixels, two to a cell, so 6 rows), three columns, then
+//! four rows of text beside its middle four: `canter` and the version line,
+//! the session's directory, and two rows of keys. It scrolls with the
+//! conversation, is drawn again after a rewind, copies without the
+//! horseshoe and is searched without it. Narrow windows show the text
+//! alone, with fewer keys.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -26,20 +27,27 @@ const HEIGHT: u16 = 20;
 const VERSION: &str = "0.1.0 · 37489fe";
 const HOME: &str = "/home/dev";
 const CWD: &str = "/home/dev/projects/canter";
-/// Where the text starts: the pony's 16 columns and 3 more.
-const TEXT: usize = 19;
+/// Where the text starts: the horseshoe's 14 columns and 3 more.
+const TEXT: usize = 17;
+/// The horseshoe's rows; the text is on the middle four.
+const ROWS: usize = 6;
 const WAIT: Duration = Duration::from_secs(5);
 
-/// The pony, from the task: `.` is empty.
-const PIXELS: [&str; 8] = [
-    "..........b..b..",
-    "........mmbbbbb.",
-    ".......mmbwebbbb",
-    ".......mbbeebbbb",
-    ".mm....mbbbbbpcc",
-    "m..bbbbbbbbbbcc.",
-    "...bbbbbbbbb....",
-    "...m.m...m.m....",
+/// The horseshoe, from the task: `.` empty, `h` highlight, `b` body, `s`
+/// shadow, `n` nail hole.
+const PIXELS: [&str; 12] = [
+    "......hhhhhhh.",
+    "...hhhbbbbbbbh",
+    "..hbbnbbnbbnbs",
+    ".hbnbsssssss..",
+    "hbbs..........",
+    "hbb...........",
+    "hbb...........",
+    "hbbh..........",
+    ".hbnbh....hhhh",
+    ".hbbbnbbnbbnbs",
+    "..sbbbbbbbbbs.",
+    "...sssssss....",
 ];
 
 const KEYS: [&str; 2] = [
@@ -47,36 +55,43 @@ const KEYS: [&str; 2] = [
     "Shift+Tab permissions · Esc interrupt · Ctrl+C quit",
 ];
 
-/// The colour a pixel is drawn in, for `depth`; `None` for an empty one.
-fn paint(pixel: u8, depth: Depth) -> Option<Color> {
+/// The colour a pixel is drawn in, for `depth` on `background`; `None` for
+/// an empty one. The dark set when the background is unknown.
+fn paint(pixel: u8, depth: Depth, background: Background) -> Option<Color> {
     if pixel == b'.' {
         return None;
     }
-    let (rgb, index) = match pixel {
-        b'b' => ((0xc0, 0x70, 0x3f), 173),
-        b'm' => ((0x5b, 0x32, 0x20), 94),
-        b'e' => ((0x1e, 0x1a, 0x18), 234),
-        b'w' => ((0xff, 0xff, 0xff), 231),
-        b'c' => ((0xf1, 0xd2, 0xa6), 223),
-        b'p' => ((0xe8, 0x9a, 0x8c), 211),
+    let light = background == Background::Light;
+    let (rgb, index) = match (pixel, light) {
+        (b'h', false) => ((0xee, 0xf1, 0xf4), 255),
+        (b'b', false) => ((0xa9, 0xb2, 0xbc), 249),
+        (b's', false) => ((0x5f, 0x68, 0x72), 242),
+        (b'n', false) => ((0x1f, 0x23, 0x29), 235),
+        (b'h', true) => ((0x8d, 0x97, 0xa2), 246),
+        (b'b', true) => ((0x5b, 0x65, 0x70), 241),
+        (b's', true) => ((0x2c, 0x33, 0x3b), 236),
+        (b'n', true) => ((0xf2, 0xf4, 0xf6), 255),
         _ => panic!("unknown pixel {}", pixel as char),
     };
-    let eye = matches!(pixel, b'e' | b'w');
     match depth {
         Depth::TrueColor => Some(Color::Rgb(rgb.0, rgb.1, rgb.2)),
         Depth::Ansi256 => Some(Color::Indexed(index)),
-        _ if eye => None,
-        Depth::Ansi16 => Some(Color::Cyan),
-        Depth::None => Some(Color::Reset),
+        _ if pixel == b'n' => None,
+        Depth::Ansi16 | Depth::None => Some(Color::Reset),
     }
 }
 
-/// What the cell at column `x` of pony row `y` holds: its symbol, text
+/// What the cell at column `x` of horseshoe row `y` holds: its symbol, text
 /// colour and background. A cell is two pixels: the upper one in the text
 /// colour (`▀`), the lower one in the background when they differ.
-fn expected_cell(x: usize, y: usize, depth: Depth) -> (&'static str, Color, Color) {
-    let top = paint(PIXELS[2 * y].as_bytes()[x], depth);
-    let bottom = paint(PIXELS[2 * y + 1].as_bytes()[x], depth);
+fn expected_cell(
+    x: usize,
+    y: usize,
+    depth: Depth,
+    background: Background,
+) -> (&'static str, Color, Color) {
+    let top = paint(PIXELS[2 * y].as_bytes()[x], depth, background);
+    let bottom = paint(PIXELS[2 * y + 1].as_bytes()[x], depth, background);
     match (top, bottom) {
         (None, None) => (" ", Color::Reset, Color::Reset),
         (Some(top), None) => ("▀", top, Color::Reset),
@@ -212,7 +227,8 @@ fn row(buffer: &Buffer, y: u16) -> String {
     row
 }
 
-/// The four rows of text right of the pony on a wide screen.
+/// The four rows of text right of the horseshoe on a wide screen, on its
+/// rows 1 to 4.
 fn expected_text() -> [String; 4] {
     [
         format!("canter {VERSION}"),
@@ -223,97 +239,142 @@ fn expected_text() -> [String; 4] {
 }
 
 #[test]
-fn a_new_session_opens_with_the_pony_and_four_rows_of_text() {
+fn a_new_session_opens_with_the_horseshoe_and_four_rows_of_text() {
     let depths = [Depth::TrueColor, Depth::Ansi256, Depth::Ansi16, Depth::None];
+    let backgrounds = [Background::Dark, Background::Light, Background::Unknown];
     for depth in depths {
-        for background in [Background::Dark, Background::Light] {
+        for background in backgrounds {
             theme::set(Theme { depth, background });
             let screen = Screen::new();
             let buffer = screen.buffer();
             let at = format!("{depth:?} on {background:?}:\n{}", screen.text());
-            for y in 0..4 {
-                for x in 0..16 {
+            for y in 0..ROWS {
+                for x in 0..14 {
                     let cell = &buffer[(x as u16, y as u16)];
                     assert_eq!(
                         (cell.symbol(), cell.fg, cell.bg),
-                        expected_cell(x, y, depth),
+                        expected_cell(x, y, depth, background),
                         "cell ({x}, {y}), {at}"
                     );
                 }
-                for x in 16..TEXT {
+                for x in 14..TEXT {
                     assert_eq!(buffer[(x as u16, y as u16)].symbol(), " ", "{at}");
                 }
-                assert_eq!(screen.from(TEXT, y as u16), expected_text()[y], "{at}");
+                let text = match y {
+                    1..=4 => expected_text()[y - 1].clone(),
+                    _ => String::new(),
+                };
+                assert_eq!(screen.from(TEXT, y as u16), text, "row {y}, {at}");
             }
             // The title: `canter` bold, the version plain; the rest dim.
-            let title = &buffer[(TEXT as u16, 0)];
+            let title = &buffer[(TEXT as u16, 1)];
             assert!(title.modifier.contains(Modifier::BOLD), "{at}");
             assert!(!title.modifier.contains(Modifier::DIM), "{at}");
-            let version = &buffer[(TEXT as u16 + 7, 0)];
+            let version = &buffer[(TEXT as u16 + 7, 1)];
             assert!(!version.modifier.contains(Modifier::BOLD), "{at}");
             assert!(!version.modifier.contains(Modifier::DIM), "{at}");
-            for y in 1..4 {
+            for y in 2..5 {
                 let cell = &buffer[(TEXT as u16, y)];
                 assert!(cell.modifier.contains(Modifier::DIM), "row {y}, {at}");
             }
             // Nothing else in the conversation yet.
-            assert_eq!(screen.lines()[4], "", "{at}");
+            assert_eq!(screen.lines()[ROWS], "", "{at}");
         }
     }
     theme::set(Theme::default());
 }
 
 #[test]
-fn in_one_colour_the_pony_reads_as_the_sketch() {
-    theme::set(Theme {
-        depth: Depth::Ansi16,
-        background: Background::Dark,
-    });
-    let screen = Screen::new();
-    let pony: Vec<String> = (0..4)
-        .map(|y| row(screen.buffer(), y).chars().take(16).collect())
-        .collect();
-    assert_eq!(
-        pony,
-        [
-            "        ▄▄█▄▄█▄ ",
-            "       ███  ████",
-            "▄▀▀▄▄▄▄████████▀",
-            "   █▀█▀▀▀█▀█    ",
-        ]
-    );
-    theme::set(Theme {
-        depth: Depth::TrueColor,
-        background: Background::Dark,
-    });
-    let screen = Screen::new();
-    // The eye's highlight above the eye: `▀` in white on the eye's colour.
-    let eye = &screen.buffer()[(10, 1)];
-    assert_eq!(
-        (eye.symbol(), eye.fg, eye.bg),
-        (
-            "▀",
-            Color::Rgb(0xff, 0xff, 0xff),
-            Color::Rgb(0x1e, 0x1a, 0x18)
-        )
-    );
+fn in_one_colour_the_horseshoe_reads_as_the_sketch() {
+    for depth in [Depth::Ansi16, Depth::None] {
+        theme::set(Theme {
+            depth,
+            background: Background::Dark,
+        });
+        let screen = Screen::new();
+        let horseshoe: Vec<String> = (0..ROWS as u16)
+            .map(|y| row(screen.buffer(), y).chars().take(14).collect())
+            .collect();
+        // The nail holes are holes: `▀` or `▄` where they meet the body.
+        assert_eq!(
+            horseshoe,
+            [
+                "   ▄▄▄███████▄",
+                " ▄█▀█▄██▄██▄▀▀",
+                "███▀          ",
+                "███▄          ",
+                " ██▄█▀▄▄ ▄█▀██",
+                "  ▀███████▀▀▀ ",
+            ],
+            "{depth:?}"
+        );
+    }
     theme::set(Theme::default());
 }
 
 #[test]
-fn with_256_colours_the_eye_stands_out_from_the_body_on_any_background() {
-    for background in [Background::Dark, Background::Light] {
+fn in_true_colour_the_horseshoe_is_steel_on_a_dark_or_light_terminal() {
+    let rgb = |hex: u32| Color::Rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8);
+    // (background, highlight, body, shadow, nail hole)
+    let sets = [
+        (Background::Dark, 0xeef1f4, 0xa9b2bc, 0x5f6872, 0x1f2329),
+        (Background::Light, 0x8d97a2, 0x5b6570, 0x2c333b, 0xf2f4f6),
+        (Background::Unknown, 0xeef1f4, 0xa9b2bc, 0x5f6872, 0x1f2329),
+    ];
+    for (background, highlight, body, shadow, nail) in sets {
+        theme::set(Theme {
+            depth: Depth::TrueColor,
+            background,
+        });
+        let screen = Screen::new();
+        let cell = |x: u16, y: u16| {
+            let cell = &screen.buffer()[(x, y)];
+            (cell.symbol(), cell.fg, cell.bg)
+        };
+        // Row 0, column 6: highlight above body.
+        assert_eq!(
+            cell(6, 0),
+            ("▀", rgb(highlight), rgb(body)),
+            "{background:?}"
+        );
+        // Row 1, column 3: body above a nail hole.
+        assert_eq!(cell(3, 1), ("▀", rgb(body), rgb(nail)), "{background:?}");
+        // Row 2, column 0: highlight above highlight.
+        assert_eq!(
+            cell(0, 2),
+            ("█", rgb(highlight), Color::Reset),
+            "{background:?}"
+        );
+        // Row 5, column 5: body above shadow.
+        assert_eq!(cell(5, 5), ("▀", rgb(body), rgb(shadow)), "{background:?}");
+    }
+    theme::set(Theme::default());
+}
+
+#[test]
+fn with_256_colours_the_four_greys_stand_apart_on_any_background() {
+    for (background, greys) in [
+        (Background::Dark, [255, 249, 242, 235]),
+        (Background::Light, [246, 241, 236, 255]),
+    ] {
         theme::set(Theme {
             depth: Depth::Ansi256,
             background,
         });
         let screen = Screen::new();
-        // Pony row 1, column 11: eye above eye; column 12: body above body.
-        let eye = screen.buffer()[(11, 1)].fg;
-        let body = screen.buffer()[(12, 1)].fg;
-        assert_eq!(eye, Color::Indexed(234));
-        assert_eq!(body, Color::Indexed(173));
-        assert_ne!(eye, body);
+        let buffer = screen.buffer();
+        // Highlight (row 2, column 0), body (row 1, column 3, upper),
+        // shadow (row 5, column 5, lower), nail hole (row 1, column 3, lower).
+        let drawn = [
+            buffer[(0, 2)].fg,
+            buffer[(3, 1)].fg,
+            buffer[(5, 5)].bg,
+            buffer[(3, 1)].bg,
+        ];
+        assert_eq!(drawn, greys.map(Color::Indexed), "{background:?}");
+        for (i, a) in greys.iter().enumerate() {
+            assert!(greys[i + 1..].iter().all(|b| a != b), "{background:?}");
+        }
     }
     theme::set(Theme::default());
 }
@@ -321,13 +382,13 @@ fn with_256_colours_the_eye_stands_out_from_the_body_on_any_background() {
 #[test]
 fn without_a_commit_the_title_has_the_version_only() {
     let screen = Screen::with(WIDTH, HEIGHT, "0.1.0", CWD);
-    assert_eq!(screen.from(TEXT, 0), "canter 0.1.0");
+    assert_eq!(screen.from(TEXT, 1), "canter 0.1.0");
 }
 
 #[test]
 fn a_narrow_window_shows_the_text_alone_with_fewer_keys() {
-    // The pony and the title need 19 + 22 columns.
-    let screen = Screen::with(40, HEIGHT, VERSION, CWD);
+    // The horseshoe and the title need 17 + 22 columns.
+    let screen = Screen::with(38, HEIGHT, VERSION, CWD);
     let lines = screen.lines();
     assert_eq!(lines[0], format!("canter {VERSION}"), "{}", screen.text());
     assert_eq!(lines[1], "~/projects/canter");
@@ -336,26 +397,26 @@ fn a_narrow_window_shows_the_text_alone_with_fewer_keys() {
     assert_eq!(lines[4], "");
     assert!(!screen.text().contains('▀') && !screen.text().contains('█'));
 
-    // Just wide enough for the pony: the keys that fit beside it.
-    let screen = Screen::with(41, HEIGHT, VERSION, CWD);
-    assert_eq!(screen.from(TEXT, 0), format!("canter {VERSION}"));
-    assert_eq!(screen.from(TEXT, 2), "? keys");
-    assert_eq!(screen.from(TEXT, 3), "Shift+Tab permissions");
-    assert_eq!(screen.lines()[4], "");
+    // Just wide enough for the horseshoe: the keys that fit beside it.
+    let screen = Screen::with(39, HEIGHT, VERSION, CWD);
+    assert_eq!(screen.from(TEXT, 1), format!("canter {VERSION}"));
+    assert_eq!(screen.from(TEXT, 3), "? keys");
+    assert_eq!(screen.from(TEXT, 4), "Shift+Tab permissions");
+    assert_eq!(screen.lines()[ROWS], "");
 }
 
 #[test]
 fn a_long_directory_loses_whole_directories_from_the_middle() {
     let cwd = "/home/dev/work/a/very/long/path/to/some/deeply/nested/project";
     let screen = Screen::with(60, HEIGHT, VERSION, cwd);
-    let path = screen.from(TEXT, 1);
+    let path = screen.from(TEXT, 2);
     assert_eq!(
         path,
-        "~/…/path/to/some/deeply/nested/project",
+        "~/…/long/path/to/some/deeply/nested/project",
         "{}",
         screen.text()
     );
-    assert_eq!(screen.lines()[4], "", "one row, not wrapped");
+    assert_eq!(screen.lines()[ROWS], "", "one row, not wrapped");
 }
 
 #[test]
@@ -375,11 +436,11 @@ fn a_resumed_session_has_the_header_at_the_top_of_the_conversation() {
     }
     screen.draw();
     for (y, text) in expected_text().iter().enumerate() {
-        assert_eq!(&screen.from(TEXT, y as u16), text, "{}", screen.text());
+        assert_eq!(&screen.from(TEXT, y as u16 + 1), text, "{}", screen.text());
     }
     // A blank row, then the first prompt.
-    assert_eq!(screen.lines()[4], "");
-    assert_eq!(screen.lines()[5], "› question 1");
+    assert_eq!(screen.lines()[ROWS], "");
+    assert_eq!(screen.lines()[ROWS + 1], "› question 1");
 }
 
 #[test]
@@ -395,32 +456,32 @@ fn a_rewind_keeps_the_header_at_the_top() {
     }));
     screen.draw();
     assert!(!screen.text().contains("removed"), "{}", screen.text());
-    assert_eq!(screen.from(TEXT, 0), format!("canter {VERSION}"));
-    assert_eq!(screen.lines()[5], "› kept");
+    assert_eq!(screen.from(TEXT, 1), format!("canter {VERSION}"));
+    assert_eq!(screen.lines()[ROWS + 1], "› kept");
 }
 
 #[test]
-fn dragging_over_the_header_copies_its_text_without_the_pony() {
+fn dragging_over_the_header_copies_its_text_without_the_horseshoe() {
     let mut screen = Screen::new();
     screen.mouse(MouseEventKind::Down(MouseButton::Left), (0, 0));
-    screen.mouse(MouseEventKind::Drag(MouseButton::Left), (90, 3));
-    screen.mouse(MouseEventKind::Up(MouseButton::Left), (90, 3));
+    screen.mouse(MouseEventKind::Drag(MouseButton::Left), (90, 5));
+    screen.mouse(MouseEventKind::Up(MouseButton::Left), (90, 5));
     let copied = screen.copied.recv_timeout(WAIT).expect("a copy");
     assert_eq!(copied, expected_text().join("\n"));
 }
 
 #[test]
-fn searching_finds_the_text_of_the_header_but_not_the_pony() {
+fn searching_finds_the_text_of_the_header_but_not_the_horseshoe() {
     let mut screen = Screen::new();
     screen.key(KeyCode::Char('f'), KeyModifiers::CONTROL);
-    for pony in ["█", "▀", "▄"] {
-        for c in pony.chars() {
+    for horseshoe in ["█", "▀", "▄"] {
+        for c in horseshoe.chars() {
             screen.key(KeyCode::Char(c), KeyModifiers::NONE);
         }
         screen.draw();
         assert!(
             screen.status().contains("No matches"),
-            "{pony}: {}",
+            "{horseshoe}: {}",
             screen.status()
         );
         screen.key(KeyCode::Char('c'), KeyModifiers::CONTROL);
@@ -434,7 +495,7 @@ fn searching_finds_the_text_of_the_header_but_not_the_pony() {
         "{}",
         screen.status()
     );
-    let found = &screen.buffer()[(TEXT as u16 + 36, 2)];
+    let found = &screen.buffer()[(TEXT as u16 + 36, 3)];
     assert_eq!(found.symbol(), "C");
     assert!(found.modifier.contains(Modifier::REVERSED));
 }

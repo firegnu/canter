@@ -7232,7 +7232,7 @@ fn part_hits(rows: &[&Row], part: &Part, first: usize, needle: &str, hits: &mut 
         if at > 0 && keys[at - 1] != *key {
             nth = 0;
         }
-        // The welcome header's pony is not searched, only its text.
+        // The welcome header's horseshoe is not searched, only its text.
         let from = match part {
             Part::Welcome => row.text.as_ref().map_or(0, |text| text.start),
             _ => 0,
