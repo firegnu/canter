@@ -1,8 +1,12 @@
 # 任务：上游查询带上 remote 的地址
 
+2026-12-07，canter/main 交给 canter/dev-p2-319（Codex，gpt-6.2-astra / xhigh）。
+路由：碰要害 / 交叉审查要 / 影响面：碰要害（路由：常规（置信 0.29）、要、碰要害）
 依据：rein 需求第 24 条（rein 仓库 `docs/canter需求.md`，rein P3-85，rein main `0204146`）。在 P2-316 的 `GET /v1/sessions/{id}/workspace/upstream` 回答里另加每个 remote 的地址，加一个能力名。不改现有字段和其他接口。
 类型：功能变更
 执行：派出
+提示：围绕已确认的使用目标完成变更，优先沿用现有机制。
+你是被委派的 agent：照本文件做，不要再开别的 agent。
 
 ## 用户原话
 
