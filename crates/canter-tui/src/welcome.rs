@@ -1,9 +1,10 @@
-//! The welcome header at the top of the conversation: a pixel pony, three
-//! columns, then four rows of text: `canter` and the version line, the
-//! session's directory, and two rows of common keys. Only this terminal
-//! draws it: it is not in the session, and the model never sees it. A copy
-//! takes the text, not the pony ([`Row::text`]); the search skips the pony
-//! too. When the pony and the title do not both fit, the text shows alone.
+//! The welcome header at the top of the conversation: a pixel horseshoe,
+//! three columns, then four rows of text beside its middle four:
+//! `canter` and the version line, the session's directory, and two rows of
+//! common keys. Only this terminal draws it: it is not in the session, and
+//! the model never sees it. A copy takes the text, not the horseshoe
+//! ([`Row::text`]); the search skips the horseshoe too. When the horseshoe
+//! and the title do not both fit, the text shows alone.
 
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -11,22 +12,29 @@ use ratatui::text::{Line, Span};
 use crate::approval::shorten_home;
 use crate::short_path::fit_path;
 use crate::text::{Row, sanitize, spans_width, str_width, truncate};
-use crate::theme::{self, Pony};
+use crate::theme::{self, Horseshoe};
 
-/// 16 × 8 pixels; a cell shows two, one above the other, so the pony takes
-/// 16 columns and 4 rows. `.` is empty; see [`part`] for the letters.
-const PIXELS: [&str; 8] = [
-    "..........b..b..",
-    "........mmbbbbb.",
-    ".......mmbwebbbb",
-    ".......mbbeebbbb",
-    ".mm....mbbbbbpcc",
-    "m..bbbbbbbbbbcc.",
-    "...bbbbbbbbb....",
-    "...m.m...m.m....",
+/// 14 × 12 pixels; a cell shows two, one above the other, so the horseshoe
+/// takes 14 columns and 6 rows. `.` is empty; see [`part`] for the letters.
+const PIXELS: [&str; 12] = [
+    "......hhhhhhh.",
+    "...hhhbbbbbbbh",
+    "..hbbnbbnbbnbs",
+    ".hbnbsssssss..",
+    "hbbs..........",
+    "hbb...........",
+    "hbb...........",
+    "hbbh..........",
+    ".hbnbh....hhhh",
+    ".hbbbnbbnbbnbs",
+    "..sbbbbbbbbbs.",
+    "...sssssss....",
 ];
-const PONY_WIDTH: usize = 16;
-/// Columns between the pony and the text.
+const HORSESHOE_WIDTH: usize = 14;
+const HORSESHOE_ROWS: usize = PIXELS.len() / 2;
+/// The horseshoe's row beside the first row of text: the text is centred.
+const TEXT_ROW: usize = 1;
+/// Columns between the horseshoe and the text.
 const GAP: usize = 3;
 /// The keys on the last two rows; as many as fit, from the first.
 const KEYS: [&[&str]; 2] = [
@@ -49,49 +57,53 @@ pub(crate) fn rows(version: &str, cwd: &str, home: Option<&str>, width: u16) -> 
         Span::styled("canter", Style::new().bold()),
         Span::raw(format!(" {}", sanitize(version).replace('\n', " "))),
     ];
-    let left = PONY_WIDTH + GAP;
-    let pony = width >= left + spans_width(&title);
-    let left = if pony { left } else { 0 };
+    let left = HORSESHOE_WIDTH + GAP;
+    let horseshoe = width >= left + spans_width(&title);
+    let left = if horseshoe { left } else { 0 };
     let room = width - left;
     let dim = theme::secondary();
     let cwd = shorten_home(&sanitize(cwd).replace('\n', " "), home);
-    let texts = [
+    let mut texts = [
         truncate(title, room),
         vec![Span::styled(fit_path(&cwd, room), dim)],
         keys(KEYS[0], room, dim),
         keys(KEYS[1], room, dim),
-    ];
-    texts
-        .into_iter()
-        .enumerate()
-        .map(|(y, text)| {
-            let mut spans = if pony { pony_row(y) } else { Vec::new() };
-            spans.extend(text);
+    ]
+    .into_iter();
+    if !horseshoe {
+        return texts
+            .map(|text| Row::text_from(Line::from(text), 0))
+            .collect();
+    }
+    (0..HORSESHOE_ROWS)
+        .map(|y| {
+            let mut spans = horseshoe_row(y);
+            if y >= TEXT_ROW {
+                spans.extend(texts.next().unwrap_or_default());
+            }
             Row::text_from(Line::from(spans), left)
         })
         .collect()
 }
 
 /// What the letters of [`PIXELS`] are; `None` for `.`.
-fn part(pixel: u8) -> Option<Pony> {
+fn part(pixel: u8) -> Option<Horseshoe> {
     Some(match pixel {
-        b'b' => Pony::Body,
-        b'm' => Pony::Mane,
-        b'e' => Pony::Eye,
-        b'w' => Pony::Shine,
-        b'c' => Pony::Nose,
-        b'p' => Pony::Blush,
+        b'h' => Horseshoe::Highlight,
+        b'b' => Horseshoe::Body,
+        b's' => Horseshoe::Shadow,
+        b'n' => Horseshoe::NailHole,
         _ => return None,
     })
 }
 
-/// Row `y` of the pony and the gap after it. A cell's upper pixel is drawn
-/// as `▀` in its colour, the lower one as `▄`, both as `█` when they are
-/// drawn alike; when they differ, the lower one is the background of `▀`.
-fn pony_row(y: usize) -> Vec<Span<'static>> {
-    let paint = |row: usize, x: usize| part(PIXELS[row].as_bytes()[x]).and_then(theme::pony);
+/// Row `y` of the horseshoe and the gap after it. A cell's upper pixel is
+/// drawn as `▀` in its colour, the lower one as `▄`, both as `█` when they
+/// are drawn alike; when they differ, the lower one is the background of `▀`.
+fn horseshoe_row(y: usize) -> Vec<Span<'static>> {
+    let paint = |row: usize, x: usize| part(PIXELS[row].as_bytes()[x]).and_then(theme::horseshoe);
     let mut spans: Vec<Span<'static>> = Vec::new();
-    for x in 0..PONY_WIDTH {
+    for x in 0..HORSESHOE_WIDTH {
         let (symbol, style) = match (paint(2 * y, x), paint(2 * y + 1, x)) {
             (None, None) => (" ", Style::new()),
             (Some(top), None) => ("▀", top),

@@ -3785,9 +3785,9 @@ async fn the_welcome_header_is_on_screen_only() {
     let header = |terminal: &Terminal, dir: &Path| {
         let screen = terminal.screen();
         let lines: Vec<&str> = screen.lines().collect();
-        assert!(lines[0].ends_with(&title), "{screen}");
-        assert!(lines[1].ends_with(&dir.display().to_string()), "{screen}");
-        assert!(lines[3].contains("Shift+Tab permissions"), "{screen}");
+        assert!(lines[1].ends_with(&title), "{screen}");
+        assert!(lines[2].ends_with(&dir.display().to_string()), "{screen}");
+        assert!(lines[4].contains("Shift+Tab permissions"), "{screen}");
     };
 
     let b = Terminal::start(&["第一句"], world.context("canter-tui b", &other)).await;
