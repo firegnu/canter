@@ -78,6 +78,7 @@ pub struct WorkspacePushResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkspaceUpstream {
     #[schemars(schema_with = "Option::<String>::json_schema")]
     pub branch: Option<String>,
@@ -90,6 +91,16 @@ pub struct WorkspaceUpstream {
     #[ts(type = "number | null")]
     pub behind: Option<u64>,
     pub remotes: Vec<String>,
+    #[serde(default)]
+    #[schemars(!default)]
+    pub remote_urls: Vec<WorkspaceRemoteUrl>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WorkspaceRemoteUrl {
+    pub name: String,
+    #[schemars(schema_with = "Option::<String>::json_schema")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema, TS)]

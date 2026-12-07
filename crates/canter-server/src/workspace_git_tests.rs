@@ -97,6 +97,7 @@ async fn workspace_git_stages_literal_status_paths_and_unstages_the_whole_worktr
     let features = info["features"].as_array().unwrap();
     assert!(features.contains(&json!("workspaceGit")));
     assert!(features.contains(&json!("workspaceDiscardExpect")));
+    assert!(features.contains(&json!("workspaceRemoteUrls")));
     assert_eq!(get(&test, url.clone()).await["eventSeq"], created.event_seq);
     assert!(test.model.0.lock().unwrap().is_empty());
     test.client
@@ -577,6 +578,75 @@ async fn workspace_git_busy_and_git_locks_report_conflict() {
 }
 
 #[tokio::test]
+async fn workspace_git_upstream_returns_each_fetch_url_without_credentials() {
+    let test = BtwTest::new().await;
+    let repo = repository(&test);
+    for (name, url) in [
+        ("ssh", "ssh://git@host.invalid:2222/o/r@tag.git"),
+        ("scp", "git@host.invalid:o/r.git"),
+        ("rewrite", "forge:o/r.git"),
+        ("missing", "./removed.git"),
+        ("local", "./cache://team@host/r.git"),
+        ("https", "https://user:FAKE_HTTP_TOKEN@host.invalid/o/r.git"),
+        (
+            "helper",
+            "https::https://user:FAKE_HELPER_TOKEN@host.invalid/o/r.git",
+        ),
+        ("file", "file://mirror@files.invalid/tmp/team@host/r.git"),
+    ] {
+        git(&repo, &["remote", "add", name, url]);
+    }
+    git(&repo, &["config", "remote.https.pushurl", "push-only"]);
+    git(
+        &repo,
+        &[
+            "config",
+            "url.https://build@ci:FAKE_REWRITE_TOKEN@host.invalid/forge/.insteadOf",
+            "forge:",
+        ],
+    );
+    // Remove one remote between listing the names and looking up their URLs.
+    let bin = test.root.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    executable(
+        &bin.join("git"),
+        r#"#!/bin/sh
+set -e
+/usr/bin/git "$@"
+case " $* " in *" remote ") /usr/bin/git remote remove missing ;; esac
+"#,
+    );
+    let created =
+        session_with_path(&test, &repo, &format!("{}:/usr/bin:/bin", bin.display())).await;
+    let url = format!("{}/workspace/upstream", test.url(&created.session.id));
+    let response = get(&test, url).await;
+    let body = response.to_string();
+    assert!(!body.contains("FAKE_HTTP_TOKEN"));
+    assert!(!body.contains("FAKE_HELPER_TOKEN"));
+    assert!(!body.contains("FAKE_REWRITE_TOKEN"));
+    assert_eq!(
+        response["remotes"],
+        json!([
+            "file", "helper", "https", "local", "missing", "rewrite", "scp", "ssh"
+        ])
+    );
+    assert_eq!(
+        response["remoteUrls"],
+        json!([
+            {"name":"file","url":"file://mirror@files.invalid/tmp/team@host/r.git"},
+            {"name":"helper","url":"https::https://host.invalid/o/r.git"},
+            {"name":"https","url":"https://host.invalid/o/r.git"},
+            {"name":"local","url":"./cache://team@host/r.git"},
+            {"name":"missing","url":null},
+            {"name":"rewrite","url":"https://host.invalid/forge/o/r.git"},
+            {"name":"scp","url":"git@host.invalid:o/r.git"},
+            {"name":"ssh","url":"ssh://host.invalid:2222/o/r@tag.git"}
+        ])
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
 async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_tracking_ref() {
     let test = BtwTest::new().await;
     let repo = repository(&test);
@@ -586,7 +656,7 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
     let push = format!("{base}/push");
     assert_eq!(
         upstream().await,
-        json!({"branch":"topic","upstream":null,"ahead":null,"behind":null,"remotes":[]})
+        json!({"branch":"topic","upstream":null,"ahead":null,"behind":null,"remotes":[],"remoteUrls":[]})
     );
     assert_eq!(
         post(&test, &push, json!({}), StatusCode::BAD_REQUEST).await["reason"],
@@ -610,7 +680,7 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
     );
     assert_eq!(
         upstream().await,
-        json!({"branch":"topic","upstream":"origin/topic","ahead":0,"behind":0,"remotes":["origin"]})
+        json!({"branch":"topic","upstream":"origin/topic","ahead":0,"behind":0,"remotes":["origin"],"remoteUrls":[{"name":"origin","url":bare}]})
     );
     git(&repo, &["commit", "--allow-empty", "-qm", "local"]);
     assert_eq!(upstream().await["ahead"], 1);
@@ -655,7 +725,7 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
     git(&repo, &["fetch", "-q", "origin"]);
     assert_eq!(
         upstream().await,
-        json!({"branch":"topic","upstream":"origin/topic","ahead":1,"behind":1,"remotes":["origin"]})
+        json!({"branch":"topic","upstream":"origin/topic","ahead":1,"behind":1,"remotes":["origin"],"remoteUrls":[{"name":"origin","url":bare}]})
     );
     let rejected = post(&test, &push, json!({}), StatusCode::CONFLICT).await;
     assert_eq!(rejected["reason"], "pushRejected");
@@ -668,7 +738,7 @@ async fn workspace_git_push_and_upstream_use_only_the_current_branch_and_local_t
     git(&repo, &["switch", "--detach", "-q"]);
     assert_eq!(
         upstream().await,
-        json!({"branch":null,"upstream":null,"ahead":null,"behind":null,"remotes":["origin"]})
+        json!({"branch":null,"upstream":null,"ahead":null,"behind":null,"remotes":["origin"],"remoteUrls":[{"name":"origin","url":bare}]})
     );
     post(
         &test,

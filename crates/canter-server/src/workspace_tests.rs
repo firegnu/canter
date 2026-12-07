@@ -20,8 +20,12 @@ fn git(repo: &Path, args: &[&str]) {
 }
 
 async fn session(test: &BtwTest, cwd: &Path) -> SessionCreateResponse {
+    session_with_path(test, cwd, "/usr/bin:/bin").await
+}
+
+async fn session_with_path(test: &BtwTest, cwd: &Path, path: &str) -> SessionCreateResponse {
     let response = test.client.post("http://localhost/v1/sessions").json(&json!({
-        "cwd":cwd, "env":{"HOME":test.root.path().join("home"),"CANTER_HOME":test.app.home,"GIT_CONFIG_NOSYSTEM":"1","PATH":"/usr/bin:/bin"},
+        "cwd":cwd, "env":{"HOME":test.root.path().join("home"),"CANTER_HOME":test.app.home,"GIT_CONFIG_NOSYSTEM":"1","PATH":path},
         "model":"deepseek-flash", "reasoningEffort":"low", "approvalPolicy":"allowAll", "clientName":"test"
     })).send().await.unwrap().error_for_status().unwrap();
     response.json().await.unwrap()

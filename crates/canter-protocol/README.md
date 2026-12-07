@@ -861,7 +861,7 @@ documented in `docs/DESIGN.md` under P2-30.
 | `POST /discard` | `{"paths":["file"]}`，可选 `"expect":[" M"]` | `{trashed:[{path,location}]}`，只列实际回收的项目 |
 | `POST /commit` | `{"message":"说明"}` | `{commit,summary}`，完整提交 SHA 和最终提交说明的第一行 |
 | `POST /push` | `{}` 或 `{"setUpstream":true}`，默认 false | `{output}` |
-| `GET /upstream` | 无 | `{branch,upstream,ahead,behind,remotes}` |
+| `GET /upstream` | 无 | `{branch,upstream,ahead,behind,remotes,remoteUrls:[{name,url}]}` |
 
 `paths` 是非空数组，接受 `GET /status` 的路径写法。相对路径从会话 cwd 算起，`~/` 从会话 HOME 算起，也可传绝对路径。解析符号链接后须在 cwd 所属工作树内，支持 linked worktree。文件名按字面值传给 Git，空格、通配符和开头的短横线都可直接使用。暂存与取消暂存按整个文件操作。`paths` 和 `all:true` 必须恰好给一个，后者选择整个工作树。
 
@@ -880,7 +880,11 @@ documented in `docs/DESIGN.md` under P2-30.
 
 已有上游时，Git 选定的推送远程必须与上游远程同名，上游引用也必须是 `refs/heads/<当前分支>`。两项都满足才向该远程推送当前同名分支，不强推。去向不一致时返回 400 `invalid_request`，省略 `reason`，提示从终端推送。`push.default=upstream` 也适用上述检查。没有上游时，只有显式给 `setUpstream:true` 才会向已配置的 `origin` 推送同名分支并设置跟踪关系。detached HEAD 或缺少所需的远程时失败。
 
-上游查询沿用只读 Git 的环境加固，只读本机的跟踪引用，不 fetch。`remotes` 只含远程名。detached HEAD 时 `branch` 为 null，没有上游时 `upstream`、`ahead` 和 `behind` 均为 null。已配置的上游引用在本机缺失时仍给出上游名，两个计数为 null。
+上游查询沿用只读 Git 的环境加固，只读本机的仓库配置和跟踪引用，不联网、不 fetch。`remotes` 只含远程名。detached HEAD 时 `branch` 为 null，没有上游时 `upstream`、`ahead` 和 `behind` 均为 null。已配置的上游引用在本机缺失时仍给出上游名，两个计数为 null。
+
+`/v1/info.features` 含 `workspaceRemoteUrls` 时，`remoteUrls` 按 `remotes` 的顺序给出每个远程的名称和 fetch 地址。地址取自 `git remote get-url <名字>`，包含仓库配置中 `insteadOf` 的改写结果。某个地址取不到时，只有该项的 `url` 为 null。没有远程时数组为空。
+
+本地路径和 `file://` 地址原样返回。其他以 `scheme://` 开头的地址去掉整个 userinfo，即从 `://` 后到主机名前最后一个 `@` 为止的部分。例如 `https://user:token@host/o/r.git` 返回 `https://host/o/r.git`，`ssh://git@host/x` 返回 `ssh://host/x`。scp 写法 `git@host:path` 保留 `git@`。`<transport>::<地址>` 保留 `<transport>::` 前缀，对其后的地址应用同一规则。
 
 写操作由用户在客户端点选，使用服务端会话的完整环境，可用已有的凭证助手、SSH agent、Git 配置和钩子。工作树或 index 被环境重定向到别处时拒绝操作。子进程使用空 stdin 和独立的 Unix 会话，设置 `GIT_TERMINAL_PROMPT=0` 并关闭交互式凭证提示。写操作不经过 agent 沙箱或批准。同一物理工作树一次只接受一个写操作，其他写请求立即返回 409。暂存、取消暂存、撤销整次限时 60 秒，提交和推送为 5 分钟，上游查询为 5 秒。超时或客户端断开会终止正在运行的进程组，包括其中的钩子和传输子进程。
 

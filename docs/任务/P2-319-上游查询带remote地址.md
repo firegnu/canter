@@ -58,3 +58,17 @@
 ## 做完
 
 在本文件末尾追加「## 完成记录」（在你的分支里提交）：做了什么、验证了什么、拿主意的地方、没做的事、踩过的坑，各几句话。踩过的坑指试了不行、换了办法的，工具或环境的行为和预想不一样的；没有就写「没有」，不要凑。回复里只写这几样，加上有没有要主控决定的事。命令都在前台跑完，全部做完后，回复最后一行写 DONE。
+
+## 完成记录
+
+- 上游查询按 `remotes` 的顺序返回 `remoteUrls`，在原有只读 Git 环境和整次 5 秒限时内逐个读取 fetch 地址。单项读取失败回 `url: null`。服务端声明 `workspaceRemoteUrls`，协议 README、JSON Schema 和 TypeScript 已同步。
+- 按任务单对 `insteadOf` 改写后的地址去除整个 userinfo，保留 scp 写法中的 `git@`，本地路径和 `file://` 原样返回。Rust 类型在读取旧服务端响应时将缺失的 `remoteUrls` 解码为空数组，新服务端始终输出该字段。没有需主控决定的事项。
+- 先在 HTTP 测试中确认缺少字段和能力名的断言失败，再验证三条针对测试通过。用例覆盖 fetch 与 push 地址不同、直接或改写引入的假令牌均不出现在响应中、SSH 的两种写法、本地路径、`file://`、空数组，以及某一项读取失败后其余项照常返回。
+- 两个 crate 各跑一次 nextest，`canter-server` 509 项通过、5 项跳过，`canter-protocol` 62 项通过，含生成物逐字节比对。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check` 均通过。按任务范围未跑全工作区测试，真实模型调用 0 次，未合并或推送。
+- 测试夹具踩过一个坑。只有 `pushurl` 的 remote 通过 `git -c` 配置时读 fetch 地址会报错，写入仓库配置后 Git 却会成功返回 remote 名本身。测试改为列出名字后从临时仓库删除一个 remote，由真实的 `git remote get-url` 返回错误，稳定覆盖单项为 null 的情况。
+
+## 返工记录
+
+按交叉审查第 1 条修正了 `<helper>::<地址>` 的脱敏。服务端对 Git 完成 `insteadOf` 改写后的地址识别并保留 helper 前缀，对内层地址沿用原有规则。`<helper>::git@host:repo` 原样返回。协议 README 已补充这条规则。
+
+上游查询的 HTTP 测试表新增一项带假令牌的 `https::https://` 地址。修正前响应全文的假令牌断言失败，修正后该断言和完整地址比对均通过。本轮只跑了这条针对测试及 `cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`，均通过。
