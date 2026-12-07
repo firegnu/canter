@@ -8374,6 +8374,12 @@
           "items": {
             "type": "string"
           }
+        },
+        "remoteUrls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceRemoteUrl"
+          }
         }
       },
       "required": [
@@ -8381,7 +8387,26 @@
         "upstream",
         "ahead",
         "behind",
-        "remotes"
+        "remotes",
+        "remoteUrls"
+      ]
+    },
+    "WorkspaceRemoteUrl": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "url"
       ]
     },
     "WorkspaceGitError": {

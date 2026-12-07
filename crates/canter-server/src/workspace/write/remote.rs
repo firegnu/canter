@@ -50,6 +50,35 @@ async fn tracking(mut git: Command, branch: &str) -> Result<Option<Tracking>> {
     }))
 }
 
+fn without_userinfo(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://")
+        && !scheme.eq_ignore_ascii_case("file")
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
+    {
+        let authority = rest
+            .split_once('/')
+            .map_or(rest, |(authority, _)| authority);
+        if let Some(at) = authority.rfind('@') {
+            return format!("{scheme}://{}", &rest[at + 1..]);
+        }
+    }
+    url.to_owned()
+}
+
+async fn remote_url(mut git: Command, name: &str) -> Option<String> {
+    let output = capture(git.args(["remote", "get-url", "--", name]))
+        .await
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let url = output.text().ok()?;
+    Some(without_userinfo(url.strip_suffix('\n').unwrap_or(url)))
+}
+
 pub(in crate::http) async fn upstream(
     State(app): State<Arc<App>>,
     ApiPath(id): ApiPath<String>,
@@ -60,19 +89,27 @@ pub(in crate::http) async fn upstream(
         capture(git().args(["rev-parse", "--show-toplevel"]))
             .await?
             .check()?;
-        let remotes = capture(git().arg("remote"))
+        let remotes: Vec<_> = capture(git().arg("remote"))
             .await?
             .check()?
             .text()?
             .lines()
             .map(str::to_owned)
             .collect();
+        let mut remote_urls = Vec::with_capacity(remotes.len());
+        for name in &remotes {
+            remote_urls.push(WorkspaceRemoteUrl {
+                name: name.clone(),
+                url: remote_url(git(), name).await,
+            });
+        }
         let mut result = WorkspaceUpstream {
             branch: branch(git()).await?,
             upstream: None,
             ahead: None,
             behind: None,
             remotes,
+            remote_urls,
         };
         if let Some(branch) = &result.branch
             && let Some(upstream) = tracking(git(), branch).await?
