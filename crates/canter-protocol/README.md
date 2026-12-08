@@ -185,6 +185,7 @@ No API-key, device-code, or externally supplied token login variant is exposed.
 - `features`：可选字符串数组，每项是一项扩展能力（如 `review`、`addDirectories`、
   `managedClients`、`subagentTools`、`workspaceQueries`、`directoryListing`、`directoryDetails`、`directorySearch`、`directoryCreate`）。本版服务端总是给出；旧服务端省略或为 null，
   客户端缺少某项时不调用对应接口，按各节写的旧服务端行为处理。
+- `limits`：可选对象。`sessionFiles` 服务端用 `limits.uploadMaxBytes` 给出单个上传文件的字节上限，本版为 104857600（100 MiB）。旧服务端可省略 `limits`。
 - `instance`：运行中服务端的实例标识，与 `server.json` 的 `instance` 一致；重启后改变，用于判断是否连回同一服务端。
 - `home`：passwd 中服务端用户的 HOME，供客户端缩写服务端路径。这两个字段在旧服务端可省略/null，本版总是返回；`home` 不随会话的 `env` 或配置覆盖改变。
 - `serverVersion`：运行中服务端程序的版本。`server.json` 里同一个值叫 `version`：
@@ -799,6 +800,37 @@ no settings change, even while exec is running; clients can watch and interrupt 
 `canter exec` checks the feature before sending session requests, follows the
 server's sandbox setting unless `--yolo` disables it for this opening, and exposes the JSONL result and exit-code contract
 documented in `docs/DESIGN.md` under P2-30.
+
+## 往会话里传文件（P2-322，`sessionFiles`）
+
+当 `/v1/info.features` 含 `sessionFiles` 时，客户端可调用 `POST /v1/sessions/{id}/files?name=<原文件名>`。请求体直接放文件字节，任意类型和空文件都可上传。接口沿用本机 Unix socket 和远程 TCP Bearer 认证，会话须已打开。
+
+按 URL 查询参数编码 `name`。解码后必须是单独一个非空文件名，最多 255 个 UTF-8 字节，不能是 `.`、`..`，也不能含 `/`、NUL 或控制字符。服务端保留原名。成功返回 HTTP 200 和 `SessionFile`，例如：
+
+```json
+{"path":"/srv/canter-uploads/s-123/44959b0e-8996-4040-9928-cbf863ad6593/notes.pdf","name":"notes.pdf","sizeBytes":5824}
+```
+
+`path` 是服务器上的绝对路径，`sizeBytes` 是实际收到的字节数。客户端可在后续输入里引用这个路径，agent 用现有的 `read`、技能或命令处理文件；开启沙箱时也能直接读取。上传本身不会发起模型请求、追加事件或修改工作区。
+
+上传根目录由服务端启动时的进程环境决定：
+
+- `CANTER_HOME` 未设或等于 `$HOME/.canter` 时，macOS 用 `~/Library/Application Support/canter/uploads`。
+- 同样条件下，Linux 用 `$XDG_DATA_HOME/canter/uploads`。`XDG_DATA_HOME` 未设或不是绝对路径时，用 `~/.local/share/canter/uploads`。
+- 其他 `CANTER_HOME` 用同级的 `<CANTER_HOME>-uploads`，例如 `/srv/canter` 对应 `/srv/canter-uploads`。
+
+每次上传独占 `<上传根目录>/<会话 id>/<新子目录>/<原文件名>`，同名文件各有路径。上传目录权限为 0700，文件为 0600。服务端流式写入隐藏临时文件，收全并同步后才发布正式文件。客户端断开、连续 60 秒未收到数据、超限或写盘失败，都会清掉本次临时文件和子目录。只要持续传输，整次上传没有时长上限。
+
+关闭会话或移入回收站会保留原路径，手动恢复会话后仍可读取。每次自动清理在处理会话保留期后，删除上传根目录下会话 ID 合法、且在 `sessions/` 和 `trash/` 都已不存在的目录，包括本次到期删除的会话和此前留下的孤儿目录。
+
+| HTTP | `code` | 原因 |
+| --- | --- | --- |
+| 400 | `invalid_request` | 缺少文件名、文件名无效或请求体不完整。 |
+| 401 | `unauthorized` | TCP 请求缺少有效令牌。 |
+| 404 / 409 | `session_not_found` / `session_not_resumed` | 会话不存在，或已存盘但尚未打开。 |
+| 408 | `invalid_request` | 连续 60 秒没有收到文件数据。 |
+| 413 | `invalid_request` | `Content-Length` 超过上限时立即拒绝；实际收到的字节超过上限也立即停止，英文消息给出字节上限。 |
+| 500 | `internal` | 无法创建目录、写入、同步或发布文件。 |
 
 ## 会话工作区只读查询（P2-299）
 

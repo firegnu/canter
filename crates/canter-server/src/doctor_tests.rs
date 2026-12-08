@@ -94,6 +94,7 @@ impl Harness {
                 &(home.clone()).join("test-session-home"),
             ),
             reload,
+            upload_root: crate::http::session_files::UploadRoot::beside(&home),
             home: home.clone(),
             store: Arc::new(Store::new(home.join("sessions")).unwrap()),
             model,

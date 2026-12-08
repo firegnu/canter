@@ -45,6 +45,9 @@ mod agent_sessions;
 #[path = "cleanup.rs"]
 pub(crate) mod cleanup;
 
+#[path = "session_files.rs"]
+pub(crate) mod session_files;
+
 #[path = "managed.rs"]
 mod managed;
 
@@ -63,6 +66,7 @@ pub(crate) struct App {
     pub session_environment: crate::session_environment::SessionEnvironment,
     pub reload: Option<Arc<crate::reload::LiveConfig>>,
     pub home: PathBuf,
+    pub upload_root: session_files::UploadRoot,
     pub store: Arc<Store>,
     pub model: Arc<dyn Model>,
     pub default_model: String,
@@ -249,6 +253,14 @@ impl App {
 
     async fn session(&self, id: &str) -> Result<Session, ApiError> {
         let operation = self.session_locks.lock(id).await;
+        self.session_locked(id, operation).await
+    }
+
+    async fn session_locked(
+        &self,
+        id: &str,
+        operation: Arc<SessionGuard>,
+    ) -> Result<Session, ApiError> {
         if let Some(session) = self.opened_session(id).await {
             return Ok(session);
         }
@@ -375,6 +387,7 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
                 .get(list),
         )
         .route(routes::SESSION_SEARCH, get(search_sessions))
+        .route(routes::SESSION_FILES, post(session_files::upload))
         .route(routes::WORKSPACE_SUMMARY, get(workspace::summary))
         .route(routes::WORKSPACE_DIFF, get(workspace::diff))
         .route(routes::WORKSPACE_STATUS, get(workspace::status))
@@ -555,7 +568,11 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
     Ok(Json(InfoResponse {
         instance: Some(app.instance.clone()),
         home: Some(app.session_environment.home.clone()),
+        limits: Some(InfoLimits {
+            upload_max_bytes: session_files::MAX_BYTES,
+        }),
         features: Some(vec![
+            "sessionFiles".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),
             "workspaceSearch".into(),

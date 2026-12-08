@@ -99,7 +99,17 @@ async fn serve_with_lsp(
         -> Result<Arc<canter_tools::lsp::LspService>, canter_tools::lsp::LspError>,
 ) -> Result<(), ServerError> {
     let home = state_directory()?;
-    let (lease, config, summaries) = startup::initialize(home, replace).await?;
+    let (lease, config, summaries) = startup::initialize(home.clone(), replace).await?;
+    let upload_root = http::session_files::UploadRoot::for_state(
+        &home,
+        &lease.home,
+        std::env::var_os("HOME")
+            .as_deref()
+            .map(std::path::Path::new),
+        std::env::var_os("XDG_DATA_HOME")
+            .as_deref()
+            .map(std::path::Path::new),
+    );
     let session_environment = session_environment::SessionEnvironment::load(&config).await?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|_| ServerError("cannot listen for shutdown signals".into()))?;
@@ -151,6 +161,7 @@ async fn serve_with_lsp(
         mcp: Default::default(),
         lsp,
         home: lease.home.clone(),
+        upload_root,
         store: Arc::new(store),
         model,
         options,

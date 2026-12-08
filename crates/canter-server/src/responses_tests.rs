@@ -365,6 +365,7 @@ async fn two_tool_loops_pause_at_last_disconnect_replay_privately_and_resume() {
             &(home.clone()).join("test-session-home"),
         ),
         reload: None,
+        upload_root: crate::http::session_files::UploadRoot::beside(&home),
         home: home.clone(),
         store: store.clone(),
         model: model.clone(),

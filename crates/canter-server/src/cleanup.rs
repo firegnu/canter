@@ -24,6 +24,16 @@ fn is_family_root(session: &SessionSummary, by_id: &HashMap<String, SessionSumma
 }
 
 pub(crate) async fn cleanup_at(app: &Arc<App>, retention_days: u32, now: i64) {
+    cleanup_sessions(app, retention_days, now).await;
+    let app = app.clone();
+    match tokio::task::spawn_blocking(move || session_files::cleanup_orphans(&app)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("Warning: could not clean session uploads: {error}"),
+        Err(_) => eprintln!("Warning: could not clean session uploads"),
+    }
+}
+
+async fn cleanup_sessions(app: &Arc<App>, retention_days: u32, now: i64) {
     if retention_days == 0 {
         return;
     }

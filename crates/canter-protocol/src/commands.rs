@@ -28,6 +28,7 @@ pub struct GoalResponse {
 }
 
 pub mod routes {
+    pub const SESSION_FILES: &str = "/v1/sessions/{id}/files";
     pub const WORKSPACE_SUMMARY: &str = "/v1/sessions/{id}/workspace/summary";
     pub const WORKSPACE_DIFF: &str = "/v1/sessions/{id}/workspace/diff";
     pub const WORKSPACE_STATUS: &str = "/v1/sessions/{id}/workspace/status";
@@ -330,9 +331,33 @@ pub struct InfoResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub features: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limits: Option<InfoLimits>,
     pub server_version: String,
     pub protocol_version: u32,
     pub sessions: Vec<SessionSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InfoLimits {
+    #[ts(type = "number")]
+    pub upload_max_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionFileParams {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionFile {
+    pub path: String,
+    pub name: String,
+    #[ts(type = "number")]
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

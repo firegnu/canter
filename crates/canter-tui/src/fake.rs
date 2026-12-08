@@ -153,6 +153,7 @@ impl FakeServer {
                         instance: None,
                         home: None,
                         features: Some(vec!["folderTrust".into()]),
+                        limits: None,
                         server_version: "fake".into(),
                         protocol_version: 1,
                         sessions: Vec::new(),

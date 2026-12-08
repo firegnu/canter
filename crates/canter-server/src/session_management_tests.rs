@@ -18,6 +18,9 @@ mod managed;
 #[path = "cleanup_tests.rs"]
 mod cleanup;
 
+#[path = "session_files_tests.rs"]
+mod session_files;
+
 #[path = "session_search_tests.rs"]
 mod search;
 
@@ -93,6 +96,7 @@ impl Harness {
                 &(home.clone()).join("test-session-home"),
             ),
             reload: None,
+            upload_root: crate::http::session_files::UploadRoot::beside(&home),
             home: home.clone(),
             store: Arc::new(Store::new(home.join("sessions")).unwrap()),
             model,
