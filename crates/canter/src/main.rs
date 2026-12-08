@@ -13,6 +13,12 @@ fn main() -> ExitCode {
     }
     if arguments
         .first()
+        .is_some_and(|arg| arg == canter_server::WORKSPACE_SEARCH_WORKER_ARGUMENT)
+    {
+        return canter_server::workspace_search_worker_main();
+    }
+    if arguments
+        .first()
         .is_some_and(|arg| arg == canter_tools::pdf::WORKER_ARGUMENT)
     {
         return canter_tools::pdf::worker_main();

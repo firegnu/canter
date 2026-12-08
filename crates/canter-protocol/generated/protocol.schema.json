@@ -308,6 +308,93 @@
         "binary"
       ]
     },
+    "WorkspaceSearchParams": {
+      "type": "object",
+      "properties": {
+        "q": {
+          "type": "string"
+        },
+        "caseSensitive": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "q"
+      ]
+    },
+    "WorkspaceSearch": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/WorkspaceSearchMatch"
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "incomplete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "query",
+        "matches",
+        "truncated",
+        "incomplete"
+      ]
+    },
+    "WorkspaceSearchMatch": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "ranges": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
+          "description": "Half-open UTF-16 offsets into the returned text."
+        },
+        "clippedBefore": {
+          "type": "boolean"
+        },
+        "clippedAfter": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "line",
+        "text",
+        "ranges",
+        "clippedBefore",
+        "clippedAfter"
+      ]
+    },
     "AccountReadParams": {
       "type": "object",
       "properties": {

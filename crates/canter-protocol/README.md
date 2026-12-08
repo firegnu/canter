@@ -814,6 +814,15 @@ documented in `docs/DESIGN.md` under P2-30.
 | `GET /review?target=...&clientName=...` | 原样组装的 `SessionInputParams`。`target` 缺省/空字符串为未提交改动，否则为 PR 编号或 GitHub PR HTTPS URL；`clientName` 必填。只准备输入，不开始审查；客户端仍通过原有 `/input` 提交，仍要求 `review` 能力。 |
 | `GET /entries` | 一次遍历的 SSE 流，每个 `data` 为 `WorkspaceEntriesBatch`（见下）。 |
 | `GET /file?path=...&startLine=...&endLine=...` | `workspaceFile` 能力。返回单个普通文件的 `WorkspaceFile`，行范围可省略。 |
+| `GET /search?q=...&caseSensitive=...` | `workspaceSearch` 能力。按文字搜索文件内容，一次返回 JSON 格式的 `WorkspaceSearch`。 |
+
+`workspaceSearch`（P2-321）去掉 `q` 的首尾空白，按字面子串逐行匹配。默认使用 Unicode 简单大小写折叠，传 `caseSensitive=true` 可精确区分大小写。以 LF 分行，去掉行尾的 CR，非 UTF-8 字节按替换字符解码。空白查询返回 HTTP 400、`invalid_request`、`query must not be empty`。
+
+先搜 cwd，再按顺序搜 `additionalDirectories`。每个根沿用 `/entries` 的会话环境、忽略规则和按文件名排序的遍历顺序，包括隐藏文件，跳过符号链接及 `.git`、`.hg`、`.svn`、`.jj`。搜索没有条目枚举上限。服务端按 `/file` 的范围和受保护路径规则逐个打开普通文件。受保护、不可读、大于 8 MiB 或前 8000 字节含 NUL 的文件均跳过。
+
+响应为 `{query, matches, truncated, incomplete}`。`query` 是去掉首尾空白的查询。每个命中行返回一条 `{path, line, text, ranges, clippedBefore, clippedAfter}`，同一文件内按行号递增。`path` 在 cwd 内为相对路径，加进来的目录内为绝对路径，可原样交给 `/file`。`line` 从 1 起。`text` 最多 300 个 Unicode 标量，长行的窗口从首个命中前最多 100 个标量处开始。`clippedBefore` 和 `clippedAfter` 表示对应一侧还有原文。`ranges` 按从左到右的顺序列出完整落在窗口内的非重叠命中。每个 `[start, end]` 都是相对返回文本的 UTF-16 码元偏移，左闭右开。
+
+发现第 501 个命中行时返回前 500 行，`truncated` 为 true。枚举和读取共用 5 秒，截止时返回已有结果，`incomplete` 为 true。两个标记独立判断。客户端断开即取消搜索。整次请求超过 8 秒时返回 HTTP 500、`internal`、`searching workspace timed out`。认证和会话错误沿用本组约定。
 
 `workspaceFile`（P2-314）接受相对会话 cwd 的路径或绝对路径，沿用 `/entries` 和工具记录的写法，不展开 `~`。文件和工作区目录都解析符号链接，文件必须位于 cwd 或某个 `additionalDirectories` 内。沿用会话 `read` 工具的受保护路径，canter 状态目录即使位于工作区内也拒绝。响应的 `path` 是去掉 `.`、`..` 的绝对路径，保留请求里的符号链接名。
 

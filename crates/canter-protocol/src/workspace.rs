@@ -128,3 +128,32 @@ pub struct WorkspaceEntriesBatch {
     #[ts(optional)]
     pub error: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchParams {
+    pub q: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub case_sensitive: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WorkspaceSearch {
+    pub query: String,
+    pub matches: Vec<WorkspaceSearchMatch>,
+    pub truncated: bool,
+    pub incomplete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSearchMatch {
+    pub path: String,
+    pub line: u32,
+    pub text: String,
+    /// Half-open UTF-16 offsets into the returned text.
+    pub ranges: Vec<[u32; 2]>,
+    pub clipped_before: bool,
+    pub clipped_after: bool,
+}
