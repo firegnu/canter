@@ -5575,6 +5575,16 @@
             "type": "string"
           }
         },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InfoLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "serverVersion": {
           "type": "string"
         },
@@ -5596,6 +5606,51 @@
         "sessions"
       ],
       "description": "GET /v1/info. Each session carries its own replay cursor; there is no global sequence."
+    },
+    "InfoLimits": {
+      "type": "object",
+      "properties": {
+        "uploadMaxBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "uploadMaxBytes"
+      ]
+    },
+    "SessionFileParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ]
+    },
+    "SessionFile": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "path",
+        "name",
+        "sizeBytes"
+      ]
     },
     "DirectoryListParams": {
       "type": "object",

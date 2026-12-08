@@ -51,6 +51,8 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         RequestPath,
         InfoParams,
         InfoResponse,
+        SessionFileParams,
+        SessionFile,
         DirectoryListParams,
         DirectoryListResponse,
         DirectorySearchParams,

@@ -553,6 +553,7 @@ dependencies = [
  "ignore",
  "jsonwebtoken",
  "nix",
+ "percent-encoding",
  "plist",
  "regex",
  "reqwest",

@@ -12,6 +12,7 @@ fn app(home: PathBuf) -> Arc<App> {
         mcp: Default::default(),
         lsp: canter_tools::lsp::LspService::new(Default::default()).unwrap(),
         store: Arc::new(Store::new(home.join("sessions")).unwrap()),
+        upload_root: crate::http::session_files::UploadRoot::beside(&home),
         home,
         model: Arc::new(PanicOnce {
             panicked: AtomicBool::new(false),

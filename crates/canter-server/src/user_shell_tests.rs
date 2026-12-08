@@ -152,6 +152,7 @@ impl Fixture {
             reload: None,
             mcp: Default::default(),
             lsp: canter_tools::lsp::LspService::new(Default::default()).unwrap(),
+            upload_root: crate::http::session_files::UploadRoot::beside(&root.path().join("state")),
             home: root.path().join("state"),
             store: Arc::new(Store::new(root.path().join("state/sessions")).unwrap()),
             model: Arc::new(model),
