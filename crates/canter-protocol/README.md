@@ -805,7 +805,7 @@ documented in `docs/DESIGN.md` under P2-30.
 
 当 `/v1/info.features` 含 `sessionFiles` 时，客户端可调用 `POST /v1/sessions/{id}/files?name=<原文件名>`。请求体直接放文件字节，任意类型和空文件都可上传。接口沿用本机 Unix socket 和远程 TCP Bearer 认证，会话须已打开。
 
-按 URL 查询参数编码 `name`。解码后必须是单独一个非空文件名，最多 255 个 UTF-8 字节，不能是 `.`、`..`，也不能含 `/`、NUL 或控制字符。服务端保留原名。成功返回 HTTP 200 和 `SessionFile`，例如：
+按 URL 查询参数编码 `name`。服务端按 `application/x-www-form-urlencoded` 解码，`+` 会变成空格，文件名里的 `+` 要编成 `%2B`（Swift 的 `URLComponents.queryItems` 默认不转义 `+`）。解码后必须是单独一个非空文件名，最多 255 个 UTF-8 字节，不能是 `.`、`..`，也不能含 `/`、NUL 或控制字符。服务端保留原名。成功返回 HTTP 200 和 `SessionFile`，例如：
 
 ```json
 {"path":"/srv/canter-uploads/s-123/44959b0e-8996-4040-9928-cbf863ad6593/notes.pdf","name":"notes.pdf","sizeBytes":5824}
