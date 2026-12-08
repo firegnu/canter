@@ -56,27 +56,48 @@ fn gray_suggestion_requires_tab_or_right_before_enter_and_can_be_edited() {
 }
 
 #[test]
-fn typing_paste_and_escape_discard_suggestions_including_late_arrivals() {
-    for action in ["type", "paste", "escape"] {
+fn escape_discards_suggestions_including_late_arrivals() {
+    let mut ui = screen();
+    suggest(&mut ui, None);
+    key(&mut ui, KeyCode::Esc);
+    suggest(&mut ui, None);
+    assert!(!text(&mut ui).contains("add parser tests"));
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Enter), None);
+}
+
+#[test]
+fn clearing_the_input_brings_the_suggestion_back() {
+    for action in ["type", "paste", "accept", "arrive while typing"] {
         let mut ui = screen();
-        suggest(&mut ui, None);
         match action {
             "type" => {
+                suggest(&mut ui, None);
                 key(&mut ui, KeyCode::Char('x'));
-                key(&mut ui, KeyCode::Backspace);
             }
             "paste" => {
+                suggest(&mut ui, None);
                 ui.app_mut().handle_paste("x");
-                key(&mut ui, KeyCode::Backspace);
+            }
+            "accept" => {
+                suggest(&mut ui, None);
+                key(&mut ui, KeyCode::Tab);
             }
             _ => {
-                key(&mut ui, KeyCode::Esc);
+                key(&mut ui, KeyCode::Char('x'));
+                suggest(&mut ui, None);
             }
         }
-        suggest(&mut ui, None);
-        assert!(!text(&mut ui).contains("add parser tests"), "{action}");
+        for _ in 0.."add parser tests".len() {
+            key(&mut ui, KeyCode::Backspace);
+        }
+        assert!(text(&mut ui).contains("add parser tests"), "{action}");
         assert_eq!(key(&mut ui, KeyCode::Tab), None);
-        assert_eq!(key(&mut ui, KeyCode::Enter), None);
+        assert_eq!(
+            key(&mut ui, KeyCode::Enter),
+            Some(Action::Send("add parser tests".into())),
+            "{action}"
+        );
     }
 }
 

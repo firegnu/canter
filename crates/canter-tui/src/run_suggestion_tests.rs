@@ -31,6 +31,27 @@ async fn accepted_and_edited_suggestions_mark_only_their_input() {
 }
 
 #[tokio::test]
+async fn clearing_an_accepted_suggestion_drops_its_mark() {
+    let mut test = Harness::new().await;
+    test.event(EventPayload::SessionPromptSuggestion {
+        turn_id: None,
+        text: "add tests".into(),
+    });
+    test.key(KeyCode::Tab);
+    for _ in 0.."add tests".len() {
+        test.key(KeyCode::Backspace);
+    }
+    test.key(KeyCode::Char('x'));
+    test.key(KeyCode::Enter);
+    let request = test.request().await;
+    assert_eq!(request.body["input"][0]["text"], "x");
+    assert!(request.body.get("fromSuggestion").is_none());
+    request.json(json!({"eventSeq":1,"turnId":null}));
+    test.message().await;
+    test.stop().await;
+}
+
+#[tokio::test]
 async fn live_suggestions_do_not_advance_the_sse_resume_cursor() {
     let mut test = Harness::new().await;
     let client = test.chat.client.clone();

@@ -1267,7 +1267,7 @@ impl App {
                         }
                         _ => false,
                     };
-                    if current && !self.suggestion_dismissed && self.input.is_empty() {
+                    if current && !self.suggestion_dismissed {
                         self.suggestion = Some(sanitize(text));
                     }
                 }
@@ -1588,9 +1588,8 @@ impl App {
     /// [`App::key_action`]. Esc drops a click waiting to open a link, and
     /// so does switching to another session.
     fn key_on(&mut self, key: KeyEvent, shown: Shown, at: i64) -> Option<Action> {
-        if key.kind != KeyEventKind::Release && matches!(key.code, KeyCode::Char(_) | KeyCode::Esc)
-        {
-            let dismiss_only = key.code == KeyCode::Esc && self.visible_suggestion().is_some();
+        if key.kind != KeyEventKind::Release && key.code == KeyCode::Esc {
+            let dismiss_only = self.visible_suggestion().is_some();
             self.suggestion = None;
             self.suggestion_dismissed = true;
             if dismiss_only {
@@ -1604,6 +1603,10 @@ impl App {
             self.mouse.link = None;
         }
         let action = self.key_action(key, shown, at);
+        // An emptied input no longer holds the accepted suggestion.
+        if action.is_none() && self.input.is_empty() {
+            self.from_suggestion = false;
+        }
         if action.is_some()
             && !matches!(
                 action,
@@ -1797,8 +1800,8 @@ impl App {
             && shown.turn.is_none()
             && self.visible_suggestion().is_some()
         {
-            self.input.insert(&self.suggestion.take().unwrap());
-            self.suggestion_dismissed = true;
+            let suggestion = self.suggestion.clone().unwrap();
+            self.input.insert(&suggestion);
             self.from_suggestion = true;
             return None;
         }
@@ -4191,8 +4194,6 @@ impl App {
     /// to the message draft with its newlines intact (a large one folds
     /// into a marker).
     pub fn handle_paste(&mut self, text: &str) {
-        self.suggestion = None;
-        self.suggestion_dismissed = true;
         self.mouse.selection = None;
         if matches!(commands::parse(text), Some(("fork", "")))
             && let Some(request) = self.open_request()
