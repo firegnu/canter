@@ -8,7 +8,9 @@ mod workspace_walk;
 #[cfg(feature = "test-support")]
 pub use http::workspace::test_support as workspace_test_support;
 pub use workspace_walk::{
-    WORKER_ARGUMENT as WORKSPACE_WORKER_ARGUMENT, worker_main as workspace_worker_main,
+    SEARCH_WORKER_ARGUMENT as WORKSPACE_SEARCH_WORKER_ARGUMENT,
+    WORKER_ARGUMENT as WORKSPACE_WORKER_ARGUMENT,
+    search_worker_main as workspace_search_worker_main, worker_main as workspace_worker_main,
 };
 mod last_model;
 mod lifecycle;

@@ -1,6 +1,8 @@
 use super::*;
 mod file;
 pub(super) use file::file;
+mod search;
+pub(super) use search::search;
 mod git;
 pub(super) use git::branch_from_head;
 mod review;

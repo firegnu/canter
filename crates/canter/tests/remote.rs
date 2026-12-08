@@ -11,6 +11,8 @@ use tokio::process::Command;
 
 #[path = "support/response_compression.rs"]
 mod response_compression;
+#[path = "support/workspace_search.rs"]
+mod workspace_search;
 
 struct Server {
     root: tempfile::TempDir,
@@ -26,7 +28,14 @@ impl Server {
     }
 
     async fn configured(remote: Option<Value>, model_url: Option<String>) -> Self {
-        let root = fixture();
+        Self::configured_in(fixture(), remote, model_url).await
+    }
+
+    async fn configured_in(
+        root: tempfile::TempDir,
+        remote: Option<Value>,
+        model_url: Option<String>,
+    ) -> Self {
         let reserved = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = reserved.local_addr().unwrap();
         let mut config = json!({"__test_session_environment":true, "base_url":format!("http://{address}"),

@@ -7,6 +7,7 @@ use std::{
 };
 
 pub const WORKER_ARGUMENT: &str = "--internal-workspace-files";
+pub const SEARCH_WORKER_ARGUMENT: &str = "--internal-workspace-search-paths";
 const LIMIT: usize = 10_000;
 const BATCH: usize = 256;
 const SKIPPED: [&str; 4] = [".git", ".hg", ".svn", ".jj"];
@@ -70,12 +71,27 @@ fn entry(root: &Path, entry: &ignore::DirEntry, absolute: bool) -> Option<Worksp
     Some(WorkspaceEntry { label, dir })
 }
 
-fn walk(
-    root: &Path,
-    absolute: bool,
-    send: &mut impl FnMut(Vec<WorkspaceEntry>, bool) -> io::Result<()>,
-) -> io::Result<()> {
-    let walker = ignore::WalkBuilder::new(root)
+pub fn search_worker_main() -> std::process::ExitCode {
+    let result = (|| -> io::Result<()> {
+        let directories: Vec<String> = serde_json::from_reader(io::stdin().lock())?;
+        let mut output = io::stdout().lock();
+        for (index, root) in directories.iter().map(Path::new).enumerate() {
+            for found in walker(root).flatten() {
+                if found.file_type().is_some_and(|kind| kind.is_file())
+                    && let Some(file) = entry(root, &found, index != 0)
+                {
+                    // entry excludes control characters, including newlines.
+                    writeln!(output, "{}", file.label)?;
+                }
+            }
+        }
+        output.flush()
+    })();
+    std::process::ExitCode::from(u8::from(result.is_err()))
+}
+
+fn walker(root: &Path) -> ignore::Walk {
+    ignore::WalkBuilder::new(root)
         .hidden(false)
         .ignore(false)
         .git_ignore(true)
@@ -91,10 +107,17 @@ fn walk(
                     .to_str()
                     .is_some_and(|name| SKIPPED.contains(&name))
         })
-        .build();
+        .build()
+}
+
+fn walk(
+    root: &Path,
+    absolute: bool,
+    send: &mut impl FnMut(Vec<WorkspaceEntry>, bool) -> io::Result<()>,
+) -> io::Result<()> {
     let mut batch = Vec::new();
     let mut count = 0;
-    for found in walker {
+    for found in walker(root) {
         let Some(entry) = found.ok().and_then(|found| entry(root, &found, absolute)) else {
             continue;
         };

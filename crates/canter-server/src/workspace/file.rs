@@ -57,15 +57,13 @@ fn read_error(error: io::Error) -> ApiError {
     }
 }
 
-fn read_file(
+pub(super) fn resolve_inside(
     session: &Session,
     settings: &SessionSettings,
-    params: WorkspaceFileParams,
-    cancel: &CancellationToken,
-) -> Result<WorkspaceFile, ApiError> {
-    let requested = Path::new(&settings.cwd).join(&params.path);
+    requested: &Path,
+) -> Result<PathBuf, ApiError> {
     let physical = session
-        .resolve_workspace_file(&requested)
+        .resolve_workspace_file(requested)
         .map_err(read_error)?;
     let inside = std::iter::once(&settings.cwd)
         .chain(&settings.additional_directories)
@@ -79,6 +77,17 @@ fn read_file(
     if requested.canonicalize().map_err(read_error)? != physical {
         return Err(ApiError::internal());
     }
+    Ok(physical)
+}
+
+fn read_file(
+    session: &Session,
+    settings: &SessionSettings,
+    params: WorkspaceFileParams,
+    cancel: &CancellationToken,
+) -> Result<WorkspaceFile, ApiError> {
+    let requested = Path::new(&settings.cwd).join(&params.path);
+    let physical = resolve_inside(session, settings, &requested)?;
     let mut display = PathBuf::new();
     for component in requested.components() {
         match component {
@@ -122,7 +131,7 @@ fn read_file(
     Ok(result)
 }
 
-fn open_regular(path: &Path) -> Result<File, ApiError> {
+pub(super) fn open_regular(path: &Path) -> Result<File, ApiError> {
     // Pin the checked physical path component by component, as for untracked diffs.
     let name = path.file_name().ok_or_else(|| invalid("not a file"))?;
     let parent = path
