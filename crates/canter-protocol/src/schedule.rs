@@ -1,0 +1,613 @@
+//! Scheduled tasks and run history (P2-325, `schedules` feature).
+
+use crate::{PermissionMode, ReasoningEffort, UsageCost, is_false};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema, TS,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Weekday {
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl Weekday {
+    pub const ALL: [Self; 7] = [
+        Self::Mon,
+        Self::Tue,
+        Self::Wed,
+        Self::Thu,
+        Self::Fri,
+        Self::Sat,
+        Self::Sun,
+    ];
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::Mon => "mon",
+            Self::Tue => "tue",
+            Self::Wed => "wed",
+            Self::Thu => "thu",
+            Self::Fri => "fri",
+            Self::Sat => "sat",
+            Self::Sun => "sun",
+        }
+    }
+
+    pub fn cron_name(self) -> &'static str {
+        match self {
+            Self::Mon => "MON",
+            Self::Tue => "TUE",
+            Self::Wed => "WED",
+            Self::Thu => "THU",
+            Self::Fri => "FRI",
+            Self::Sat => "SAT",
+            Self::Sun => "SUN",
+        }
+    }
+
+    fn index(self) -> usize {
+        match self {
+            Self::Mon => 0,
+            Self::Tue => 1,
+            Self::Wed => 2,
+            Self::Thu => 3,
+            Self::Fri => 4,
+            Self::Sat => 5,
+            Self::Sun => 6,
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "mon" | "monday" => Some(Self::Mon),
+            "tue" | "tues" | "tuesday" => Some(Self::Tue),
+            "wed" | "wednesday" => Some(Self::Wed),
+            "thu" | "thur" | "thurs" | "thursday" => Some(Self::Thu),
+            "fri" | "friday" => Some(Self::Fri),
+            "sat" | "saturday" => Some(Self::Sat),
+            "sun" | "sunday" => Some(Self::Sun),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ScheduleSpec {
+    Daily {
+        hour: u8,
+        minute: u8,
+    },
+    Weekly {
+        days: Vec<Weekday>,
+        hour: u8,
+        minute: u8,
+    },
+    Cron {
+        expression: String,
+    },
+}
+
+impl ScheduleSpec {
+    /// Convert into a standard 5-field cron expression (`min hour dom month dow`).
+    pub fn to_cron_expression(&self) -> Result<String, String> {
+        match self {
+            Self::Daily { hour, minute } => {
+                validate_hm(*hour, *minute)?;
+                Ok(format!("{minute} {hour} * * *"))
+            }
+            Self::Weekly { days, hour, minute } => {
+                validate_hm(*hour, *minute)?;
+                let normalized = normalize_weekdays(days)?;
+                let dow = normalized
+                    .into_iter()
+                    .map(Weekday::cron_name)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                Ok(format!("{minute} {hour} * * {dow}"))
+            }
+            Self::Cron { expression } => {
+                let trimmed = expression.trim();
+                let fields: Vec<_> = trimmed.split_whitespace().collect();
+                if fields.len() != 5 {
+                    return Err(
+                        "cron expression must have 5 fields (minute hour day-of-month month day-of-week)"
+                            .into(),
+                    );
+                }
+                Ok(fields.join(" "))
+            }
+        }
+    }
+
+    /// Normalize fields (deduplicate/sort weekly days, normalize cron spacing).
+    pub fn normalize(&self) -> Result<Self, String> {
+        match self {
+            Self::Daily { hour, minute } => {
+                validate_hm(*hour, *minute)?;
+                Ok(Self::Daily {
+                    hour: *hour,
+                    minute: *minute,
+                })
+            }
+            Self::Weekly { days, hour, minute } => {
+                validate_hm(*hour, *minute)?;
+                let days = normalize_weekdays(days)?;
+                Ok(Self::Weekly {
+                    days,
+                    hour: *hour,
+                    minute: *minute,
+                })
+            }
+            Self::Cron { .. } => {
+                let normalized = self.to_cron_expression()?;
+                Ok(Self::Cron {
+                    expression: normalized,
+                })
+            }
+        }
+    }
+
+    /// Human-readable representation suitable for lists, CLI output, and editing.
+    pub fn display(&self) -> String {
+        match self {
+            Self::Daily { hour, minute } => format!("daily {hour:02}:{minute:02}"),
+            Self::Weekly { days, hour, minute } => {
+                format!("{} {hour:02}:{minute:02}", format_weekdays(days))
+            }
+            Self::Cron { expression } => expression.clone(),
+        }
+    }
+}
+
+fn validate_hm(hour: u8, minute: u8) -> Result<(), String> {
+    if hour > 23 {
+        return Err(format!("hour must be 0-23, got {hour}"));
+    }
+    if minute > 59 {
+        return Err(format!("minute must be 0-59, got {minute}"));
+    }
+    Ok(())
+}
+
+fn normalize_weekdays(days: &[Weekday]) -> Result<Vec<Weekday>, String> {
+    if days.is_empty() {
+        return Err("weekly schedule requires at least one weekday".into());
+    }
+    let mut out = days.to_vec();
+    out.sort();
+    out.dedup();
+    Ok(out)
+}
+
+pub fn format_weekdays(days: &[Weekday]) -> String {
+    if days.is_empty() {
+        return String::new();
+    }
+    let mut sorted = days.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    if sorted.len() == 7 {
+        return "daily".into();
+    }
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let start = i;
+        while i + 1 < sorted.len() && sorted[i + 1].index() == sorted[i].index() + 1 {
+            i += 1;
+        }
+        if i - start >= 2 {
+            parts.push(format!(
+                "{}-{}",
+                sorted[start].short_name(),
+                sorted[i].short_name()
+            ));
+        } else {
+            for day in &sorted[start..=i] {
+                parts.push(day.short_name().to_string());
+            }
+        }
+        i += 1;
+    }
+    parts.join(",")
+}
+
+/// Parse `HH:MM` (or `H:MM`, 24-hour clock). Minutes must be two digits.
+pub fn parse_time_hhmm(value: &str) -> Result<(u8, u8), String> {
+    let trimmed = value.trim();
+    let (h, m) = trimmed
+        .split_once(':')
+        .ok_or_else(|| format!("invalid time '{trimmed}'; use HH:MM (24-hour)"))?;
+    if h.is_empty()
+        || h.len() > 2
+        || m.len() != 2
+        || !h.bytes().all(|b| b.is_ascii_digit())
+        || !m.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(format!("invalid time '{trimmed}'; use HH:MM (24-hour)"));
+    }
+    let hour: u8 = h
+        .parse()
+        .map_err(|_| format!("invalid hour in '{trimmed}'"))?;
+    let minute: u8 = m
+        .parse()
+        .map_err(|_| format!("invalid minute in '{trimmed}'"))?;
+    validate_hm(hour, minute)?;
+    Ok((hour, minute))
+}
+
+/// Parse a weekday list/range like `mon-fri`, `mon,wed,fri`, `weekdays`, `weekends`.
+/// Returns `Ok(None)` for `daily` / `everyday` / `every-day`.
+pub fn parse_days_spec(value: &str) -> Result<Option<Vec<Weekday>>, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("days cannot be empty".into());
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "daily" | "everyday" | "every-day" | "all" => return Ok(None),
+        "weekdays" | "weekday" => {
+            return Ok(Some(vec![
+                Weekday::Mon,
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+            ]));
+        }
+        "weekends" | "weekend" => return Ok(Some(vec![Weekday::Sat, Weekday::Sun])),
+        _ => {}
+    }
+    let mut days = Vec::new();
+    for part in trimmed.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(format!("invalid days specification '{trimmed}'"));
+        }
+        if let Some((start, end)) = part.split_once('-') {
+            let start = Weekday::parse(start)
+                .ok_or_else(|| format!("unknown weekday '{start}' in '{trimmed}'"))?;
+            let end = Weekday::parse(end)
+                .ok_or_else(|| format!("unknown weekday '{end}' in '{trimmed}'"))?;
+            let mut idx = start.index();
+            loop {
+                days.push(Weekday::ALL[idx]);
+                if idx == end.index() {
+                    break;
+                }
+                idx = (idx + 1) % 7;
+            }
+        } else {
+            let day = Weekday::parse(part)
+                .ok_or_else(|| format!("unknown weekday '{part}' in '{trimmed}'"))?;
+            days.push(day);
+        }
+    }
+    days.sort();
+    days.dedup();
+    Ok(Some(days))
+}
+
+/// Parse a compact user schedule string: `09:00`, `daily 09:00`, `mon-fri 09:00`,
+/// or a 5-field cron expression (`0 9 * * 1-5`).
+pub fn parse_schedule_input(value: &str) -> Result<ScheduleSpec, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("enter a schedule (e.g. 09:00, mon-fri 09:00, or 5-field cron)".into());
+    }
+    let words: Vec<_> = trimmed.split_whitespace().collect();
+    match words.as_slice() {
+        [time] => {
+            let (hour, minute) = parse_time_hhmm(time)?;
+            Ok(ScheduleSpec::Daily { hour, minute })
+        }
+        [days, time] => {
+            let (hour, minute) = parse_time_hhmm(time)?;
+            match parse_days_spec(days)? {
+                None => Ok(ScheduleSpec::Daily { hour, minute }),
+                Some(days) => Ok(ScheduleSpec::Weekly { days, hour, minute }),
+            }
+        }
+        fields if fields.len() == 5 => Ok(ScheduleSpec::Cron {
+            expression: fields.join(" "),
+        }),
+        _ => Err(
+            "invalid schedule; use HH:MM, '<days> HH:MM' (e.g. mon-fri 09:00), or a 5-field cron expression"
+                .into(),
+        ),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleTrigger {
+    Scheduled,
+    Manual,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ScheduleRunStatus {
+    Running,
+    WaitingApproval,
+    Completed,
+    Failed,
+    Interrupted,
+    Skipped,
+    Missed,
+    #[serde(other)]
+    Unknown,
+}
+
+/// Origin metadata attached to sessions started by a scheduled task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSchedule {
+    pub schedule_id: String,
+    pub schedule_name: String,
+    pub run_id: String,
+    pub trigger: ScheduleTrigger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Schedule {
+    pub id: String,
+    pub name: String,
+    pub cwd: String,
+    pub prompt: String,
+    pub schedule: ScheduleSpec,
+    /// Explicit model override; None uses the server default when the run starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    /// Explicit reasoning effort override; None uses the model default when the run starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub approval_policy: PermissionMode,
+    pub paused: bool,
+    /// Next upcoming run time in Unix milliseconds (local timezone); None when paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub next_run_at: Option<i64>,
+    #[ts(type = "number")]
+    pub created_at: i64,
+    #[ts(type = "number")]
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRun {
+    pub id: String,
+    pub schedule_id: String,
+    pub schedule_name: String,
+    pub trigger: ScheduleTrigger,
+    pub status: ScheduleRunStatus,
+    /// Intended fire time (Unix ms); equals `started_at` for manual runs.
+    #[ts(type = "number")]
+    pub scheduled_at: i64,
+    /// Actual start time (Unix ms); absent for skipped or missed runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub started_at: Option<i64>,
+    /// Completion/recording time (Unix ms); absent while running or waiting approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub completed_at: Option<i64>,
+    /// End of a collapsed missed-run window (Unix ms), set for `missed` runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub missed_until: Option<i64>,
+    /// Number of occurrences collapsed into a `missed` run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub missed_count: Option<u32>,
+    /// Ordinary session ID opened for this run, if one was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub session_id: Option<String>,
+    /// Explanation for skipped, missed, failed, or interrupted runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
+    /// Run cost from session usage (including autoReview); absent when no usage was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost: Option<UsageCost>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleCreateParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    pub cwd: String,
+    pub prompt: String,
+    pub schedule: ScheduleSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Defaults to `autoReview` when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_policy: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional = nullable)]
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleUpdateParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub schedule: Option<ScheduleSpec>,
+    /// Empty string clears the model override back to server default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// When true, clears the reasoning effort override back to model default.
+    #[serde(default, skip_serializing_if = "is_false")]
+    #[ts(optional = nullable)]
+    pub clear_reasoning_effort: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approval_policy: Option<PermissionMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub paused: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleListResponse {
+    /// IANA timezone name (or offset fallback) of the server machine.
+    pub timezone: String,
+    pub data: Vec<Schedule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleResponse {
+    pub timezone: String,
+    pub schedule: Schedule,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleDeleteResponse {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunResponse {
+    pub run: ScheduleRun,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunsParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub schedule_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleRunListResponse {
+    pub timezone: String,
+    pub data: Vec<ScheduleRun>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_daily_weekly_and_cron_inputs() {
+        assert_eq!(
+            parse_schedule_input("09:00").unwrap(),
+            ScheduleSpec::Daily { hour: 9, minute: 0 }
+        );
+        assert_eq!(
+            parse_schedule_input("daily 9:30").unwrap(),
+            ScheduleSpec::Daily {
+                hour: 9,
+                minute: 30
+            }
+        );
+        assert_eq!(
+            parse_schedule_input("mon-fri 08:15").unwrap(),
+            ScheduleSpec::Weekly {
+                days: vec![
+                    Weekday::Mon,
+                    Weekday::Tue,
+                    Weekday::Wed,
+                    Weekday::Thu,
+                    Weekday::Fri,
+                ],
+                hour: 8,
+                minute: 15,
+            }
+        );
+        assert_eq!(
+            parse_schedule_input("mon,wed,fri 18:00").unwrap(),
+            ScheduleSpec::Weekly {
+                days: vec![Weekday::Mon, Weekday::Wed, Weekday::Fri],
+                hour: 18,
+                minute: 0,
+            }
+        );
+        assert_eq!(
+            parse_schedule_input("*/15 9-17 * * 1-5").unwrap(),
+            ScheduleSpec::Cron {
+                expression: "*/15 9-17 * * 1-5".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn formats_and_converts_specs_to_cron() {
+        let daily = ScheduleSpec::Daily { hour: 9, minute: 5 };
+        assert_eq!(daily.display(), "daily 09:05");
+        assert_eq!(daily.to_cron_expression().unwrap(), "5 9 * * *");
+
+        let weekly = ScheduleSpec::Weekly {
+            days: vec![
+                Weekday::Fri,
+                Weekday::Mon,
+                Weekday::Wed,
+                Weekday::Tue,
+                Weekday::Thu,
+            ],
+            hour: 9,
+            minute: 0,
+        };
+        assert_eq!(weekly.display(), "mon-fri 09:00");
+        assert_eq!(
+            weekly.to_cron_expression().unwrap(),
+            "0 9 * * MON,TUE,WED,THU,FRI"
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_times_days_and_cron_field_counts() {
+        assert!(parse_time_hhmm("24:00").is_err());
+        assert!(parse_time_hhmm("9:5").is_err());
+        assert!(parse_days_spec("funday").is_err());
+        assert!(parse_schedule_input("0 9 * * * *").is_err());
+    }
+}

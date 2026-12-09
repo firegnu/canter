@@ -194,6 +194,7 @@ async fn shared_resume_picker_deletes_or_displays_the_server_reason() {
             vec![canter_protocol::SessionSummary {
                 agent_status: None,
                 parent: None,
+                schedule: None,
                 id: "test".into(),
                 cwd: "/work".into(),
                 name: Some("Test session".into()),
@@ -346,6 +347,7 @@ async fn shared_resume_search_replaces_pending_queries_and_old_servers_keep_the_
         let original = canter_protocol::SessionSummary {
             agent_status: None,
             parent: None,
+            schedule: None,
             id: "original".into(),
             cwd: "/work".into(),
             name: Some("Original session".into()),

@@ -60,6 +60,13 @@ pub(crate) mod doctor;
 #[path = "directories.rs"]
 mod directories;
 
+#[path = "schedules.rs"]
+pub(crate) mod schedules;
+
+#[cfg(test)]
+#[path = "schedules_tests.rs"]
+mod schedules_tests;
+
 pub(crate) struct App {
     pub remote: Option<Arc<crate::remote::Remote>>,
     pub instance: String,
@@ -78,6 +85,7 @@ pub(crate) struct App {
     pub session_locks: SessionLocks,
     pub registry_changed: Notify,
     pub managed: managed::Clients,
+    pub schedules: schedules::Scheduler,
     #[cfg(test)]
     pub pauses: tests::session_management::registry::Pauses,
     pub draining: RwLock<bool>,
@@ -440,6 +448,21 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::REWIND_PREVIEW, post(rewind_preview))
         .route(routes::REQUEST, post(resolve))
         .route(routes::EVENTS, get(events))
+        .route(
+            routes::SCHEDULES,
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            routes::SCHEDULE,
+            get(schedules::read)
+                .patch(schedules::update)
+                .delete(schedules::delete),
+        )
+        .route(routes::SCHEDULE_PAUSE, post(schedules::pause))
+        .route(routes::SCHEDULE_RESUME, post(schedules::resume))
+        .route(routes::SCHEDULE_RUN, post(schedules::run_now))
+        .route(routes::SCHEDULE_TASK_RUNS, get(schedules::task_runs))
+        .route(routes::SCHEDULE_RUNS, get(schedules::runs))
         .fallback(|| async { ApiError::invalid() })
         .method_not_allowed_fallback(|| async { ApiError::invalid() })
         .with_state(app)
@@ -489,7 +512,8 @@ async fn resume_goal(
     Ok(Json(app.session(&id).await?.control_goal("resume").await?))
 }
 
-pub(crate) struct ApiError(ErrorResponse);
+#[derive(Debug)]
+pub(crate) struct ApiError(pub(crate) ErrorResponse);
 impl ApiError {
     fn new(code: ErrorCode, message: &str) -> Self {
         Self(ErrorResponse {
@@ -516,7 +540,9 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match self.0.code {
             ErrorCode::InvalidRequest | ErrorCode::InvalidDecision => StatusCode::BAD_REQUEST,
-            ErrorCode::SessionNotFound | ErrorCode::RequestNotFound => StatusCode::NOT_FOUND,
+            ErrorCode::SessionNotFound
+            | ErrorCode::ScheduleNotFound
+            | ErrorCode::RequestNotFound => StatusCode::NOT_FOUND,
             ErrorCode::TurnMismatch
             | ErrorCode::SessionClosed
             | ErrorCode::SessionNotResumed
@@ -572,6 +598,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             upload_max_bytes: session_files::MAX_BYTES,
         }),
         features: Some(vec![
+            "schedules".into(),
             "autoReview".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),

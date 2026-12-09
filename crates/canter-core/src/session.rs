@@ -1211,10 +1211,34 @@ impl Session {
         options: CoreOptions,
     ) -> Result<(Self, SessionCreateResponse), CoreError> {
         owned(Self::create_inner(
-            store, id, settings, runtime, model, options, None,
+            store, id, settings, runtime, model, options, None, None,
         ))
         .await
     }
+
+    pub async fn create_scheduled(
+        store: Arc<Store>,
+        id: String,
+        settings: SessionSettings,
+        schedule: SessionSchedule,
+        runtime: RuntimeContext,
+        model: Arc<dyn Model>,
+        options: CoreOptions,
+    ) -> Result<(Self, SessionCreateResponse), CoreError> {
+        owned(Self::create_inner(
+            store,
+            id,
+            settings,
+            runtime,
+            model,
+            options,
+            None,
+            Some(schedule),
+        ))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn create_inner(
         store: Arc<Store>,
         id: String,
@@ -1223,6 +1247,7 @@ impl Session {
         model: Arc<dyn Model>,
         options: CoreOptions,
         parent: Option<(SessionParent, Option<crate::roles::Snapshot>)>,
+        schedule: Option<SessionSchedule>,
     ) -> Result<(Self, SessionCreateResponse), CoreError> {
         validate_options(&options)?;
         if settings.model.trim().is_empty() || settings.approval_policy == PermissionMode::Unknown {
@@ -1258,9 +1283,10 @@ impl Session {
             Some((parent, role)) => (Some(parent), role),
             None => (None, None),
         };
-        let writer = tokio::task::spawn_blocking(move || match parent {
-            Some(parent) => owned_store.create_child(&id, settings, parent, now()),
-            None => owned_store.create(&id, settings, now()),
+        let writer = tokio::task::spawn_blocking(move || match (parent, schedule) {
+            (Some(parent), _) => owned_store.create_child(&id, settings, parent, now()),
+            (None, Some(schedule)) => owned_store.create_scheduled(&id, settings, schedule, now()),
+            (None, None) => owned_store.create(&id, settings, now()),
         })
         .await
         .map_err(|_| CoreError::internal())??;

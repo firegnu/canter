@@ -666,6 +666,7 @@ impl Session {
                 runtime.model.clone(),
                 runtime.options.clone(),
                 Some((source, role_snapshot)),
+                None,
             )
             .await?;
             state.agent_children.push(std::sync::Arc::downgrade(&child.shared));

@@ -9,6 +9,7 @@ import type { QueuedInput } from "./QueuedInput";
 import type { SessionCloseReason } from "./SessionCloseReason";
 import type { SessionGoal } from "./SessionGoal";
 import type { SessionParent } from "./SessionParent";
+import type { SessionSchedule } from "./SessionSchedule";
 import type { SessionSettings } from "./SessionSettings";
 import type { SessionStatus } from "./SessionStatus";
 import type { TokenUsage } from "./TokenUsage";
@@ -18,7 +19,7 @@ export type SessionSnapshot = {
 /**
  * Live-only next-turn sandbox state; never restored from stored events.
  */
-sandboxPending?: boolean, parent?: SessionParent, agent?: AgentState, languageServers?: Array<LanguageServer>, id: string, goal?: SessionGoal, settings: SessionSettings, status: SessionStatus,
+sandboxPending?: boolean, parent?: SessionParent, schedule?: SessionSchedule, agent?: AgentState, languageServers?: Array<LanguageServer>, id: string, goal?: SessionGoal, settings: SessionSettings, status: SessionStatus,
 /**
  * Why the session is closed; absent for open sessions and legacy data.
  */

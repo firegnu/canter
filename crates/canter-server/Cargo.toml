@@ -32,6 +32,8 @@ regex = "=1.13.1"
 nix = { workspace = true, features = ["user"] }
 rustix = { version = "=1.1.5", features = ["fs"] }
 chrono.workspace = true
+croner.workspace = true
+iana-time-zone.workspace = true
 plist = "=1.10.1"
 base64 = "=0.23.1"
 ring = "=0.17.14"

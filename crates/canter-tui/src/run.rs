@@ -968,6 +968,98 @@ where
                         .map_err(|error| error.to_string());
                     ui.app_mut().show_memories(result);
                 }
+                Some(Action::OpenScheduleForm(prefill)) => {
+                    match chat.client.ensure_schedules_feature().await {
+                        Ok(()) => ui.app_mut().open_schedule_form(&prefill),
+                        Err(error) => ui.app_mut().warning(&error.to_string()),
+                    }
+                }
+                Some(Action::CreateSchedule(params)) => {
+                    match chat.client.create_schedule(&params).await {
+                        Ok(response) => ui.app_mut().schedule_created(&response),
+                        Err(error) => ui.app_mut().show_schedule_form_error(&error.to_string()),
+                    }
+                }
+                Some(Action::UpdateSchedule {
+                    id,
+                    params,
+                    return_to_list,
+                }) => match chat.client.update_schedule(&id, &params).await {
+                    Ok(response) => {
+                        if return_to_list {
+                            let loaded = load_schedules(&chat.client).await;
+                            ui.app_mut().show_schedules(
+                                loaded,
+                                Some(format!("Updated \"{}\".", response.schedule.name)),
+                            );
+                        } else {
+                            ui.app_mut().schedule_created(&response);
+                        }
+                    }
+                    Err(error) => ui.app_mut().show_schedule_form_error(&error.to_string()),
+                },
+                Some(Action::Schedules) => {
+                    let loaded = load_schedules(&chat.client).await;
+                    ui.app_mut().show_schedules(loaded, None);
+                }
+                Some(Action::ToggleSchedulePause { id, pause }) => {
+                    let res = if pause {
+                        chat.client.pause_schedule(&id).await
+                    } else {
+                        chat.client.resume_schedule(&id).await
+                    };
+                    match res {
+                        Ok(response) => {
+                            let verb = if pause { "Paused" } else { "Resumed" };
+                            let loaded = load_schedules(&chat.client).await;
+                            ui.app_mut().show_schedules(
+                                loaded,
+                                Some(format!("{verb} \"{}\".", response.schedule.name)),
+                            );
+                        }
+                        Err(error) => {
+                            let loaded = load_schedules(&chat.client).await;
+                            ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                        }
+                    }
+                }
+                Some(Action::RunSchedule(id)) => match chat.client.run_schedule(&id).await {
+                    Ok(response) => {
+                        let loaded = load_schedules(&chat.client).await;
+                        ui.app_mut().show_schedules(
+                            loaded,
+                            Some(format!("Started \"{}\".", response.run.schedule_name)),
+                        );
+                    }
+                    Err(error) => {
+                        let loaded = load_schedules(&chat.client).await;
+                        ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                    }
+                },
+                Some(Action::DeleteSchedule(id)) => match chat.client.delete_schedule(&id).await {
+                    Ok(_) => {
+                        let loaded = load_schedules(&chat.client).await;
+                        ui.app_mut()
+                            .show_schedules(loaded, Some("Schedule deleted.".into()));
+                    }
+                    Err(error) => {
+                        let loaded = load_schedules(&chat.client).await;
+                        ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                    }
+                },
+                Some(Action::OpenScheduledSession(session_id)) => {
+                    if let Some(receiver) = chat
+                        .open(
+                            &mut ui,
+                            &session_id,
+                            "Could not open scheduled session",
+                            false,
+                        )
+                        .await
+                    {
+                        messages = receiver;
+                    }
+                }
                 Some(action @ (Action::DeleteCommandRule(_) | Action::DeleteFileRule(_))) => {
                     let (description, result) = match action {
                         Action::DeleteCommandRule(rule) => (
@@ -2904,6 +2996,14 @@ impl<C: Connector> Chat<C> {
             | Action::Memory
             | Action::EditMemory(_)
             | Action::DeleteMemory(_)
+            | Action::OpenScheduleForm(_)
+            | Action::CreateSchedule(_)
+            | Action::UpdateSchedule { .. }
+            | Action::Schedules
+            | Action::ToggleSchedulePause { .. }
+            | Action::RunSchedule(_)
+            | Action::DeleteSchedule(_)
+            | Action::OpenScheduledSession(_)
             | Action::DeleteCommandRule(_)
             | Action::DeleteFileRule(_)
             | Action::ListSkills
@@ -3231,4 +3331,24 @@ fn terminal_input_open(tty: BorrowedFd<'_>, wait_ms: i32) -> io::Result<bool> {
         }
     }
     Ok(poll.revents & (nix::libc::POLLHUP | nix::libc::POLLERR | nix::libc::POLLNVAL) == 0)
+}
+
+async fn load_schedules(
+    client: &Client,
+) -> Result<
+    (
+        canter_protocol::ScheduleListResponse,
+        canter_protocol::ScheduleRunListResponse,
+    ),
+    String,
+> {
+    let schedules = client
+        .list_schedules()
+        .await
+        .map_err(|error| error.to_string())?;
+    let runs = client
+        .schedule_runs(None, Some(20))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok((schedules, runs))
 }

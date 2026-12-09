@@ -115,6 +115,21 @@ pub enum Action {
     Memory,
     EditMemory(canter_protocol::MemoryEntry),
     DeleteMemory(canter_protocol::MemoryDeleteParams),
+    OpenScheduleForm(String),
+    CreateSchedule(canter_protocol::ScheduleCreateParams),
+    UpdateSchedule {
+        id: String,
+        params: canter_protocol::ScheduleUpdateParams,
+        return_to_list: bool,
+    },
+    Schedules,
+    ToggleSchedulePause {
+        id: String,
+        pause: bool,
+    },
+    RunSchedule(String),
+    DeleteSchedule(String),
+    OpenScheduledSession(String),
     DeleteCommandRule(canter_protocol::CommandRule),
     DeleteFileRule(canter_protocol::FileRule),
     /// `/lsp`: the language servers of this session.
@@ -732,6 +747,8 @@ pub struct App {
     lsp: Option<(u64, crate::lsp::View)>,
     permissions: Option<(u64, crate::permissions::View)>,
     memory: Option<(u64, crate::memory::View)>,
+    schedule_form: Option<(u64, crate::schedules::Form)>,
+    schedules: Option<(u64, crate::schedules::View)>,
     /// Output tokens a second, for the `tps` item and the status command.
     tps: Tps,
     home: Option<String>,
@@ -1199,6 +1216,8 @@ impl App {
             lsp: None,
             permissions: None,
             memory: None,
+            schedule_form: None,
+            schedules: None,
             home,
             client_name: crate::CLIENT_NAME.to_owned(),
             input: InputBox::messages(),
@@ -1674,6 +1693,7 @@ impl App {
                     | Action::ForkSession
                     | Action::PickSession
                     | Action::ReturnFromHandoff(_)
+                    | Action::OpenScheduledSession(_)
             )
         ) {
             self.mouse.link = None;
@@ -2483,6 +2503,12 @@ impl App {
     /// scroll the rows that do not fit; Enter, Esc, Ctrl+C or Ctrl+D
     /// closes it.
     fn report_key(&mut self, key: KeyEvent, seen: bool, send_guarded: bool) -> Option<Action> {
+        if let Some(action) = self.schedule_form_key(key, seen, send_guarded) {
+            return action;
+        }
+        if let Some(action) = self.schedules_key(key, seen, send_guarded) {
+            return action;
+        }
         if let Some(action) = self.memory_key(key, seen, send_guarded) {
             return action;
         }
@@ -2850,6 +2876,218 @@ impl App {
         }
         self.choosers += 1;
         *at = self.choosers;
+        self.report = Some(view.report());
+        Some(None)
+    }
+
+    /// `/schedule [prompt]`: open the form pre-filled from the current session.
+    pub fn open_schedule_form(&mut self, prefill_prompt: &str) {
+        let form = crate::schedules::Form::new_from_session(&self.snapshot, prefill_prompt);
+        let report = form.report(self.home.as_deref());
+        self.open_report(report);
+        self.schedules = None;
+        self.schedule_form = Some((self.choosers, form));
+    }
+
+    /// Server rejected a create/edit submission: keep the form open with the error shown.
+    pub fn show_schedule_form_error(&mut self, error: &str) {
+        if let Some((at, form)) = self.schedule_form.as_mut()
+            && *at == self.choosers
+        {
+            form.error = Some(error.to_string());
+            let report = form.report(self.home.as_deref());
+            self.report = Some(report);
+        } else {
+            self.open_report(crate::schedules::error(error));
+        }
+    }
+
+    /// Close the schedule form after creating a schedule and print a confirmation line.
+    pub fn schedule_created(&mut self, response: &canter_protocol::ScheduleResponse) {
+        self.report = None;
+        self.schedule_form = None;
+        self.information(&crate::schedules::created_notice(
+            &response.schedule,
+            &response.timezone,
+        ));
+    }
+
+    /// `/schedules`: show the server's tasks and recent runs.
+    pub fn show_schedules(
+        &mut self,
+        result: Result<
+            (
+                canter_protocol::ScheduleListResponse,
+                canter_protocol::ScheduleRunListResponse,
+            ),
+            String,
+        >,
+        message: Option<String>,
+    ) {
+        self.schedule_form = None;
+        match result {
+            Ok((schedules, runs)) => {
+                let previous_selected = self
+                    .schedules
+                    .as_ref()
+                    .map(|(_, view)| view.selected)
+                    .unwrap_or(0);
+                let mut view = crate::schedules::View::new(schedules, runs);
+                view.selected = previous_selected;
+                view.clamp_selection();
+                view.message = message;
+                self.open_report(view.report());
+                self.schedules = Some((self.choosers, view));
+            }
+            Err(error) => {
+                self.schedules = None;
+                self.open_report(crate::schedules::error(&error));
+            }
+        }
+    }
+
+    fn schedule_form_key(
+        &mut self,
+        key: KeyEvent,
+        seen: bool,
+        send_guarded: bool,
+    ) -> Option<Option<Action>> {
+        let (at, form) = self.schedule_form.as_mut()?;
+        if *at != self.choosers {
+            return None;
+        }
+        if key.code == KeyCode::Enter && (!seen || send_guarded) {
+            return Some(None);
+        }
+        if !seen && key.code != KeyCode::Esc {
+            return Some(None);
+        }
+        match form.handle_key(key) {
+            Some(crate::schedules::FormOutcome::Close) => {
+                self.report = None;
+                self.schedule_form = None;
+                return Some(None);
+            }
+            Some(crate::schedules::FormOutcome::Action(action)) => {
+                return Some(Some(action));
+            }
+            None => {}
+        }
+        let report = form.report(self.home.as_deref());
+        self.report = Some(report);
+        Some(None)
+    }
+
+    fn schedules_key(
+        &mut self,
+        key: KeyEvent,
+        seen: bool,
+        send_guarded: bool,
+    ) -> Option<Option<Action>> {
+        let (at, view) = self.schedules.as_mut()?;
+        if *at != self.choosers {
+            return None;
+        }
+        let mut entered_confirm = false;
+        if key.code == KeyCode::Esc && view.confirming_delete.is_some() {
+            view.confirming_delete = None;
+        } else if !seen || send_guarded || key.kind != KeyEventKind::Press {
+            return Some(None);
+        } else if key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        {
+            return None;
+        } else {
+            if let Some(id) = view.confirming_delete.clone() {
+                match key.code {
+                    KeyCode::Char('y' | 'Y') => {
+                        view.confirming_delete = None;
+                        return Some(Some(Action::DeleteSchedule(id)));
+                    }
+                    KeyCode::Char('n' | 'N') => {
+                        view.confirming_delete = None;
+                    }
+                    _ => return Some(None),
+                }
+            } else {
+                let total = view.schedules.data.len() + view.runs.data.len();
+                match key.code {
+                    KeyCode::Up => {
+                        view.selected = view.selected.saturating_sub(1);
+                        view.message = None;
+                    }
+                    KeyCode::Down => {
+                        view.selected = (view.selected + 1).min(total.saturating_sub(1));
+                        view.message = None;
+                    }
+                    KeyCode::Char('p') => {
+                        if let Some(task) = view.selected_task() {
+                            return Some(Some(Action::ToggleSchedulePause {
+                                id: task.id.clone(),
+                                pause: !task.paused,
+                            }));
+                        }
+                        return Some(None);
+                    }
+                    KeyCode::Char('r') => {
+                        if let Some(task) = view.selected_task() {
+                            return Some(Some(Action::RunSchedule(task.id.clone())));
+                        }
+                        return Some(None);
+                    }
+                    KeyCode::Char('e') => {
+                        if let Some(task) = view.selected_task().cloned() {
+                            let form = crate::schedules::Form::from_schedule(&task);
+                            let report = form.report(self.home.as_deref());
+                            self.open_report(report);
+                            self.schedule_form = Some((self.choosers, form));
+                            return Some(None);
+                        }
+                        return Some(None);
+                    }
+                    KeyCode::Char('d') | KeyCode::Delete => {
+                        if let Some(task) = view.selected_task() {
+                            view.confirming_delete = Some(task.id.clone());
+                            entered_confirm = true;
+                        } else {
+                            return Some(None);
+                        }
+                    }
+                    KeyCode::Enter => {
+                        if let Some(task) = view.selected_task().cloned() {
+                            let form = crate::schedules::Form::from_schedule(&task);
+                            let report = form.report(self.home.as_deref());
+                            self.open_report(report);
+                            self.schedule_form = Some((self.choosers, form));
+                            return Some(None);
+                        }
+                        if let Some(run) = view.selected_run() {
+                            if let Some(session_id) = run.session_id.clone() {
+                                self.report = None;
+                                self.schedules = None;
+                                return Some(Some(Action::OpenScheduledSession(session_id)));
+                            }
+                            view.message = Some("This run did not open a session.".into());
+                        } else {
+                            self.report = None;
+                            self.schedules = None;
+                            return Some(None);
+                        }
+                    }
+                    KeyCode::Esc => {
+                        self.report = None;
+                        self.schedules = None;
+                        return Some(None);
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        if entered_confirm {
+            self.choosers += 1;
+            *at = self.choosers;
+        }
         self.report = Some(view.report());
         Some(None)
     }
@@ -4308,6 +4546,15 @@ impl App {
             let mut pasted = InputBox::default();
             pasted.insert(text);
             custom.push_str(&pasted.text().replace('\n', " "));
+            return;
+        }
+        if let Some((at, form)) = self.schedule_form.as_mut()
+            && *at == self.choosers
+            && self.report.is_some()
+        {
+            form.paste(text);
+            let report = form.report(self.home.as_deref());
+            self.report = Some(report);
             return;
         }
         if !self.choosing()

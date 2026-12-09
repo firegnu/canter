@@ -109,6 +109,7 @@ impl Harness {
             session_locks: Default::default(),
             registry_changed: Default::default(),
             managed: Default::default(),
+            schedules: Default::default(),
             #[cfg(test)]
             pauses: Default::default(),
             draining: Default::default(),

@@ -629,3 +629,45 @@ fn auto_review_fields_are_optional_and_legacy_payloads_remain_readable() {
         );
     }
 }
+
+#[test]
+fn scheduled_session_origin_reduces_and_old_clients_ignore_it() {
+    use canter_protocol::*;
+    let origin = SessionSchedule {
+        schedule_id: "sched-1".into(),
+        schedule_name: "Morning check".into(),
+        run_id: "run-1".into(),
+        trigger: ScheduleTrigger::Scheduled,
+    };
+    let event = Event {
+        seq: 1,
+        session_id: "s1".into(),
+        timestamp: 1000,
+        payload: EventPayload::SessionScheduled {
+            schedule: origin.clone(),
+        },
+    };
+    let snapshot = apply_event(&SessionSnapshot::empty("s1"), &event).unwrap();
+    assert_eq!(snapshot.schedule, Some(origin.clone()));
+    let summary = snapshot.summary();
+    assert_eq!(summary.schedule, Some(origin));
+
+    // Legacy client ignores the optional `schedule` field on summary & snapshot.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LegacySummary {
+        id: String,
+        cwd: String,
+    }
+    let summary_json = serde_json::to_value(&summary).unwrap();
+    assert_eq!(summary_json["schedule"]["scheduleId"], "sched-1");
+    let legacy: LegacySummary = serde_json::from_value(summary_json).unwrap();
+    assert_eq!(legacy.id, "s1");
+    assert_eq!(legacy.cwd, "");
+
+    // Unknown trigger and run status fall back to Unknown cleanly.
+    let future_trigger: ScheduleTrigger = serde_json::from_value(json!("webhook")).unwrap();
+    assert_eq!(future_trigger, ScheduleTrigger::Unknown);
+    let future_status: ScheduleRunStatus = serde_json::from_value(json!("deferred")).unwrap();
+    assert_eq!(future_status, ScheduleRunStatus::Unknown);
+}

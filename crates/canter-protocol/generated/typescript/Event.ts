@@ -18,6 +18,7 @@ import type { RequestSettings } from "./RequestSettings";
 import type { SessionCloseReason } from "./SessionCloseReason";
 import type { SessionGoal } from "./SessionGoal";
 import type { SessionParent } from "./SessionParent";
+import type { SessionSchedule } from "./SessionSchedule";
 import type { SessionSettings } from "./SessionSettings";
 import type { SessionStatus } from "./SessionStatus";
 import type { TokenUsage } from "./TokenUsage";
@@ -27,7 +28,7 @@ export type Event = { seq: number, sessionId: string,
 /**
  * Unix time in milliseconds.
  */
-timestamp: number, } & ({ "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.parent", parent: SessionParent, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
+timestamp: number, } & ({ "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.parent", parent: SessionParent, } | { "type": "session.scheduled", schedule: SessionSchedule, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
 /**
  * Summary request shape: `prefix` or `transcript`; absent in older events.
  */

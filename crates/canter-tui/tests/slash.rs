@@ -448,7 +448,7 @@ fn review_command_dispatches_and_hides_assembled_prompt() {
 }
 
 /// Every command, in the list's order (by name), with what the list says about it.
-const COMMANDS: [(&str, &str); 38] = [
+const COMMANDS: [(&str, &str); 40] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -501,6 +501,14 @@ const COMMANDS: [(&str, &str); 38] = [
     (
         "/sandbox",
         "Show sandbox scope, or switch on/off for the next turn",
+    ),
+    (
+        "/schedule",
+        "Create a scheduled task for this directory and model",
+    ),
+    (
+        "/schedules",
+        "List and manage scheduled tasks and recent runs",
     ),
     ("/skills", "List this session's skills"),
     ("/statusline", "Choose and order what the status line shows"),
@@ -1011,8 +1019,18 @@ fn a_long_list_scrolls_with_the_group_title_on_top() {
 #[test]
 fn a_narrowed_list_stays_by_name() {
     for (typed, left) in [
-        ("/re", ["/rename", "/resume", "/review", "/rewind"]),
-        ("/s", ["/sandbox", "/skills", "/statusline", "/stop"]),
+        ("/re", vec!["/rename", "/resume", "/review", "/rewind"]),
+        (
+            "/s",
+            vec![
+                "/sandbox",
+                "/schedule",
+                "/schedules",
+                "/skills",
+                "/statusline",
+                "/stop",
+            ],
+        ),
     ] {
         let mut screen = Screen::sized(WIDTH, COMMANDS.len() as u16 + 6);
         screen.type_text(typed);

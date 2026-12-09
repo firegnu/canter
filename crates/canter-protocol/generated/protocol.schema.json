@@ -1204,6 +1204,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.scheduled"
+            },
+            "schedule": {
+              "$ref": "#/$defs/SessionSchedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "telemetry.compaction"
             },
             "turnId": {
@@ -1983,6 +1999,38 @@
         "sessionId",
         "turnId",
         "task"
+      ]
+    },
+    "SessionSchedule": {
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "type": "string"
+        },
+        "scheduleName": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ScheduleTrigger"
+        }
+      },
+      "required": [
+        "scheduleId",
+        "scheduleName",
+        "runId",
+        "trigger"
+      ],
+      "description": "Origin metadata attached to sessions started by a scheduled task."
+    },
+    "ScheduleTrigger": {
+      "type": "string",
+      "enum": [
+        "scheduled",
+        "manual",
+        "unknown"
       ]
     },
     "CompactionTrigger": {
@@ -4543,6 +4591,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.scheduled"
+            },
+            "schedule": {
+              "$ref": "#/$defs/SessionSchedule"
+            }
+          },
+          "required": [
+            "type",
+            "schedule"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "telemetry.compaction"
             },
             "turnId": {
@@ -5311,6 +5375,7 @@
         "unauthorized",
         "invalid_request",
         "session_not_found",
+        "schedule_not_found",
         "turn_mismatch",
         "request_not_found",
         "invalid_decision",
@@ -5335,6 +5400,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/SessionParent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSchedule"
             },
             {
               "type": "null"
@@ -5542,6 +5617,16 @@
           "anyOf": [
             {
               "$ref": "#/$defs/SessionParent"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionSchedule"
             },
             {
               "type": "null"
@@ -8888,6 +8973,490 @@
         "branch",
         "branchDeleted",
         "branchOutput"
+      ]
+    },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduleSpec"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Explicit model override; None uses the server default when the run starts."
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffort"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Explicit reasoning effort override; None uses the model default when the run starts."
+        },
+        "approvalPolicy": {
+          "$ref": "#/$defs/PermissionMode"
+        },
+        "paused": {
+          "type": "boolean"
+        },
+        "nextRunAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "Next upcoming run time in Unix milliseconds (local timezone); None when paused."
+        },
+        "createdAt": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "updatedAt": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "cwd",
+        "prompt",
+        "schedule",
+        "approvalPolicy",
+        "paused",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ScheduleSpec": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "daily"
+            },
+            "hour": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minute": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "kind",
+            "hour",
+            "minute"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "weekly"
+            },
+            "days": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Weekday"
+              }
+            },
+            "hour": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "minute": {
+              "type": "integer",
+              "format": "uint8",
+              "minimum": 0,
+              "maximum": 255
+            }
+          },
+          "required": [
+            "kind",
+            "days",
+            "hour",
+            "minute"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "cron"
+            },
+            "expression": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "expression"
+          ]
+        }
+      ]
+    },
+    "Weekday": {
+      "type": "string",
+      "enum": [
+        "mon",
+        "tue",
+        "wed",
+        "thu",
+        "fri",
+        "sat",
+        "sun"
+      ]
+    },
+    "ScheduleRunStatus": {
+      "type": "string",
+      "enum": [
+        "running",
+        "waitingApproval",
+        "completed",
+        "failed",
+        "interrupted",
+        "skipped",
+        "missed",
+        "unknown"
+      ]
+    },
+    "ScheduleRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "scheduleId": {
+          "type": "string"
+        },
+        "scheduleName": {
+          "type": "string"
+        },
+        "trigger": {
+          "$ref": "#/$defs/ScheduleTrigger"
+        },
+        "status": {
+          "$ref": "#/$defs/ScheduleRunStatus"
+        },
+        "scheduledAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Intended fire time (Unix ms); equals `started_at` for manual runs."
+        },
+        "startedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "Actual start time (Unix ms); absent for skipped or missed runs."
+        },
+        "completedAt": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "Completion/recording time (Unix ms); absent while running or waiting approval."
+        },
+        "missedUntil": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "description": "End of a collapsed missed-run window (Unix ms), set for `missed` runs."
+        },
+        "missedCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "description": "Number of occurrences collapsed into a `missed` run."
+        },
+        "sessionId": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Ordinary session ID opened for this run, if one was created."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Explanation for skipped, missed, failed, or interrupted runs."
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UsageCost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Run cost from session usage (including autoReview); absent when no usage was recorded."
+        }
+      },
+      "required": [
+        "id",
+        "scheduleId",
+        "scheduleName",
+        "trigger",
+        "status",
+        "scheduledAt"
+      ]
+    },
+    "ScheduleCreateParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/ScheduleSpec"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approvalPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Defaults to `autoReview` when omitted."
+        },
+        "paused": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "cwd",
+        "prompt",
+        "schedule"
+      ]
+    },
+    "ScheduleUpdateParams": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleSpec"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Empty string clears the model override back to server default."
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasoningEffort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "clearReasoningEffort": {
+          "type": "boolean",
+          "description": "When true, clears the reasoning effort override back to model default."
+        },
+        "approvalPolicy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "paused": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "ScheduleListResponse": {
+      "type": "object",
+      "properties": {
+        "timezone": {
+          "type": "string",
+          "description": "IANA timezone name (or offset fallback) of the server machine."
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Schedule"
+          }
+        }
+      },
+      "required": [
+        "timezone",
+        "data"
+      ]
+    },
+    "ScheduleResponse": {
+      "type": "object",
+      "properties": {
+        "timezone": {
+          "type": "string"
+        },
+        "schedule": {
+          "$ref": "#/$defs/Schedule"
+        }
+      },
+      "required": [
+        "timezone",
+        "schedule"
+      ]
+    },
+    "ScheduleDeleteResponse": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "ScheduleRunResponse": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/ScheduleRun"
+        }
+      },
+      "required": [
+        "run"
+      ]
+    },
+    "ScheduleRunsParams": {
+      "type": "object",
+      "properties": {
+        "scheduleId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0
+        }
+      }
+    },
+    "ScheduleRunListResponse": {
+      "type": "object",
+      "properties": {
+        "timezone": {
+          "type": "string"
+        },
+        "data": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ScheduleRun"
+          }
+        }
+      },
+      "required": [
+        "timezone",
+        "data"
       ]
     }
   }

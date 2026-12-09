@@ -12,6 +12,10 @@ pub(crate) fn dollars(usd: f64) -> String {
     }
 }
 
+pub fn format_cost(value: &UsageCost) -> String {
+    cost(value)
+}
+
 pub(crate) fn cost(value: &UsageCost) -> String {
     let metered = if value.unknown && value.usd == 0.0 {
         "unknown".into()
