@@ -95,7 +95,17 @@ pub enum ScheduleSpec {
     Cron {
         expression: String,
     },
+    Once {
+        #[ts(type = "number")]
+        at: i64,
+    },
+    #[serde(other)]
+    Unknown,
 }
+
+/// Bounds matching `jiff::Timestamp` (`-9999-01-01` ..= `+9999-12-31` in Unix ms).
+const MIN_TIMESTAMP_MS: i64 = -377_705_023_201_000;
+const MAX_TIMESTAMP_MS: i64 = 253_402_207_200_999;
 
 impl ScheduleSpec {
     /// Convert into a standard 5-field cron expression (`min hour dom month dow`).
@@ -126,6 +136,8 @@ impl ScheduleSpec {
                 }
                 Ok(fields.join(" "))
             }
+            Self::Once { .. } => Err("one-shot schedule does not have a cron expression".into()),
+            Self::Unknown => Err("unknown schedule kind".into()),
         }
     }
 
@@ -154,10 +166,18 @@ impl ScheduleSpec {
                     expression: normalized,
                 })
             }
+            Self::Once { at } => {
+                if !(MIN_TIMESTAMP_MS..=MAX_TIMESTAMP_MS).contains(at) {
+                    return Err("scheduled timestamp is out of range".into());
+                }
+                Ok(Self::Once { at: *at })
+            }
+            Self::Unknown => Err("unknown schedule kind".into()),
         }
     }
 
     /// Human-readable representation suitable for lists, CLI output, and editing.
+    /// For `Once`, clients with server timezone information should format `at` in the server timezone.
     pub fn display(&self) -> String {
         match self {
             Self::Daily { hour, minute } => format!("daily {hour:02}:{minute:02}"),
@@ -165,6 +185,8 @@ impl ScheduleSpec {
                 format!("{} {hour:02}:{minute:02}", format_weekdays(days))
             }
             Self::Cron { expression } => expression.clone(),
+            Self::Once { at } => format!("once {at}"),
+            Self::Unknown => "unknown".into(),
         }
     }
 }
@@ -297,12 +319,230 @@ pub fn parse_days_spec(value: &str) -> Result<Option<Vec<Weekday>>, String> {
     Ok(Some(days))
 }
 
+/// Parsed one-shot target before resolving against the server's clock/timezone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnceTime {
+    /// Next occurrence of `HH:MM` in the server's timezone.
+    Time { hour: u8, minute: u8 },
+    /// Exact wall-clock date and time (`YYYY-MM-DD HH:MM`) in the server's timezone.
+    DateTime {
+        year: i32,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+    },
+}
+
+/// Parsed user schedule input before resolving relative (`in`) or wall-clock (`once`) times.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduleInput {
+    Recurring(ScheduleSpec),
+    In { duration_ms: i64 },
+    Once(OnceTime),
+}
+
+/// Parse a relative duration such as `30m`, `2h`, `1h30m`, `1d2h`, or `45s` into milliseconds.
+pub fn parse_duration_ms(value: &str) -> Result<i64, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("enter a duration (e.g. 30m, 2h, 1h30m)".into());
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0usize;
+    let mut total_ms: i64 = 0;
+    let mut seen_d = false;
+    let mut seen_h = false;
+    let mut seen_m = false;
+    let mut seen_s = false;
+    let mut segments = 0usize;
+
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let num_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == num_start || i >= bytes.len() {
+            return Err(format!(
+                "invalid duration '{trimmed}'; use e.g. 30m, 2h, 1h30m"
+            ));
+        }
+        let amount: i64 = trimmed[num_start..i]
+            .parse()
+            .map_err(|_| format!("duration '{trimmed}' is too large"))?;
+        let unit = (bytes[i] as char).to_ascii_lowercase();
+        i += 1;
+        let (factor, seen) = match unit {
+            'd' => (86_400_000i64, &mut seen_d),
+            'h' => (3_600_000i64, &mut seen_h),
+            'm' => (60_000i64, &mut seen_m),
+            's' => (1_000i64, &mut seen_s),
+            _ => {
+                return Err(format!(
+                    "invalid duration '{trimmed}'; use units d, h, m, s (e.g. 30m, 2h, 1h30m)"
+                ));
+            }
+        };
+        if *seen {
+            return Err(format!("duplicate unit '{unit}' in duration '{trimmed}'"));
+        }
+        *seen = true;
+        let part = amount
+            .checked_mul(factor)
+            .ok_or_else(|| format!("duration '{trimmed}' is too large"))?;
+        total_ms = total_ms
+            .checked_add(part)
+            .ok_or_else(|| format!("duration '{trimmed}' is too large"))?;
+        segments += 1;
+    }
+
+    if segments == 0 {
+        return Err(format!(
+            "invalid duration '{trimmed}'; use e.g. 30m, 2h, 1h30m"
+        ));
+    }
+    if total_ms <= 0 {
+        return Err("duration must be greater than zero".into());
+    }
+    Ok(total_ms)
+}
+
+fn days_in_month(year: i32, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn parse_date_ymd(value: &str) -> Result<(i32, u8, u8), String> {
+    let trimmed = value.trim();
+    let parts: Vec<_> = trimmed.split('-').collect();
+    if parts.len() != 3
+        || parts[0].len() != 4
+        || parts[1].len() != 2
+        || parts[2].len() != 2
+        || !parts
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!(
+            "invalid date '{trimmed}'; use YYYY-MM-DD (e.g. 2026-12-10)"
+        ));
+    }
+    let year: i32 = parts[0]
+        .parse()
+        .map_err(|_| format!("invalid year in '{trimmed}'"))?;
+    let month: u8 = parts[1]
+        .parse()
+        .map_err(|_| format!("invalid month in '{trimmed}'"))?;
+    let day: u8 = parts[2]
+        .parse()
+        .map_err(|_| format!("invalid day in '{trimmed}'"))?;
+    if !(1..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return Err(format!(
+            "invalid date '{trimmed}'; use YYYY-MM-DD (e.g. 2026-12-10)"
+        ));
+    }
+    let max_day = days_in_month(year, month);
+    if day == 0 || day > max_day {
+        return Err(format!(
+            "invalid date '{trimmed}'; day must be 01-{max_day:02}"
+        ));
+    }
+    Ok((year, month, day))
+}
+
+/// Parse a one-shot target time: `HH:MM` (next occurrence) or `YYYY-MM-DD HH:MM` (or `YYYY-MM-DDTHH:MM`).
+pub fn parse_once_time(value: &str) -> Result<OnceTime, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err("enter a time (e.g. 18:30 or 2026-12-10 09:00)".into());
+    }
+    let words: Vec<_> = trimmed.split_whitespace().collect();
+    match words.as_slice() {
+        [single] => {
+            if let Some((date_str, time_str)) =
+                single.split_once('T').or_else(|| single.split_once('t'))
+            {
+                let (year, month, day) = parse_date_ymd(date_str)?;
+                let (hour, minute) = parse_time_hhmm(time_str)?;
+                Ok(OnceTime::DateTime {
+                    year,
+                    month,
+                    day,
+                    hour,
+                    minute,
+                })
+            } else {
+                let (hour, minute) = parse_time_hhmm(single)?;
+                Ok(OnceTime::Time { hour, minute })
+            }
+        }
+        [date_str, time_str] => {
+            let (year, month, day) = parse_date_ymd(date_str)?;
+            let (hour, minute) = parse_time_hhmm(time_str)?;
+            Ok(OnceTime::DateTime {
+                year,
+                month,
+                day,
+                hour,
+                minute,
+            })
+        }
+        _ => Err(format!(
+            "invalid time '{trimmed}'; use HH:MM or YYYY-MM-DD HH:MM"
+        )),
+    }
+}
+
+/// Parse a user schedule string supporting recurring (`09:00`, `daily 09:00`,
+/// `mon-fri 09:00`, 5-field cron) as well as one-shot (`in 30m`, `once 18:30`,
+/// `once 2026-12-10 09:00`) forms.
+pub fn parse_schedule_when(value: &str) -> Result<ScheduleInput, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "enter a schedule (e.g. 09:00, mon-fri 09:00, in 30m, once 18:30, or 5-field cron)"
+                .into(),
+        );
+    }
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let head = parts.next().unwrap_or_default();
+    let rest = parts.next().unwrap_or_default().trim();
+    if head.eq_ignore_ascii_case("in") {
+        let duration_ms = parse_duration_ms(rest)?;
+        return Ok(ScheduleInput::In { duration_ms });
+    }
+    if head.eq_ignore_ascii_case("once") {
+        let once = parse_once_time(rest)?;
+        return Ok(ScheduleInput::Once(once));
+    }
+    parse_schedule_input(trimmed).map(ScheduleInput::Recurring)
+}
+
 /// Parse a compact user schedule string: `09:00`, `daily 09:00`, `mon-fri 09:00`,
 /// or a 5-field cron expression (`0 9 * * 1-5`).
 pub fn parse_schedule_input(value: &str) -> Result<ScheduleSpec, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err("enter a schedule (e.g. 09:00, mon-fri 09:00, or 5-field cron)".into());
+        return Err(
+            "enter a schedule (e.g. 09:00, mon-fri 09:00, in 30m, once 18:30, or 5-field cron)"
+                .into(),
+        );
     }
     let words: Vec<_> = trimmed.split_whitespace().collect();
     match words.as_slice() {
@@ -321,7 +561,7 @@ pub fn parse_schedule_input(value: &str) -> Result<ScheduleSpec, String> {
             expression: fields.join(" "),
         }),
         _ => Err(
-            "invalid schedule; use HH:MM, '<days> HH:MM' (e.g. mon-fri 09:00), or a 5-field cron expression"
+            "invalid schedule; use HH:MM, '<days> HH:MM', 'in 30m', 'once 18:30', 'once YYYY-MM-DD HH:MM', or a 5-field cron expression"
                 .into(),
         ),
     }
@@ -619,5 +859,99 @@ mod tests {
         assert!(parse_time_hhmm("9:5").is_err());
         assert!(parse_days_spec("funday").is_err());
         assert!(parse_schedule_input("0 9 * * * *").is_err());
+    }
+
+    #[test]
+    fn parses_durations_and_once_times() {
+        assert_eq!(parse_duration_ms("30m").unwrap(), 30 * 60 * 1_000);
+        assert_eq!(parse_duration_ms("2h").unwrap(), 2 * 3_600 * 1_000);
+        assert_eq!(parse_duration_ms("1h30m").unwrap(), 90 * 60 * 1_000);
+        assert_eq!(parse_duration_ms("1h 30m").unwrap(), 90 * 60 * 1_000);
+        assert_eq!(
+            parse_duration_ms("1d2h3m4s").unwrap(),
+            (86_400 + 7_200 + 180 + 4) * 1_000
+        );
+        assert!(parse_duration_ms("").is_err());
+        assert!(parse_duration_ms("0m").is_err());
+        assert!(parse_duration_ms("30").is_err());
+        assert!(parse_duration_ms("1h2h").is_err());
+        assert!(parse_duration_ms("-5m").is_err());
+
+        assert_eq!(
+            parse_once_time("18:30").unwrap(),
+            OnceTime::Time {
+                hour: 18,
+                minute: 30,
+            }
+        );
+        assert_eq!(
+            parse_once_time("2026-12-10 09:00").unwrap(),
+            OnceTime::DateTime {
+                year: 2026,
+                month: 12,
+                day: 10,
+                hour: 9,
+                minute: 0,
+            }
+        );
+        assert_eq!(
+            parse_once_time("2028-02-29T08:15").unwrap(),
+            OnceTime::DateTime {
+                year: 2028,
+                month: 2,
+                day: 29,
+                hour: 8,
+                minute: 15,
+            }
+        );
+        assert!(parse_once_time("2026-02-29 09:00").is_err());
+        assert!(parse_once_time("2026-13-01 09:00").is_err());
+        assert!(parse_once_time("25:00").is_err());
+
+        assert_eq!(
+            parse_schedule_when("in 30m").unwrap(),
+            ScheduleInput::In {
+                duration_ms: 30 * 60 * 1_000,
+            }
+        );
+        assert_eq!(
+            parse_schedule_when("once 18:30").unwrap(),
+            ScheduleInput::Once(OnceTime::Time {
+                hour: 18,
+                minute: 30,
+            })
+        );
+        assert_eq!(
+            parse_schedule_when("once 2026-12-10 09:00").unwrap(),
+            ScheduleInput::Once(OnceTime::DateTime {
+                year: 2026,
+                month: 12,
+                day: 10,
+                hour: 9,
+                minute: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn once_and_unknown_schedule_spec_serde_and_validation() {
+        let once_json = serde_json::json!({"kind": "once", "at": 1_796_864_400_000i64});
+        let parsed: ScheduleSpec = serde_json::from_value(once_json.clone()).unwrap();
+        assert_eq!(
+            parsed,
+            ScheduleSpec::Once {
+                at: 1_796_864_400_000
+            }
+        );
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), once_json);
+        assert_eq!(parsed.normalize().unwrap(), parsed);
+        assert!(parsed.to_cron_expression().is_err());
+
+        let future_json = serde_json::json!({"kind": "interval", "seconds": 300});
+        let unknown: ScheduleSpec = serde_json::from_value(future_json).unwrap();
+        assert_eq!(unknown, ScheduleSpec::Unknown);
+        assert_eq!(unknown.display(), "unknown");
+        assert!(unknown.normalize().is_err());
+        assert!(unknown.to_cron_expression().is_err());
     }
 }

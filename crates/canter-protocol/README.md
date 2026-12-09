@@ -1085,3 +1085,15 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 - **重叠、错过与中断**：同一任务上一轮仍在 `running` 或 `waitingApproval` 时又到点，本次不启动，记 `skipped`；服务端未运行或机器睡眠期间错过的触发不补跑，按任务合并为一条 `missed`（含首个错过时间 `scheduledAt`、末次错过时间 `missedUntil`、合并次数 `missedCount` 和英文说明 `reason`），重启后从当前时间计算下一次；服务端停机或崩溃时仍在跑的记录标为 `interrupted`（不自动续跑）。
 - **运行记录（`ScheduleRun`）与删除策略**：`id`、`scheduleId`、`scheduleName`、`trigger`（`scheduled` / `manual`）、`status`（`running` / `waitingApproval` / `completed` / `failed` / `interrupted` / `skipped` / `missed`）、`scheduledAt`、可选 `startedAt` / `utcOffsetSeconds`（服务端系统时区在 `startedAt ?? scheduledAt` 该时刻相对 UTC 的秒偏移）/ `completedAt` / `missedUntil` / `missedCount` / `sessionId` / `reason` / `cost`（`UsageCost`，取自本轮及本轮引起的附加请求如自动审查、提示建议的用量，未定价标 `unknown: true`）。`DELETE /v1/schedules/{id}` 仅删除任务定义、**保留既有运行记录**（每条记录保留 `scheduleName` 快照，已结束记录在文件中滚动保留最近 500 条，`running`/`waitingApproval` 活跃记录一直保留到结束），以便后续查看历史结果、花费并打开对应会话。找不到任务时返回 HTTP 404、`ErrorCode::ScheduleNotFound`（`"schedule_not_found"`）。
 - **模型工具**：不向模型提供增、改、删定时任务的工具；任务仅由用户在 CLI、TUI 或其他客户端显式创建和管理。
+
+#### 只跑一次（P2-327，`scheduleOnce`）
+
+`/v1/info.features` 增加 `"scheduleOnce"`，协议版本仍为 1。
+
+- **写法与能力名**：`ScheduleSpec` 新增 `{"kind":"once","at":<Unix 毫秒>}`，表示在指定绝对时间点运行一次。相对时长（如「30 分钟后」）和墙上时间由客户端换算成 Unix 毫秒再提交给服务端。不支持 `scheduleOnce` 的旧服务端不能接收 `once` 类型。
+- **时间点已过**：创建或修改任务为 `once` 时，若 `at` 不晚于服务端当前时间，服务端拒绝并返回 HTTP 400、`ErrorCode::InvalidRequest`（`"invalid_request"`），`message` 为 `scheduled time is in the past`。
+- **下一次与跑完自动暂停**：未暂停时，`nextRunAt` 为 `at`，`nextRunUtcOffsetSeconds` 为服务端系统时区在 `at` 时刻相对 UTC 的秒偏移。到点照现有流程开会话跑一轮（权限档、转人等批准、运行记录、花费均与重复任务一致）；开出这一轮后任务自动暂停（`paused: true`、`nextRunAt` 为 null、`updatedAt` 更新为触发时刻），任务保留在列表里，运行记录照留。`POST /v1/schedules/{id}/run` 手动跑一次照常可用，不触发自动暂停，也不影响原定的那一次。
+- **错过补跑**：与重复任务不同，未暂停的 `once` 任务到点时若服务端未运行或机器睡眠，服务端恢复后会立即补跑这一次（不管晚了多久），不额外记 `missed`。运行记录的 `scheduledAt` 保留原定时间 `at`，`startedAt` 为实际启动时刻，`reason` 附一句英文说明（如 `Ran late: server was not running at the scheduled time`）。
+- **等前一次跑完**：到点时该任务若已有活跃运行（`running` 或 `waitingApproval`，如手动 `Run Now` 尚未结束），不记 `skipped` 也不暂停，等前一次进入终态后再自动启动这一次。
+- **暂停、恢复与改时间**：暂停中的 `once` 任务到点不跑。恢复（`POST /v1/schedules/{id}/resume` 或 `PATCH` 传 `paused: false`）时，若 `at` 仍在将来则照常等待到点；若 `at` 已不晚于现在则拒绝并返回 `ErrorCode::InvalidRequest`，`message` 为 `scheduled time has passed; edit the time first`。通过 `PATCH` 把 `schedule` 改到将来的 `once` 时间点时，若请求未显式传 `paused: true`，会顺带恢复（`paused: false`）。
+- **`unknown` 兜底**：`ScheduleSpec` 增加 `#[serde(other)] Unknown`（序列化为 `{"kind":"unknown"}`）。客户端读到未来版本新增的任务类型时不会导致整张任务列表解码失败，该条显示为 `unknown` 且不可修改其时间；服务端收到 `unknown` 类型的创建或修改请求时返回 HTTP 400、`ErrorCode::InvalidRequest` 拒绝。

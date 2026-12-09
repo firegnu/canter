@@ -971,3 +971,143 @@ async fn schedule_server_with_new_york_tz_handles_cross_season_dst() {
     server.stop().await;
     model.stop().await;
 }
+
+#[tokio::test]
+async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
+    use canter_tui::client::Client;
+    use chrono::{DateTime, Datelike, Timelike};
+
+    let model = FakeModel::start().await;
+    let server = TestServer::start_with_tz(&model.url, Some("America/New_York")).await;
+    let state = server.root.path().join("state");
+    let project = server.root.path().join("project");
+    let project_str = project.to_string_lossy().into_owned();
+
+    // `--in 30m` creates a one-shot schedule ~30 minutes in the future.
+    let before_ms = chrono::Utc::now().timestamp_millis();
+    let add_in = server
+        .run_cli_with_tz(
+            &[
+                "schedule",
+                "add",
+                "--cwd",
+                &project_str,
+                "--in",
+                "30m",
+                "--prompt",
+                "Check build in 30m",
+                "--name",
+                "Half-hour check",
+            ],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(add_in.status.success(), "stderr: {}", stderr_str(&add_in));
+    let add_in_out = stdout_str(&add_in);
+    assert!(add_in_out.contains("When: once "), "{add_in_out}");
+    let in_id = extract_schedule_id(&add_in_out);
+
+    let api = Client::new(&state.join("server.sock")).unwrap();
+    let in_sched = api.get_schedule(&in_id).await.unwrap().schedule;
+    let in_at = match in_sched.schedule {
+        canter_protocol::ScheduleSpec::Once { at } => at,
+        other => panic!("expected Once, got {other:?}"),
+    };
+    assert!(
+        in_at >= before_ms + 29 * 60_000 && in_at <= before_ms + 32 * 60_000,
+        "expected ~30m from {before_ms}, got {in_at}"
+    );
+
+    // `--once "<next_year>-07-15 09:00"` from a UTC client converts in the server's America/New_York tz (EDT -04:00 => 13:00Z).
+    let next_year = chrono::Utc::now().year() + 1;
+    let once_arg = format!("{next_year}-07-15 09:00");
+    let expected_next = format!("{next_year}-07-15 09:00 (America/New_York)");
+    let add_once = server
+        .run_cli_with_tz(
+            &[
+                "schedule",
+                "add",
+                "--cwd",
+                &project_str,
+                "--once",
+                &once_arg,
+                "--prompt",
+                "Summer one-shot",
+                "--name",
+                "July once",
+            ],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(
+        add_once.status.success(),
+        "stderr: {}",
+        stderr_str(&add_once)
+    );
+    let add_once_out = stdout_str(&add_once);
+    assert!(
+        add_once_out.contains("When: once 07-15 09:00"),
+        "{add_once_out}"
+    );
+    assert!(
+        add_once_out.contains(&expected_next),
+        "expected '{expected_next}' in output:\n{add_once_out}"
+    );
+    let once_id = extract_schedule_id(&add_once_out);
+
+    let once_sched = api.get_schedule(&once_id).await.unwrap().schedule;
+    let once_at = match once_sched.schedule {
+        canter_protocol::ScheduleSpec::Once { at } => at,
+        other => panic!("expected Once, got {other:?}"),
+    };
+    let utc = DateTime::from_timestamp_millis(once_at).unwrap();
+    assert_eq!(
+        (utc.hour(), utc.minute()),
+        (13, 0),
+        "{once_arg} America/New_York must be 13:00 UTC, got {utc}"
+    );
+    assert_eq!(once_sched.next_run_utc_offset_seconds, Some(-4 * 3600));
+
+    // `schedule list` renders `once 07-15 09:00`.
+    let list = server
+        .run_cli_with_tz(&["schedule", "list"], &state, &project, None, Some("UTC"))
+        .await;
+    assert!(list.status.success(), "stderr: {}", stderr_str(&list));
+    let list_out = stdout_str(&list);
+    assert!(list_out.contains("once 07-15 09:00"), "{list_out}");
+
+    // `schedule add --once` with a past date is rejected with server's exact message.
+    let past = server
+        .run_cli_with_tz(
+            &[
+                "schedule",
+                "add",
+                "--cwd",
+                &project_str,
+                "--once",
+                "2020-01-01 09:00",
+                "--prompt",
+                "Too late",
+            ],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(!past.status.success());
+    assert!(
+        stderr_str(&past).contains("scheduled time is in the past"),
+        "stderr: {}",
+        stderr_str(&past)
+    );
+
+    server.stop().await;
+    model.stop().await;
+}

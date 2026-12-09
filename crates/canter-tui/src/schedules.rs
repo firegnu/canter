@@ -8,11 +8,11 @@ use crate::{
     usage::format_cost,
 };
 use canter_protocol::{
-    PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleListResponse,
-    ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus, ScheduleTrigger, ScheduleUpdateParams,
-    SessionSnapshot, parse_schedule_input,
+    OnceTime, PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleInput,
+    ScheduleListResponse, ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus, ScheduleSpec,
+    ScheduleTrigger, ScheduleUpdateParams, SessionSnapshot, parse_schedule_when,
 };
-use chrono::{DateTime, FixedOffset, Local};
+use chrono::{DateTime, FixedOffset, Local, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{style::Style, text::Span};
 
@@ -52,6 +52,11 @@ pub(crate) struct Form {
     pub model: Option<String>,
     pub effort: Option<ReasoningEffort>,
     pub when: String,
+    pub when_readonly: bool,
+    pub when_modified: bool,
+    pub server_timezone: String,
+    pub server_offset_seconds: Option<i32>,
+    pub clock_override_ms: Option<i64>,
     pub prompt: String,
     pub name: String,
     pub mode: PermissionMode,
@@ -60,7 +65,12 @@ pub(crate) struct Form {
 }
 
 impl Form {
-    pub fn new_from_session(snapshot: &SessionSnapshot, prefill_prompt: &str) -> Self {
+    pub fn new_from_session_with_tz(
+        snapshot: &SessionSnapshot,
+        prefill_prompt: &str,
+        server_timezone: String,
+        server_offset_seconds: Option<i32>,
+    ) -> Self {
         let model =
             (!snapshot.settings.model.trim().is_empty()).then(|| snapshot.settings.model.clone());
         let effort = (snapshot.settings.reasoning_effort != ReasoningEffort::Unknown)
@@ -72,6 +82,11 @@ impl Form {
             model,
             effort,
             when: String::new(),
+            when_readonly: false,
+            when_modified: true,
+            server_timezone,
+            server_offset_seconds,
+            clock_override_ms: None,
             prompt: prefill_prompt.trim().to_string(),
             name: String::new(),
             mode: PermissionMode::AutoReview,
@@ -80,14 +95,28 @@ impl Form {
         }
     }
 
-    pub fn from_schedule(schedule: &Schedule) -> Self {
+    pub fn from_schedule(
+        schedule: &Schedule,
+        server_timezone: &str,
+        fallback_offset_seconds: Option<i32>,
+    ) -> Self {
+        let when_readonly = matches!(schedule.schedule, ScheduleSpec::Unknown);
+        let offset = schedule
+            .next_run_utc_offset_seconds
+            .or(fallback_offset_seconds);
+        let when = format_schedule_for_edit(&schedule.schedule, offset, server_timezone);
         Self {
             editing_id: Some(schedule.id.clone()),
             return_to_list: true,
             cwd: schedule.cwd.clone(),
             model: schedule.model.clone(),
             effort: schedule.reasoning_effort,
-            when: schedule.schedule.display(),
+            when,
+            when_readonly,
+            when_modified: false,
+            server_timezone: server_timezone.to_string(),
+            server_offset_seconds: offset,
+            clock_override_ms: None,
             prompt: schedule.prompt.clone(),
             name: schedule.name.clone(),
             mode: if schedule.approval_policy == PermissionMode::Unknown {
@@ -95,7 +124,11 @@ impl Form {
             } else {
                 schedule.approval_policy
             },
-            field: FormField::When,
+            field: if when_readonly {
+                FormField::Prompt
+            } else {
+                FormField::When
+            },
             error: None,
         }
     }
@@ -103,7 +136,11 @@ impl Form {
     pub fn paste(&mut self, text: &str) {
         let cleaned = text.replace(['\r', '\n'], " ");
         match self.field {
-            FormField::When => self.when.push_str(&cleaned),
+            FormField::When if !self.when_readonly => {
+                self.when.push_str(&cleaned);
+                self.when_modified = true;
+            }
+            FormField::When => {}
             FormField::Prompt => self.prompt.push_str(&cleaned),
             FormField::Name => self.name.push_str(&cleaned),
             FormField::Mode => {}
@@ -122,9 +159,22 @@ impl Form {
         self.error = None;
     }
 
+    fn advance_field(&mut self, forward: bool) {
+        let mut next = if forward {
+            self.field.next()
+        } else {
+            self.field.prev()
+        };
+        if self.when_readonly && next == FormField::When {
+            next = if forward { next.next() } else { next.prev() };
+        }
+        self.field = next;
+    }
+
     fn active_text_mut(&mut self) -> Option<&mut String> {
         match self.field {
-            FormField::When => Some(&mut self.when),
+            FormField::When if !self.when_readonly => Some(&mut self.when),
+            FormField::When => None,
             FormField::Prompt => Some(&mut self.prompt),
             FormField::Name => Some(&mut self.name),
             FormField::Mode => None,
@@ -150,18 +200,22 @@ impl Form {
         }
         match key.code {
             KeyCode::Tab | KeyCode::Down => {
-                self.field = self.field.next();
+                self.advance_field(true);
             }
             KeyCode::BackTab | KeyCode::Up => {
-                self.field = self.field.prev();
+                self.advance_field(false);
             }
             KeyCode::Left if self.field == FormField::Mode => self.cycle_mode(false),
             KeyCode::Right | KeyCode::Char(' ') if self.field == FormField::Mode => {
                 self.cycle_mode(true);
             }
             KeyCode::Backspace => {
+                let is_when = self.field == FormField::When;
                 if let Some(buf) = self.active_text_mut() {
                     buf.pop();
+                    if is_when {
+                        self.when_modified = true;
+                    }
                     self.error = None;
                 }
             }
@@ -173,8 +227,12 @@ impl Form {
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
+                let is_when = self.field == FormField::When;
                 if let Some(buf) = self.active_text_mut() {
                     buf.push(c);
+                    if is_when {
+                        self.when_modified = true;
+                    }
                     self.error = None;
                 }
             }
@@ -184,12 +242,32 @@ impl Form {
     }
 
     fn submit(&mut self) -> Option<FormOutcome> {
-        let schedule = match parse_schedule_input(&self.when) {
-            Ok(spec) => spec,
-            Err(error) => {
-                self.error = Some(error);
-                self.field = FormField::When;
-                return None;
+        let now_ms = self
+            .clock_override_ms
+            .unwrap_or_else(|| Utc::now().timestamp_millis());
+        let schedule = if self.editing_id.is_some() && (self.when_readonly || !self.when_modified) {
+            None
+        } else {
+            let input = match parse_schedule_when(&self.when) {
+                Ok(input) => input,
+                Err(error) => {
+                    self.error = Some(error);
+                    self.field = FormField::When;
+                    return None;
+                }
+            };
+            match resolve_schedule_input(
+                &input,
+                now_ms,
+                &self.server_timezone,
+                self.server_offset_seconds,
+            ) {
+                Ok(spec) => Some(spec),
+                Err(error) => {
+                    self.error = Some(error);
+                    self.field = FormField::When;
+                    return None;
+                }
             }
         };
         if self.prompt.trim().is_empty() {
@@ -206,7 +284,7 @@ impl Form {
                 name: Some(name.unwrap_or_default()),
                 cwd: None,
                 prompt: Some(self.prompt.trim().to_string()),
-                schedule: Some(schedule),
+                schedule,
                 model: None,
                 reasoning_effort: None,
                 clear_reasoning_effort: false,
@@ -223,7 +301,7 @@ impl Form {
                 name,
                 cwd: self.cwd.clone(),
                 prompt: self.prompt.trim().to_string(),
-                schedule,
+                schedule: schedule.expect("new schedule requires a schedule spec"),
                 model: self.model.clone(),
                 reasoning_effort: self.effort,
                 approval_policy: Some(self.mode),
@@ -255,26 +333,37 @@ impl Form {
                 ),
             ]),
             Part::blank(),
-            field_line(
+        ];
+        if self.when_readonly {
+            body.push(Part::Line(vec![
+                Span::styled("   When:   ", theme::secondary()),
+                Span::styled("unknown (cannot edit schedule time)", theme::secondary()),
+            ]));
+        } else {
+            body.push(field_line(
                 self.field == FormField::When,
                 "When:  ",
                 &self.when,
-                "09:00, mon-fri 09:00, or 5-field cron",
-            ),
-            field_line(
-                self.field == FormField::Prompt,
-                "Prompt:",
-                &self.prompt,
-                "what should canter do?",
-            ),
-            field_line(
-                self.field == FormField::Name,
-                "Name:  ",
-                &self.name,
-                "(optional; derived from prompt)",
-            ),
-            mode_line(self.field == FormField::Mode, self.mode),
-        ];
+                "09:00, mon-fri 09:00, in 30m, once 18:30, or cron",
+            ));
+            body.push(Part::Line(vec![Span::styled(
+                "           e.g. in 1h30m · once 2026-12-10 09:00 · 0 9 * * 1-5",
+                theme::secondary(),
+            )]));
+        }
+        body.push(field_line(
+            self.field == FormField::Prompt,
+            "Prompt:",
+            &self.prompt,
+            "what should canter do?",
+        ));
+        body.push(field_line(
+            self.field == FormField::Name,
+            "Name:  ",
+            &self.name,
+            "(optional; derived from prompt)",
+        ));
+        body.push(mode_line(self.field == FormField::Mode, self.mode));
         if let Some(error) = &self.error {
             body.push(Part::blank());
             body.push(Part::Wrap {
@@ -483,7 +572,10 @@ impl View {
                 } else {
                     Style::default()
                 };
-                let next_span = if task.paused {
+                let done = is_once_done(task, &self.runs.data);
+                let next_span = if done {
+                    Span::styled("done", theme::success())
+                } else if task.paused {
                     Span::styled("paused", theme::warning())
                 } else if let Some(next) = task.next_run_at {
                     Span::styled(
@@ -501,12 +593,14 @@ impl View {
                 } else {
                     Span::styled("no next run", theme::secondary())
                 };
+                let spec_offset = task
+                    .next_run_utc_offset_seconds
+                    .or_else(|| run_offset_for_once(task, &self.runs.data));
+                let spec_text =
+                    format_schedule_spec(&task.schedule, spec_offset, &self.schedules.timezone);
                 body.push(Part::Line(vec![
                     Span::styled(format!("{marker}{}", clean(&task.name)), name_style),
-                    Span::styled(
-                        format!(" · {} · ", clean(&task.schedule.display())),
-                        theme::secondary(),
-                    ),
+                    Span::styled(format!(" · {} · ", clean(&spec_text)), theme::secondary()),
                     next_span,
                     Span::styled(
                         format!(" · {}", mode_short(task.approval_policy)),
@@ -621,7 +715,9 @@ pub(crate) fn error(error: &str) -> Report {
 }
 
 pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
-    let next = if schedule.paused {
+    let next = if is_once_done(schedule, &[]) {
+        "done".to_string()
+    } else if schedule.paused {
         "paused".to_string()
     } else if let Some(ms) = schedule.next_run_at {
         format!(
@@ -636,11 +732,204 @@ pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
     } else {
         "no upcoming run".to_string()
     };
+    let spec_text = format_schedule_spec(
+        &schedule.schedule,
+        schedule.next_run_utc_offset_seconds,
+        timezone,
+    );
     format!(
         "Scheduled \"{}\" ({}) · {next}",
         clean(&schedule.name),
-        schedule.schedule.display(),
+        clean(&spec_text),
     )
+}
+
+/// Whether a one-shot schedule has already fired and auto-paused.
+pub fn is_once_done(schedule: &Schedule, runs: &[ScheduleRun]) -> bool {
+    if !schedule.paused {
+        return false;
+    }
+    let ScheduleSpec::Once { at } = schedule.schedule else {
+        return false;
+    };
+    if runs.iter().any(|run| {
+        run.schedule_id == schedule.id
+            && run.trigger == ScheduleTrigger::Scheduled
+            && run.scheduled_at == at
+    }) {
+        return true;
+    }
+    schedule.updated_at >= at
+}
+
+fn run_offset_for_once(schedule: &Schedule, runs: &[ScheduleRun]) -> Option<i32> {
+    let ScheduleSpec::Once { at } = schedule.schedule else {
+        return None;
+    };
+    runs.iter()
+        .find(|run| {
+            run.schedule_id == schedule.id
+                && run.trigger == ScheduleTrigger::Scheduled
+                && run.scheduled_at == at
+        })
+        .and_then(|run| run.utc_offset_seconds)
+}
+
+/// Formats a `ScheduleSpec` for list display, rendering `Once` as `once MM-DD HH:MM`
+/// in the server timezone and `Unknown` as `unknown`.
+pub fn format_schedule_spec(
+    spec: &ScheduleSpec,
+    offset_seconds: Option<i32>,
+    timezone: &str,
+) -> String {
+    match spec {
+        ScheduleSpec::Once { at } => format!(
+            "once {}",
+            format_timestamp_in(*at, offset_seconds, timezone, "%m-%d %H:%M")
+        ),
+        ScheduleSpec::Unknown => "unknown".into(),
+        _ => spec.display(),
+    }
+}
+
+/// Formats a `ScheduleSpec` for pre-filling an edit form (`once YYYY-MM-DD HH:MM`
+/// in the server timezone so re-submitting preserves the date).
+pub fn format_schedule_for_edit(
+    spec: &ScheduleSpec,
+    offset_seconds: Option<i32>,
+    timezone: &str,
+) -> String {
+    match spec {
+        ScheduleSpec::Once { at } => format!(
+            "once {}",
+            format_timestamp_in(*at, offset_seconds, timezone, "%Y-%m-%d %H:%M")
+        ),
+        ScheduleSpec::Unknown => "unknown".into(),
+        _ => spec.display(),
+    }
+}
+
+fn ms_to_jiff_timestamp(ms: i64) -> jiff::Timestamp {
+    let secs = ms.div_euclid(1_000);
+    let nanos = (ms.rem_euclid(1_000) * 1_000_000) as i32;
+    jiff::Timestamp::new(secs, nanos).unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+}
+
+fn offset_to_jiff_tz(secs: i32) -> Result<jiff::tz::TimeZone, String> {
+    jiff::tz::Offset::from_seconds(secs)
+        .map(jiff::tz::TimeZone::fixed)
+        .map_err(|_| format!("invalid UTC offset {secs}"))
+}
+
+fn resolve_client_timezone(
+    server_timezone: &str,
+    fallback_offset_seconds: Option<i32>,
+) -> Result<jiff::tz::TimeZone, String> {
+    let trimmed = server_timezone.trim();
+    if trimmed.is_empty() {
+        if let Some(secs) = fallback_offset_seconds {
+            return offset_to_jiff_tz(secs);
+        }
+        return Ok(jiff::tz::TimeZone::system());
+    }
+    if trimmed.eq_ignore_ascii_case("UTC")
+        || trimmed.eq_ignore_ascii_case("Etc/UTC")
+        || trimmed == "Z"
+    {
+        return Ok(jiff::tz::TimeZone::UTC);
+    }
+    if let Ok(tz) = jiff::tz::TimeZone::get(trimmed) {
+        return Ok(tz);
+    }
+    if let Ok(offset) = trimmed.parse::<FixedOffset>() {
+        return offset_to_jiff_tz(offset.local_minus_utc());
+    }
+    if let Ok(tz) = jiff::tz::TimeZone::posix(trimmed) {
+        return Ok(tz);
+    }
+    if let Some(secs) = fallback_offset_seconds {
+        return offset_to_jiff_tz(secs);
+    }
+    Err(format!(
+        "cannot resolve server timezone '{trimmed}'; use a relative duration (e.g. in 30m) instead"
+    ))
+}
+
+/// Resolves a parsed [`OnceTime`] into a Unix millisecond timestamp in the server's timezone.
+/// For `HH:MM`, picks the next upcoming occurrence strictly after `now_ms`.
+pub fn resolve_once_time_ms(
+    once: &OnceTime,
+    now_ms: i64,
+    server_timezone: &str,
+    fallback_offset_seconds: Option<i32>,
+) -> Result<i64, String> {
+    let tz = resolve_client_timezone(server_timezone, fallback_offset_seconds)?;
+    match *once {
+        OnceTime::DateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        } => {
+            let date = jiff::civil::Date::new(year as i16, month as i8, day as i8)
+                .map_err(|_| format!("invalid date {year:04}-{month:02}-{day:02}"))?;
+            let dt = date.at(hour as i8, minute as i8, 0, 0);
+            let ts = tz
+                .to_ambiguous_timestamp(dt)
+                .compatible()
+                .map_err(|error| format!("invalid timestamp: {error}"))?;
+            Ok(ts.as_millisecond())
+        }
+        OnceTime::Time { hour, minute } => {
+            let now_ts = ms_to_jiff_timestamp(now_ms);
+            let today = now_ts.to_zoned_datetime(tz.clone()).date();
+            let dt_today = today.at(hour as i8, minute as i8, 0, 0);
+            let amb = tz.to_ambiguous_timestamp(dt_today);
+            if let Ok(ts) = amb.compatible()
+                && ts.as_millisecond() > now_ms
+            {
+                return Ok(ts.as_millisecond());
+            }
+            if let Ok(ts) = amb.later()
+                && ts.as_millisecond() > now_ms
+            {
+                return Ok(ts.as_millisecond());
+            }
+            let tomorrow = today
+                .tomorrow()
+                .map_err(|error| format!("date overflow: {error}"))?;
+            let dt_tomorrow = tomorrow.at(hour as i8, minute as i8, 0, 0);
+            let ts = tz
+                .to_ambiguous_timestamp(dt_tomorrow)
+                .compatible()
+                .map_err(|error| format!("invalid timestamp: {error}"))?;
+            Ok(ts.as_millisecond())
+        }
+    }
+}
+
+/// Resolves a parsed [`ScheduleInput`] (recurring, relative `in`, or wall-clock `once`)
+/// into a protocol [`ScheduleSpec`].
+pub fn resolve_schedule_input(
+    input: &ScheduleInput,
+    now_ms: i64,
+    server_timezone: &str,
+    fallback_offset_seconds: Option<i32>,
+) -> Result<ScheduleSpec, String> {
+    match input {
+        ScheduleInput::Recurring(spec) => Ok(spec.clone()),
+        ScheduleInput::In { duration_ms } => {
+            let at = now_ms
+                .checked_add(*duration_ms)
+                .ok_or_else(|| "scheduled timestamp is out of range".to_string())?;
+            Ok(ScheduleSpec::Once { at })
+        }
+        ScheduleInput::Once(once) => {
+            let at = resolve_once_time_ms(once, now_ms, server_timezone, fallback_offset_seconds)?;
+            Ok(ScheduleSpec::Once { at })
+        }
+    }
 }
 
 fn parse_fixed_or_utc(timezone: &str) -> Option<FixedOffset> {
@@ -654,15 +943,27 @@ fn parse_fixed_or_utc(timezone: &str) -> Option<FixedOffset> {
     trimmed.parse::<FixedOffset>().ok()
 }
 
-fn resolved_offset(offset_seconds: Option<i32>, timezone: &str) -> Option<FixedOffset> {
-    offset_seconds
-        .and_then(FixedOffset::east_opt)
-        .or_else(|| parse_fixed_or_utc(timezone))
+fn resolved_offset_at(ms: i64, offset_seconds: Option<i32>, timezone: &str) -> Option<FixedOffset> {
+    if let Some(offset) = offset_seconds.and_then(FixedOffset::east_opt) {
+        return Some(offset);
+    }
+    if let Some(offset) = parse_fixed_or_utc(timezone) {
+        return Some(offset);
+    }
+    let trimmed = timezone.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let tz = jiff::tz::TimeZone::get(trimmed)
+        .or_else(|_| jiff::tz::TimeZone::posix(trimmed))
+        .ok()?;
+    let secs = tz.to_offset(ms_to_jiff_timestamp(ms)).seconds();
+    FixedOffset::east_opt(secs)
 }
 
 fn format_offset_label(ms: i64, offset_seconds: Option<i32>, timezone: &str) -> String {
     let trimmed = timezone.trim();
-    if let Some(offset) = resolved_offset(offset_seconds, trimmed) {
+    if let Some(offset) = resolved_offset_at(ms, offset_seconds, trimmed) {
         if trimmed.is_empty() {
             offset.to_string()
         } else {
@@ -681,8 +982,8 @@ fn format_offset_label(ms: i64, offset_seconds: Option<i32>, timezone: &str) -> 
 }
 
 /// Formats a Unix millisecond timestamp using the server-provided UTC offset for
-/// that timestamp (falling back to fixed-offset parsing, or client local time at
-/// that target date — never client-bundled timezone rules).
+/// that timestamp (falling back to fixed-offset or host system tzdb lookup, or
+/// client local time at that target date — never client-bundled timezone rules).
 pub fn format_timestamp_in(
     ms: i64,
     offset_seconds: Option<i32>,
@@ -692,7 +993,7 @@ pub fn format_timestamp_in(
     let Some(utc) = DateTime::from_timestamp_millis(ms) else {
         return ms.to_string();
     };
-    if let Some(offset) = resolved_offset(offset_seconds, timezone) {
+    if let Some(offset) = resolved_offset_at(ms, offset_seconds, timezone) {
         utc.with_timezone(&offset).format(pattern).to_string()
     } else {
         utc.with_timezone(&Local).format(pattern).to_string()
@@ -719,7 +1020,8 @@ pub fn timezone_label(
     sample_offset_seconds: Option<i32>,
 ) -> String {
     let trimmed = timezone.trim();
-    if let Some(offset) = resolved_offset(sample_offset_seconds, trimmed) {
+    let ref_ms = sample_ms.unwrap_or_else(|| Utc::now().timestamp_millis());
+    if let Some(offset) = resolved_offset_at(ref_ms, sample_offset_seconds, trimmed) {
         if trimmed.is_empty() {
             offset.to_string()
         } else {

@@ -1250,6 +1250,22 @@ impl Client {
         Ok(())
     }
 
+    pub async fn ensure_schedule_once_feature(&self) -> Result<(), ClientError> {
+        let info = self.info().await?;
+        let features = info.features.unwrap_or_default();
+        if !features.iter().any(|feature| feature == "schedules") {
+            return Err(ClientError::Protocol(self.upgrade_hint(
+                "This server does not support schedules; run canter serve --replace and retry",
+            )));
+        }
+        if !features.iter().any(|feature| feature == "scheduleOnce") {
+            return Err(ClientError::Protocol(self.upgrade_hint(
+                "This server does not support one-shot schedules; run canter serve --replace and retry",
+            )));
+        }
+        Ok(())
+    }
+
     pub async fn list_schedules(
         &self,
     ) -> Result<canter_protocol::ScheduleListResponse, ClientError> {
@@ -1263,11 +1279,29 @@ impl Client {
         .await
     }
 
+    pub async fn get_schedule(
+        &self,
+        id: &str,
+    ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .get(self.url(routes::SCHEDULE, &[id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
     pub async fn create_schedule(
         &self,
         params: &canter_protocol::ScheduleCreateParams,
     ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
-        self.ensure_schedules_feature().await?;
+        if matches!(params.schedule, canter_protocol::ScheduleSpec::Once { .. }) {
+            self.ensure_schedule_once_feature().await?;
+        } else {
+            self.ensure_schedules_feature().await?;
+        }
         decode(
             self.http
                 .post(self.url(routes::SCHEDULES, &[]))
@@ -1283,7 +1317,14 @@ impl Client {
         id: &str,
         params: &canter_protocol::ScheduleUpdateParams,
     ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
-        self.ensure_schedules_feature().await?;
+        if matches!(
+            params.schedule,
+            Some(canter_protocol::ScheduleSpec::Once { .. })
+        ) {
+            self.ensure_schedule_once_feature().await?;
+        } else {
+            self.ensure_schedules_feature().await?;
+        }
         decode(
             self.http
                 .patch(self.url(routes::SCHEDULE, &[id]))
