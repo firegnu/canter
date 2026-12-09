@@ -12,7 +12,7 @@ use canter_protocol::{
     ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus, ScheduleTrigger, ScheduleUpdateParams,
     SessionSnapshot, parse_schedule_input,
 };
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{style::Style, text::Span};
 
@@ -405,7 +405,8 @@ impl View {
         } else {
             format!("{count} tasks")
         };
-        let detail = format!("{count_label} · {}", clean(&self.schedules.timezone));
+        let tz_label = timezone_label(&self.schedules.timezone);
+        let detail = format!("{count_label} · {}", clean(&tz_label));
 
         if let Some(id) = &self.confirming_delete {
             let name = self
@@ -472,7 +473,10 @@ impl View {
                     Span::styled("paused", theme::warning())
                 } else if let Some(next) = task.next_run_at {
                     Span::styled(
-                        format!("next {}", format_short_time(next)),
+                        format!(
+                            "next {}",
+                            format_timestamp_in(next, &self.schedules.timezone, "%m-%d %H:%M")
+                        ),
                         theme::secondary(),
                     )
                 } else {
@@ -512,7 +516,16 @@ impl View {
                     focus = Some(body.len());
                 }
                 let marker = if is_selected { " › " } else { "   " };
-                let when = format_short_time(run.started_at.unwrap_or(run.scheduled_at));
+                let run_tz = if self.runs.timezone.trim().is_empty() {
+                    self.schedules.timezone.as_str()
+                } else {
+                    self.runs.timezone.as_str()
+                };
+                let when = format_timestamp_in(
+                    run.started_at.unwrap_or(run.scheduled_at),
+                    run_tz,
+                    "%m-%d %H:%M",
+                );
                 let trigger = if run.trigger == ScheduleTrigger::Manual {
                     " · manual"
                 } else {
@@ -591,7 +604,10 @@ pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
     let next = if schedule.paused {
         "paused".to_string()
     } else if let Some(ms) = schedule.next_run_at {
-        format!("next run: {} ({timezone})", format_full_time(ms))
+        format!(
+            "next run: {}",
+            format_timestamp_with_tz(ms, timezone, "%Y-%m-%d %H:%M")
+        )
     } else {
         "no upcoming run".to_string()
     };
@@ -602,20 +618,73 @@ pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
     )
 }
 
-fn format_short_time(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| dt.with_timezone(&Local).format("%m-%d %H:%M").to_string())
-        .unwrap_or_else(|| ms.to_string())
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DisplayTimezone {
+    Iana(chrono_tz::Tz),
+    Fixed { offset: FixedOffset, label: String },
+    ClientLocal { fallback_for: String },
 }
 
-fn format_full_time(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| ms.to_string())
+impl DisplayTimezone {
+    fn parse(timezone: &str) -> Self {
+        let trimmed = timezone.trim();
+        if let Ok(tz) = trimmed.parse::<chrono_tz::Tz>() {
+            return Self::Iana(tz);
+        }
+        if let Ok(offset) = trimmed.parse::<FixedOffset>() {
+            return Self::Fixed {
+                offset,
+                label: trimmed.to_string(),
+            };
+        }
+        Self::ClientLocal {
+            fallback_for: trimmed.to_string(),
+        }
+    }
+
+    fn format(&self, ms: i64, pattern: &str) -> String {
+        let Some(utc) = DateTime::from_timestamp_millis(ms) else {
+            return ms.to_string();
+        };
+        match self {
+            Self::Iana(tz) => utc.with_timezone(tz).format(pattern).to_string(),
+            Self::Fixed { offset, .. } => utc.with_timezone(offset).format(pattern).to_string(),
+            Self::ClientLocal { .. } => utc.with_timezone(&Local).format(pattern).to_string(),
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::Iana(tz) => tz.name().to_string(),
+            Self::Fixed { label, .. } => label.clone(),
+            Self::ClientLocal { fallback_for } => {
+                let local = Local::now().offset().to_string();
+                if fallback_for.is_empty() {
+                    format!("local {local}")
+                } else {
+                    format!("local {local}; server: {fallback_for}")
+                }
+            }
+        }
+    }
+}
+
+/// Formats a Unix millisecond timestamp in the server-reported timezone
+/// (IANA name or fixed offset), falling back to client local time if unknown.
+pub fn format_timestamp_in(ms: i64, timezone: &str, pattern: &str) -> String {
+    DisplayTimezone::parse(timezone).format(ms, pattern)
+}
+
+/// Formats a Unix millisecond timestamp in the server-reported timezone and
+/// appends the matching timezone label (never mislabeling client local time).
+pub fn format_timestamp_with_tz(ms: i64, timezone: &str, pattern: &str) -> String {
+    let tz = DisplayTimezone::parse(timezone);
+    format!("{} ({})", tz.format(ms, pattern), tz.label())
+}
+
+/// Returns the timezone label matching [`format_timestamp_in`].
+pub fn timezone_label(timezone: &str) -> String {
+    DisplayTimezone::parse(timezone).label()
 }
 
 fn mode_label(mode: PermissionMode) -> &'static str {

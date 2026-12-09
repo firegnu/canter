@@ -4,20 +4,25 @@ use crate::{
     session::{Shared, State},
 };
 use canter_model::Message;
-use canter_protocol::{BtwEvent, EventPayload, RequestPurpose};
+use canter_protocol::{BtwEvent, EventPayload, RequestPurpose, UsageCost};
+use std::collections::VecDeque;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 const PROMPT: &str = "Suggest the user's most likely next prompt, in the user's language. Return only one short sentence on a single line, at most 200 characters. Do not call tools, explain, quote, or add formatting. If there is no obvious useful next step, return nothing.";
 
+const MAX_TURN_COSTS: usize = 16;
+
 #[derive(Default)]
 pub(crate) struct Suggestions {
     pub active: Option<Active>,
+    completed_costs: VecDeque<(String, UsageCost)>,
     unused: u32,
     reduced_rounds: u32,
     example_started: bool,
 }
 pub(crate) struct Active {
+    pub turn_id: Option<String>,
     pub cancel: CancellationToken,
     pub done: watch::Receiver<bool>,
 }
@@ -30,6 +35,26 @@ impl Suggestions {
         if let Some(active) = &self.active {
             active.cancel.cancel();
         }
+    }
+    fn record_turn_cost(&mut self, turn_id: String, cost: UsageCost) {
+        if let Some((_, existing)) = self
+            .completed_costs
+            .iter_mut()
+            .find(|(id, _)| id == &turn_id)
+        {
+            existing.add(&cost);
+            return;
+        }
+        self.completed_costs.push_back((turn_id, cost));
+        while self.completed_costs.len() > MAX_TURN_COSTS {
+            self.completed_costs.pop_front();
+        }
+    }
+    pub(crate) fn turn_cost(&self, turn_id: &str) -> Option<UsageCost> {
+        self.completed_costs
+            .iter()
+            .find(|(id, _)| id == turn_id)
+            .map(|(_, cost)| cost.clone())
     }
 }
 
@@ -79,11 +104,13 @@ pub(crate) fn start(shared: &Shared, state: &mut State, turn_id: String) {
     let cancel = shared.lifetime.child_token();
     let (done, receiver) = watch::channel(false);
     state.suggestions.active = Some(Active {
+        turn_id: Some(turn_id.clone()),
         cancel: cancel.clone(),
         done: receiver,
     });
     tokio::spawn(async move {
         let (sender, mut receiver) = mpsc::unbounded_channel();
+        let mut suggestion_cost = None;
         let answer = async {
             let result = crate::btw::answer(
                 &shared,
@@ -91,6 +118,7 @@ pub(crate) fn start(shared: &Shared, state: &mut State, turn_id: String) {
                 RequestPurpose::Suggestion,
                 &cancel,
                 &sender,
+                Some(&mut suggestion_cost),
             )
             .await;
             drop(sender);
@@ -114,6 +142,9 @@ pub(crate) fn start(shared: &Shared, state: &mut State, turn_id: String) {
         };
         let (result, text) = tokio::join!(answer, collect);
         let mut state = shared.state.lock().await;
+        if let Some(cost) = suggestion_cost {
+            state.suggestions.record_turn_cost(turn_id.clone(), cost);
+        }
         if result.is_ok()
             && !cancel.is_cancelled()
             && eligible(&shared, &state)
@@ -150,6 +181,29 @@ fn valid_text(text: &str) -> Option<String> {
 }
 
 impl Session {
+    /// Waits for any prompt suggestion spawned for `turn_id` to finish and returns
+    /// the usage cost recorded by that suggestion request, if any.
+    pub async fn wait_turn_suggestion(&self, turn_id: &str) -> Option<UsageCost> {
+        let done = {
+            let state = self.shared.state.lock().await;
+            state
+                .suggestions
+                .active
+                .as_ref()
+                .filter(|active| active.turn_id.as_deref() == Some(turn_id))
+                .map(|active| active.done.clone())
+        };
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|done| *done).await;
+        }
+        self.shared
+            .state
+            .lock()
+            .await
+            .suggestions
+            .turn_cost(turn_id)
+    }
+
     pub(crate) async fn suggest_example(&self) {
         if self.shared.runtime().context.restricted_mode {
             return;
@@ -174,6 +228,7 @@ impl Session {
         let cancel = shared.lifetime.child_token();
         let (done, receiver) = watch::channel(false);
         state.suggestions.active = Some(Active {
+            turn_id: None,
             cancel: cancel.clone(),
             done: receiver,
         });

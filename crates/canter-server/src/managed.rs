@@ -45,6 +45,18 @@ impl Clients {
     pub(super) fn disarm(&self) {
         self.0.lock().unwrap().draining = true;
     }
+
+    pub(super) fn is_claimed(&self, id: &str, session: &Session) -> bool {
+        let registry = self.0.lock().unwrap();
+        registry.owners.values().any(|owner| {
+            let owner = owner.lock().unwrap();
+            !owner.closed
+                && owner
+                    .sessions
+                    .get(id)
+                    .is_some_and(|claimed| claimed.same_instance(session))
+        })
+    }
 }
 
 pub(super) async fn claim(

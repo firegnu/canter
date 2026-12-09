@@ -5,7 +5,7 @@ use canter_protocol::{
     ScheduleRunStatus, ScheduleSpec, ScheduleTrigger, ScheduleUpdateParams, parse_days_spec,
     parse_time_hhmm,
 };
-use chrono::{DateTime, Local};
+use canter_tui::schedules::{format_timestamp_in, format_timestamp_with_tz, timezone_label};
 use std::path::Path;
 
 pub const HELP: &str = "\
@@ -396,21 +396,11 @@ fn resolve_cwd(
     }
 }
 
-fn format_timestamp(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| ms.to_string())
-}
-
 fn format_next_run(schedule: &Schedule, timezone: &str) -> String {
     if schedule.paused {
         "paused".into()
     } else if let Some(next) = schedule.next_run_at {
-        format!("{} ({timezone})", format_timestamp(next))
+        format_timestamp_with_tz(next, timezone, "%Y-%m-%d %H:%M")
     } else {
         "none".into()
     }
@@ -437,8 +427,12 @@ fn format_trigger(trigger: ScheduleTrigger) -> &'static str {
     }
 }
 
-fn format_run_line(run: &ScheduleRun) -> String {
-    let when = format_timestamp(run.started_at.unwrap_or(run.scheduled_at));
+fn format_run_line(run: &ScheduleRun, timezone: &str) -> String {
+    let when = format_timestamp_in(
+        run.started_at.unwrap_or(run.scheduled_at),
+        timezone,
+        "%Y-%m-%d %H:%M",
+    );
     let cost = run
         .cost
         .as_ref()
@@ -503,13 +497,13 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                 .list_schedules()
                 .await
                 .map_err(|error| error.to_string())?;
+            let tz_label = timezone_label(&response.timezone);
             if response.data.is_empty() {
                 return Ok(format!(
-                    "No scheduled tasks (server timezone: {}).\n",
-                    response.timezone
+                    "No scheduled tasks (server timezone: {tz_label}).\n"
                 ));
             }
-            let mut out = format!("Schedules (timezone: {}):\n", response.timezone);
+            let mut out = format!("Schedules (timezone: {tz_label}):\n");
             for s in &response.data {
                 let state = if s.paused { "paused" } else { "active" };
                 let model = s.model.as_deref().unwrap_or("default");
@@ -611,9 +605,10 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
             if response.data.is_empty() {
                 return Ok("No schedule runs recorded.\n".into());
             }
-            let mut out = format!("Schedule runs (timezone: {}):\n", response.timezone);
+            let tz_label = timezone_label(&response.timezone);
+            let mut out = format!("Schedule runs (timezone: {tz_label}):\n");
             for run in &response.data {
-                out.push_str(&format_run_line(run));
+                out.push_str(&format_run_line(run, &response.timezone));
                 out.push('\n');
             }
             Ok(out)
@@ -712,5 +707,71 @@ mod tests {
         .map(String::from)
         .collect();
         assert!(parse(&args).is_err());
+    }
+
+    // Rework item 12 (CLI side): creation/list next-run and run-history timestamps convert
+    // into the server-reported timezone rather than mislabeling client local time.
+    #[test]
+    fn formats_schedule_and_run_times_in_server_timezone() {
+        // Fixed UTC instant: 2026-12-10T01:00:00Z
+        // -> Asia/Shanghai (UTC+8): 2026-12-10 09:00
+        // -> America/New_York (EST, UTC-5): 2026-12-09 20:00
+        let fixed_ms = 1_796_864_400_000i64;
+        let schedule = Schedule {
+            id: "sched-1".into(),
+            name: "Morning check".into(),
+            cwd: "/work".into(),
+            prompt: "Check".into(),
+            schedule: ScheduleSpec::Daily { hour: 9, minute: 0 },
+            model: None,
+            reasoning_effort: None,
+            approval_policy: PermissionMode::AutoReview,
+            paused: false,
+            next_run_at: Some(fixed_ms),
+            created_at: fixed_ms,
+            updated_at: fixed_ms,
+        };
+        let run = ScheduleRun {
+            id: "run-1".into(),
+            schedule_id: "sched-1".into(),
+            schedule_name: "Morning check".into(),
+            trigger: ScheduleTrigger::Scheduled,
+            status: ScheduleRunStatus::Completed,
+            scheduled_at: fixed_ms,
+            started_at: Some(fixed_ms),
+            completed_at: Some(fixed_ms + 5_000),
+            missed_until: None,
+            missed_count: None,
+            session_id: Some("sess-1".into()),
+            reason: None,
+            cost: None,
+        };
+
+        assert_eq!(
+            format_next_run(&schedule, "Asia/Shanghai"),
+            "2026-12-10 09:00 (Asia/Shanghai)"
+        );
+        assert_eq!(
+            format_next_run(&schedule, "America/New_York"),
+            "2026-12-09 20:00 (America/New_York)"
+        );
+        assert!(
+            format_run_line(&run, "Asia/Shanghai").starts_with("2026-12-10 09:00  Morning check"),
+            "unexpected Shanghai run line: {}",
+            format_run_line(&run, "Asia/Shanghai")
+        );
+        assert!(
+            format_run_line(&run, "America/New_York")
+                .starts_with("2026-12-09 20:00  Morning check"),
+            "unexpected New York run line: {}",
+            format_run_line(&run, "America/New_York")
+        );
+
+        // Unknown timezone label must never mislabel client local time as the server's zone.
+        let fallback = format_next_run(&schedule, "Mars/Olympus");
+        assert!(
+            fallback.contains("local ") && fallback.contains("server: Mars/Olympus"),
+            "unexpected fallback label: {fallback}"
+        );
     }
 }

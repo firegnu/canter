@@ -19,6 +19,7 @@ crossterm.workspace = true
 pulldown-cmark.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
+chrono-tz.workspace = true
 nix.workspace = true
 terminal-colorsaurus.workspace = true
 similar = { workspace = true, features = ["inline"] }

@@ -4,7 +4,7 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Weak,
         atomic::{AtomicU64, Ordering},
@@ -98,11 +98,11 @@ struct StoredSchedule {
 }
 
 impl StoredSchedule {
-    fn to_public(&self, now_ms: i64) -> Schedule {
+    fn to_public(&self, now_ms: i64, tz: &ServerTimezone) -> Schedule {
         let next_run_at = if self.paused {
             None
         } else {
-            next_occurrence_ms(&self.schedule, now_ms)
+            tz.next_occurrence_ms(&self.schedule, now_ms)
         };
         Schedule {
             id: self.id.clone(),
@@ -127,11 +127,112 @@ struct Inner {
     data: StoredState,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ServerTimezone {
+    Iana(chrono_tz::Tz),
+    LocalOffset(String),
+}
+
+impl ServerTimezone {
+    pub(crate) fn current() -> Self {
+        let tz_env = std::env::var("TZ").ok();
+        let system_iana = iana_time_zone::get_timezone().ok();
+        resolve_server_timezone(tz_env.as_deref(), system_iana.as_deref())
+    }
+
+    pub(crate) fn name(&self) -> String {
+        match self {
+            Self::Iana(tz) => tz.name().to_string(),
+            Self::LocalOffset(offset) => offset.clone(),
+        }
+    }
+
+    pub(crate) fn next_occurrence_ms(&self, spec: &ScheduleSpec, after_ms: i64) -> Option<i64> {
+        let cron = parse_cron(spec).ok()?;
+        let utc = DateTime::from_timestamp_millis(after_ms)?;
+        match self {
+            Self::Iana(tz) => cron
+                .find_next_occurrence(&utc.with_timezone(tz), false)
+                .ok()
+                .map(|next| next.timestamp_millis()),
+            Self::LocalOffset(_) => cron
+                .find_next_occurrence(&utc.with_timezone(&Local), false)
+                .ok()
+                .map(|next| next.timestamp_millis()),
+        }
+    }
+
+    fn missed_window(
+        &self,
+        spec: &ScheduleSpec,
+        after_ms: i64,
+        up_to_ms: i64,
+    ) -> Option<(i64, i64, u32)> {
+        if up_to_ms <= after_ms {
+            return None;
+        }
+        let cron = parse_cron(spec).ok()?;
+        let after_utc = DateTime::from_timestamp_millis(after_ms)?;
+        let up_to_utc = DateTime::from_timestamp_millis(up_to_ms)?;
+        match self {
+            Self::Iana(tz) => missed_window_in_tz(
+                &cron,
+                after_utc.with_timezone(tz),
+                up_to_utc.with_timezone(tz),
+                up_to_ms,
+            ),
+            Self::LocalOffset(_) => missed_window_in_tz(
+                &cron,
+                after_utc.with_timezone(&Local),
+                up_to_utc.with_timezone(&Local),
+                up_to_ms,
+            ),
+        }
+    }
+
+    fn format_minute(&self, ms: i64) -> String {
+        let Some(utc) = DateTime::from_timestamp_millis(ms) else {
+            return ms.to_string();
+        };
+        match self {
+            Self::Iana(tz) => utc.with_timezone(tz).format("%Y-%m-%d %H:%M").to_string(),
+            Self::LocalOffset(_) => utc
+                .with_timezone(&Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+        }
+    }
+}
+
+pub(crate) fn resolve_server_timezone(
+    tz_env: Option<&str>,
+    system_iana: Option<&str>,
+) -> ServerTimezone {
+    if let Some(raw) = tz_env.map(str::trim).filter(|s| !s.is_empty()) {
+        let cleaned = raw.strip_prefix(':').unwrap_or(raw);
+        let cleaned = cleaned
+            .strip_prefix("/usr/share/zoneinfo/")
+            .unwrap_or(cleaned);
+        if let Ok(tz) = cleaned.parse::<chrono_tz::Tz>() {
+            return ServerTimezone::Iana(tz);
+        }
+        return ServerTimezone::LocalOffset(Local::now().offset().to_string());
+    }
+    if let Some(name) = system_iana.map(str::trim).filter(|s| !s.is_empty())
+        && let Ok(tz) = name.parse::<chrono_tz::Tz>()
+    {
+        return ServerTimezone::Iana(tz);
+    }
+    ServerTimezone::LocalOffset(Local::now().offset().to_string())
+}
+
 pub(crate) struct Scheduler {
     clock: Arc<dyn Clock>,
-    state: Mutex<Inner>,
-    /// Serializes disk persistence so an older state snapshot can never overwrite a newer one.
-    write_lock: Mutex<()>,
+    timezone: Option<ServerTimezone>,
+    state: Arc<Mutex<Inner>>,
+    /// Serializes disk persistence; held inside the blocking writer so cancellation
+    /// of a caller cannot release it while an older snapshot is still being written.
+    write_lock: Arc<Mutex<()>>,
 }
 
 impl Default for Scheduler {
@@ -144,19 +245,73 @@ impl Scheduler {
     pub(crate) fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             clock,
-            state: Mutex::new(Inner {
+            timezone: None,
+            state: Arc::new(Mutex::new(Inner {
                 loaded: false,
                 last_persisted_tick_ms: None,
                 data: StoredState::default(),
-            }),
-            write_lock: Mutex::new(()),
+            })),
+            write_lock: Arc::new(Mutex::new(())),
         }
     }
 
-    async fn persist(&self, home: &Path) -> Result<(), ApiError> {
-        let _write = self.write_lock.lock().await;
-        let data = self.state.lock().await.data.clone();
-        save_file_async(home.to_path_buf(), data).await
+    #[cfg(test)]
+    pub(crate) fn with_clock_and_timezone(clock: Arc<dyn Clock>, timezone: ServerTimezone) -> Self {
+        Self {
+            timezone: Some(timezone),
+            ..Self::with_clock(clock)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn push_test_runs(&self, runs: Vec<ScheduleRun>) {
+        let mut guard = self.state.lock().await;
+        for run in runs {
+            push_run(&mut guard.data.runs, run);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn stored_runs(&self) -> Vec<ScheduleRun> {
+        self.state.lock().await.data.runs.clone()
+    }
+
+    pub(crate) fn timezone(&self) -> ServerTimezone {
+        self.timezone
+            .clone()
+            .unwrap_or_else(ServerTimezone::current)
+    }
+
+    pub(crate) async fn persist(&self, app: &Arc<App>) -> Result<(), ApiError> {
+        let write_lock = self.write_lock.clone();
+        let state = self.state.clone();
+        let home = app.home.clone();
+        #[cfg(test)]
+        let pauses = app.pauses.clone();
+        // Run persistence in a server-owned task and move the write guard into
+        // spawn_blocking so dropping a caller future cannot release the lock
+        // while an older snapshot is still replacing schedules.json.
+        tokio::spawn(async move {
+            let write_guard = write_lock.lock_owned().await;
+            let data = state.lock().await.data.clone();
+            tokio::task::spawn_blocking(move || {
+                let _write_guard = write_guard;
+                #[cfg(test)]
+                tokio::runtime::Handle::current()
+                    .block_on(pauses.hit("schedules", "schedule_save"));
+                save_file(&home, &data)
+            })
+            .await
+            .map_err(|_| ApiError::internal())?
+            .map_err(|error| {
+                ApiError::new(
+                    ErrorCode::Internal,
+                    &format!("Could not save schedules file: {error}"),
+                )
+            })
+        })
+        .await
+        .map_err(|_| ApiError::internal())?
     }
 
     pub(crate) fn now_ms(&self) -> i64 {
@@ -222,6 +377,7 @@ impl Scheduler {
                 }
             }
         }
+        let tz = self.timezone();
         let should_persist = {
             let mut guard = self.state.lock().await;
             let mut dirty = interrupted_any;
@@ -236,9 +392,9 @@ impl Scheduler {
                     continue;
                 }
                 if let Some((first, last, count)) =
-                    missed_window(&schedule.schedule, schedule.last_checked_at, now)
+                    tz.missed_window(&schedule.schedule, schedule.last_checked_at, now)
                 {
-                    new_runs.push(missed_run(schedule, first, last, count, now));
+                    new_runs.push(missed_run(schedule, first, last, count, now, &tz));
                     dirty = true;
                 }
                 if schedule.last_checked_at != now {
@@ -249,6 +405,7 @@ impl Scheduler {
             for run in new_runs {
                 push_run(&mut guard.data.runs, run);
             }
+            trim_runs(&mut guard.data.runs);
             let has_data = !guard.data.schedules.is_empty() || !guard.data.runs.is_empty();
             if dirty || (has_data && guard.data.last_tick_at != Some(now)) {
                 guard.data.last_tick_at = Some(now);
@@ -259,7 +416,7 @@ impl Scheduler {
             }
         };
         if should_persist {
-            self.persist(&app.home).await?;
+            self.persist(app).await?;
         }
         Ok(())
     }
@@ -277,6 +434,7 @@ impl Scheduler {
         if self.ensure_loaded(&app.home).await.is_err() {
             return;
         }
+        let tz = self.timezone();
         let (to_launch, persist_data) = {
             let mut guard = self.state.lock().await;
             let mut dirty = false;
@@ -308,13 +466,13 @@ impl Scheduler {
                 let grace_cutoff = now.saturating_sub(FIRE_GRACE_MS);
                 if grace_cutoff > schedule.last_checked_at
                     && let Some((first, last, count)) =
-                        missed_window(&schedule.schedule, schedule.last_checked_at, grace_cutoff)
+                        tz.missed_window(&schedule.schedule, schedule.last_checked_at, grace_cutoff)
                 {
-                    new_runs.push(missed_run(schedule, first, last, count, now));
+                    new_runs.push(missed_run(schedule, first, last, count, now, &tz));
                     dirty = true;
                 }
                 let due_start = schedule.last_checked_at.max(grace_cutoff);
-                if let Some(due_ms) = next_occurrence_ms(&schedule.schedule, due_start)
+                if let Some(due_ms) = tz.next_occurrence_ms(&schedule.schedule, due_start)
                     && due_ms <= now
                 {
                     if let Some((_, active_status)) =
@@ -381,7 +539,7 @@ impl Scheduler {
             (to_launch, should_persist)
         };
 
-        if persist_data && let Err(error) = self.persist(&app.home).await {
+        if persist_data && let Err(error) = self.persist(app).await {
             eprintln!("Warning: could not save schedules: {}", error.0.message);
         }
 
@@ -446,6 +604,7 @@ impl Scheduler {
                     }
                 }
             }
+            trim_runs(&mut guard.data.runs);
             for schedule in &mut guard.data.schedules {
                 if !schedule.paused && now >= schedule.last_checked_at {
                     schedule.last_checked_at = now;
@@ -458,7 +617,7 @@ impl Scheduler {
             has_data
         };
         if should_persist {
-            let _ = self.persist(&app.home).await;
+            let _ = self.persist(app).await;
         }
     }
 
@@ -469,6 +628,8 @@ impl Scheduler {
         run: ScheduleRun,
     ) -> Result<ScheduleRun, ApiError> {
         let run_id = run.id.clone();
+        #[cfg(test)]
+        app.pauses.hit(&schedule.id, "schedule_run_launch").await;
         match start_session_for_schedule(app, &schedule, &run).await {
             Ok((session, session_id, turn_id, opening_seq)) => {
                 let updated = {
@@ -484,8 +645,15 @@ impl Scheduler {
                         .cloned()
                         .unwrap_or(run)
                 };
-                self.persist(&app.home).await?;
-                spawn_run_watcher(Arc::downgrade(app), run_id, session, turn_id, opening_seq);
+                spawn_run_watcher(
+                    Arc::downgrade(app),
+                    run_id,
+                    session_id,
+                    session,
+                    turn_id,
+                    opening_seq,
+                );
+                self.persist(app).await?;
                 Ok(updated)
             }
             Err(error) => {
@@ -497,8 +665,9 @@ impl Scheduler {
                         entry.completed_at = Some(now);
                         entry.reason = Some(error.0.message.clone());
                     }
+                    trim_runs(&mut guard.data.runs);
                 }
-                let _ = self.persist(&app.home).await;
+                let _ = self.persist(app).await;
                 Err(error)
             }
         }
@@ -506,7 +675,7 @@ impl Scheduler {
 
     async fn update_run(
         &self,
-        home: &Path,
+        app: &Arc<App>,
         run_id: &str,
         update: impl FnOnce(&mut ScheduleRun) -> bool,
     ) {
@@ -515,10 +684,14 @@ impl Scheduler {
             let Some(entry) = guard.data.runs.iter_mut().find(|r| r.id == run_id) else {
                 return;
             };
-            update(entry)
+            let changed = update(entry);
+            if changed && is_terminal(entry.status) {
+                trim_runs(&mut guard.data.runs);
+            }
+            changed
         };
         if changed {
-            let _ = self.persist(home).await;
+            let _ = self.persist(app).await;
         }
     }
 }
@@ -615,7 +788,7 @@ async fn start_session_for_schedule(
     drop(config);
 
     let opening_seq = created.event_seq;
-    let input_response = session
+    let input_response = match session
         .input(SessionInputParams {
             from_suggestion: false,
             non_interactive: false,
@@ -627,14 +800,28 @@ async fn start_session_for_schedule(
             mode: InputMode::Queue,
             client_name: "schedule".into(),
         })
-        .await?;
-    let turn_id = input_response.turn_id.ok_or_else(ApiError::internal)?;
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => {
+            release_unattended_session(app, &session_id, &session).await;
+            return Err(error.into());
+        }
+    };
+    let turn_id = match input_response.turn_id {
+        Some(turn_id) => turn_id,
+        None => {
+            release_unattended_session(app, &session_id, &session).await;
+            return Err(ApiError::internal());
+        }
+    };
     Ok((session, session_id, turn_id, opening_seq))
 }
 
 fn spawn_run_watcher(
     app: Weak<App>,
     run_id: String,
+    session_id: String,
     session: Session,
     target_turn_id: String,
     opening_seq: u64,
@@ -644,11 +831,19 @@ fn spawn_run_watcher(
             Ok(sub) => sub,
             Err(_) => {
                 if let Some(live) = app.upgrade() {
-                    finalize_run_from_snapshot(&live, &run_id, &session, &target_turn_id).await;
+                    finalize_run_from_snapshot(
+                        &live,
+                        &run_id,
+                        &session_id,
+                        &session,
+                        &target_turn_id,
+                    )
+                    .await;
                 }
                 return;
             }
         };
+        let mut cost_before_completion: Option<UsageCost> = None;
         while let Ok(Some(event)) = subscription.recv().await {
             let Some(live) = app.upgrade() else {
                 return;
@@ -662,7 +857,7 @@ fn spawn_run_watcher(
                     };
                     if let Some(new_status) = mapped {
                         live.schedules
-                            .update_run(&live.home, &run_id, |run| {
+                            .update_run(&live, &run_id, |run| {
                                 if is_terminal(run.status) || run.status == new_status {
                                     return false;
                                 }
@@ -675,9 +870,10 @@ fn spawn_run_watcher(
                 EventPayload::SessionUsage { token_usage }
                 | EventPayload::SessionBtwUsage { token_usage } => {
                     if let Some(cost) = &token_usage.cost {
+                        cost_before_completion = Some(cost.clone());
                         let cost = cost.clone();
                         live.schedules
-                            .update_run(&live.home, &run_id, |run| {
+                            .update_run(&live, &run_id, |run| {
                                 if is_terminal(run.status) {
                                     return false;
                                 }
@@ -688,8 +884,15 @@ fn spawn_run_watcher(
                     }
                 }
                 EventPayload::TurnCompleted { turn } if turn.id == target_turn_id => {
-                    let snapshot = session.snapshot().await.session;
-                    let cost = snapshot.token_usage.and_then(|usage| usage.cost);
+                    let suggestion_cost = session.wait_turn_suggestion(&target_turn_id).await;
+                    let mut final_cost = cost_before_completion
+                        .or_else(|| turn.usage.as_ref().and_then(|u| u.cost.clone()));
+                    if let Some(extra) = suggestion_cost {
+                        match &mut final_cost {
+                            Some(total) => total.add(&extra),
+                            None => final_cost = Some(extra),
+                        }
+                    }
                     let draining = *live.draining.read().await;
                     let now = live.schedules.now_ms();
                     let (final_status, reason) = match turn.status {
@@ -711,15 +914,17 @@ fn spawn_run_watcher(
                         ),
                         _ => (ScheduleRunStatus::Interrupted, Some("Turn ended".into())),
                     };
+                    drop(subscription);
+                    release_unattended_session(&live, &session_id, &session).await;
                     live.schedules
-                        .update_run(&live.home, &run_id, |run| {
+                        .update_run(&live, &run_id, |run| {
                             if is_terminal(run.status) {
                                 return false;
                             }
                             run.status = final_status;
                             run.completed_at = Some(now);
-                            if run.cost.is_none() && cost.is_some() {
-                                run.cost = cost;
+                            if final_cost.is_some() {
+                                run.cost = final_cost;
                             }
                             run.reason = reason;
                             true
@@ -729,8 +934,10 @@ fn spawn_run_watcher(
                 }
                 EventPayload::TurnRetracted { turn_id } if *turn_id == target_turn_id => {
                     let now = live.schedules.now_ms();
+                    drop(subscription);
+                    release_unattended_session(&live, &session_id, &session).await;
                     live.schedules
-                        .update_run(&live.home, &run_id, |run| {
+                        .update_run(&live, &run_id, |run| {
                             if is_terminal(run.status) {
                                 return false;
                             }
@@ -745,8 +952,10 @@ fn spawn_run_watcher(
                 _ => {}
             }
         }
+        drop(subscription);
         if let Some(live) = app.upgrade() {
-            finalize_run_from_snapshot(&live, &run_id, &session, &target_turn_id).await;
+            finalize_run_from_snapshot(&live, &run_id, &session_id, &session, &target_turn_id)
+                .await;
         }
     });
 }
@@ -754,9 +963,11 @@ fn spawn_run_watcher(
 async fn finalize_run_from_snapshot(
     app: &Arc<App>,
     run_id: &str,
+    session_id: &str,
     session: &Session,
     target_turn_id: &str,
 ) {
+    let _ = session.wait_turn_suggestion(target_turn_id).await;
     let snapshot = session.snapshot().await.session;
     let cost = snapshot.token_usage.and_then(|usage| usage.cost);
     let now = app.schedules.now_ms();
@@ -775,8 +986,9 @@ async fn finalize_run_from_snapshot(
             Some("Interrupted: server stopped".into()),
         ),
     };
+    release_unattended_session(app, session_id, session).await;
     app.schedules
-        .update_run(&app.home, run_id, |run| {
+        .update_run(app, run_id, |run| {
             if is_terminal(run.status) {
                 return false;
             }
@@ -789,6 +1001,52 @@ async fn finalize_run_from_snapshot(
             true
         })
         .await;
+}
+
+/// Releases an unattended scheduled session's runtime and writer handles once
+/// its run and post-turn work finish, leaving the on-disk session reopenable.
+/// Sessions with an attached client or remaining active work stay open.
+async fn release_unattended_session(app: &Arc<App>, session_id: &str, session: &Session) {
+    if *app.draining.read().await {
+        return;
+    }
+    let _operation = app.session_locks.lock(session_id).await;
+    if !app
+        .opened_session(session_id)
+        .await
+        .is_some_and(|current| current.same_instance(session))
+    {
+        return;
+    }
+    if app.managed.is_claimed(session_id, session) {
+        return;
+    }
+    match session.close_if_idle().await {
+        Ok(true) => {
+            let mut sessions = app.sessions.lock().await;
+            if sessions
+                .get(session_id)
+                .is_some_and(|current| current.same_instance(session))
+            {
+                sessions.remove(session_id);
+            }
+            drop(sessions);
+            app.registry_changed.notify_waiters();
+        }
+        Ok(false) => {}
+        Err(_) => {
+            let _ = session.close().await;
+            let mut sessions = app.sessions.lock().await;
+            if sessions
+                .get(session_id)
+                .is_some_and(|current| current.same_instance(session))
+            {
+                sessions.remove(session_id);
+            }
+            drop(sessions);
+            app.registry_changed.notify_waiters();
+        }
+    }
 }
 
 async fn session_cost_from_store(app: &Arc<App>, session_id: &str) -> Option<UsageCost> {
@@ -817,9 +1075,25 @@ fn is_terminal(status: ScheduleRunStatus) -> bool {
 
 fn push_run(runs: &mut Vec<ScheduleRun>, run: ScheduleRun) {
     runs.insert(0, run);
-    if runs.len() > MAX_STORED_RUNS {
-        runs.truncate(MAX_STORED_RUNS);
-    }
+    trim_runs(runs);
+}
+
+/// Evicts only finished runs beyond `MAX_STORED_RUNS`; active (`Running` /
+/// `WaitingApproval`) runs are always retained until they finish so overlap
+/// checks and watcher updates can never lose track of them.
+fn trim_runs(runs: &mut Vec<ScheduleRun>) {
+    let mut terminal_kept = 0usize;
+    runs.retain(|run| {
+        if !is_terminal(run.status) {
+            return true;
+        }
+        if terminal_kept < MAX_STORED_RUNS {
+            terminal_kept += 1;
+            true
+        } else {
+            false
+        }
+    });
 }
 
 fn missed_run(
@@ -828,8 +1102,9 @@ fn missed_run(
     last_ms: i64,
     count: u32,
     detected_at_ms: i64,
+    tz: &ServerTimezone,
 ) -> ScheduleRun {
-    let reason = format_missed_reason(first_ms, last_ms, count);
+    let reason = format_missed_reason(first_ms, last_ms, count, tz);
     ScheduleRun {
         id: new_run_id(),
         schedule_id: schedule.id.clone(),
@@ -847,19 +1122,9 @@ fn missed_run(
     }
 }
 
-fn format_local_minute(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map(|dt| {
-            dt.with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
-        .unwrap_or_else(|| ms.to_string())
-}
-
-fn format_missed_reason(first_ms: i64, last_ms: i64, count: u32) -> String {
+fn format_missed_reason(first_ms: i64, last_ms: i64, count: u32, tz: &ServerTimezone) -> String {
     if count <= 1 || first_ms == last_ms {
-        format!("Missed scheduled run at {}", format_local_minute(first_ms))
+        format!("Missed scheduled run at {}", tz.format_minute(first_ms))
     } else {
         let count_str = if count >= MAX_MISSED_COUNT_STEPS {
             format!("{count}+")
@@ -868,14 +1133,10 @@ fn format_missed_reason(first_ms: i64, last_ms: i64, count: u32) -> String {
         };
         format!(
             "Missed {count_str} scheduled runs between {} and {}",
-            format_local_minute(first_ms),
-            format_local_minute(last_ms)
+            tz.format_minute(first_ms),
+            tz.format_minute(last_ms)
         )
     }
-}
-
-pub(crate) fn local_timezone_name() -> String {
-    iana_time_zone::get_timezone().unwrap_or_else(|_| Local::now().offset().to_string())
 }
 
 fn cron_parser() -> CronParser {
@@ -897,22 +1158,13 @@ pub(crate) fn parse_cron(spec: &ScheduleSpec) -> Result<Cron, ApiError> {
     })
 }
 
-pub(crate) fn next_occurrence_ms(spec: &ScheduleSpec, after_ms: i64) -> Option<i64> {
-    let cron = parse_cron(spec).ok()?;
-    let dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(&Local);
-    cron.find_next_occurrence(&dt, false)
-        .ok()
-        .map(|next| next.timestamp_millis())
-}
-
 /// Find `(first_ms, last_ms, count)` of occurrences strictly in `(after_ms, up_to_ms]`.
-fn missed_window(spec: &ScheduleSpec, after_ms: i64, up_to_ms: i64) -> Option<(i64, i64, u32)> {
-    if up_to_ms <= after_ms {
-        return None;
-    }
-    let cron = parse_cron(spec).ok()?;
-    let after_dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(&Local);
-    let up_to_dt = DateTime::from_timestamp_millis(up_to_ms)?.with_timezone(&Local);
+fn missed_window_in_tz<Tz: chrono::TimeZone>(
+    cron: &Cron,
+    after_dt: DateTime<Tz>,
+    up_to_dt: DateTime<Tz>,
+    up_to_ms: i64,
+) -> Option<(i64, i64, u32)> {
     let first = cron.find_next_occurrence(&after_dt, false).ok()?;
     let first_ms = first.timestamp_millis();
     if first_ms > up_to_ms {
@@ -1037,18 +1289,6 @@ fn load_file(path: &Path) -> Result<StoredState, String> {
     }
 }
 
-async fn save_file_async(home: PathBuf, data: StoredState) -> Result<(), ApiError> {
-    tokio::task::spawn_blocking(move || save_file(&home, &data))
-        .await
-        .map_err(|_| ApiError::internal())?
-        .map_err(|error| {
-            ApiError::new(
-                ErrorCode::Internal,
-                &format!("Could not save schedules file: {error}"),
-            )
-        })
-}
-
 fn save_file(home: &Path, data: &StoredState) -> Result<(), String> {
     let mut file = tempfile::NamedTempFile::new_in(home).map_err(|error| error.to_string())?;
     file.as_file()
@@ -1099,15 +1339,16 @@ pub(super) async fn list(
 ) -> Result<Json<ScheduleListResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let now = app.schedules.now_ms();
+    let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
     let data = guard
         .data
         .schedules
         .iter()
-        .map(|s| s.to_public(now))
+        .map(|s| s.to_public(now, &tz))
         .collect();
     Ok(Json(ScheduleListResponse {
-        timezone: local_timezone_name(),
+        timezone: tz.name(),
         data,
     }))
 }
@@ -1118,6 +1359,7 @@ pub(super) async fn read(
 ) -> Result<Json<ScheduleResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let now = app.schedules.now_ms();
+    let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
     let schedule = guard
         .data
@@ -1126,8 +1368,8 @@ pub(super) async fn read(
         .find(|s| s.id == id)
         .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
     Ok(Json(ScheduleResponse {
-        timezone: local_timezone_name(),
-        schedule: schedule.to_public(now),
+        timezone: tz.name(),
+        schedule: schedule.to_public(now, &tz),
     }))
 }
 
@@ -1163,6 +1405,7 @@ pub(super) async fn create(
     validate_schedule_cwd(&app.home, &params.cwd).await?;
 
     let now = app.schedules.now_ms();
+    let tz = app.schedules.timezone();
     let stored = StoredSchedule {
         id: new_schedule_id(),
         name: derive_name(params.name.as_deref(), &params.prompt),
@@ -1177,14 +1420,14 @@ pub(super) async fn create(
         updated_at: now,
         last_checked_at: now,
     };
-    let public = stored.to_public(now);
+    let public = stored.to_public(now, &tz);
     {
         let mut guard = app.schedules.state.lock().await;
         guard.data.schedules.push(stored);
     }
-    app.schedules.persist(&app.home).await?;
+    app.schedules.persist(&app).await?;
     Ok(Json(ScheduleResponse {
-        timezone: local_timezone_name(),
+        timezone: tz.name(),
         schedule: public,
     }))
 }
@@ -1264,11 +1507,12 @@ pub(super) async fn update(
     }
 
     let now = app.schedules.now_ms();
+    let tz = app.schedules.timezone();
     next.updated_at = now;
     if schedule_changed || resumed {
         next.last_checked_at = now;
     }
-    let public = next.to_public(now);
+    let public = next.to_public(now, &tz);
     {
         let mut guard = app.schedules.state.lock().await;
         let slot = guard
@@ -1279,9 +1523,9 @@ pub(super) async fn update(
             .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
         *slot = next;
     }
-    app.schedules.persist(&app.home).await?;
+    app.schedules.persist(&app).await?;
     Ok(Json(ScheduleResponse {
-        timezone: local_timezone_name(),
+        timezone: tz.name(),
         schedule: public,
     }))
 }
@@ -1302,7 +1546,7 @@ pub(super) async fn delete(
             ));
         }
     }
-    app.schedules.persist(&app.home).await?;
+    app.schedules.persist(&app).await?;
     Ok(Json(ScheduleDeleteResponse { id }))
 }
 
@@ -1327,6 +1571,7 @@ async fn set_paused(
 ) -> Result<Json<ScheduleResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let now = app.schedules.now_ms();
+    let tz = app.schedules.timezone();
     let public = {
         let mut guard = app.schedules.state.lock().await;
         let slot = guard
@@ -1342,11 +1587,11 @@ async fn set_paused(
                 slot.last_checked_at = now;
             }
         }
-        slot.to_public(now)
+        slot.to_public(now, &tz)
     };
-    app.schedules.persist(&app.home).await?;
+    app.schedules.persist(app).await?;
     Ok(Json(ScheduleResponse {
-        timezone: local_timezone_name(),
+        timezone: tz.name(),
         schedule: public,
     }))
 }
@@ -1355,74 +1600,81 @@ pub(super) async fn run_now(
     State(app): State<Arc<App>>,
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<ScheduleRunResponse>, ApiError> {
-    if *app.draining.read().await {
-        return Err(ApiError::new(ErrorCode::Conflict, "server is stopping"));
-    }
-    app.schedules.ensure_loaded(&app.home).await?;
-    let schedule = {
-        let guard = app.schedules.state.lock().await;
-        let schedule = guard
-            .data
+    // Once accepted and reserved as `running`, session creation, initial input,
+    // and watcher installation must finish in a server-owned task even if the
+    // HTTP request is cancelled (e.g. client disconnect or TCP token revocation).
+    tokio::spawn(async move {
+        if *app.draining.read().await {
+            return Err(ApiError::new(ErrorCode::Conflict, "server is stopping"));
+        }
+        app.schedules.ensure_loaded(&app.home).await?;
+        let schedule = {
+            let guard = app.schedules.state.lock().await;
+            let schedule = guard
+                .data
+                .schedules
+                .iter()
+                .find(|s| s.id == id)
+                .cloned()
+                .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
+            if guard.data.runs.iter().any(|r| {
+                r.schedule_id == id
+                    && matches!(
+                        r.status,
+                        ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+                    )
+            }) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "this schedule already has a run in progress",
+                ));
+            }
+            schedule
+        };
+        // Validate directory trust before reserving a run so an untrusted directory fails cleanly.
+        validate_schedule_cwd(&app.home, &schedule.cwd).await?;
+        let now = app.schedules.now_ms();
+        let run = ScheduleRun {
+            id: new_run_id(),
+            schedule_id: schedule.id.clone(),
+            schedule_name: schedule.name.clone(),
+            trigger: ScheduleTrigger::Manual,
+            status: ScheduleRunStatus::Running,
+            scheduled_at: now,
+            started_at: Some(now),
+            completed_at: None,
+            missed_until: None,
+            missed_count: None,
+            session_id: None,
+            reason: None,
+            cost: None,
+        };
+        {
+            let mut guard = app.schedules.state.lock().await;
+            // Re-check overlap under lock.
+            if guard.data.runs.iter().any(|r| {
+                r.schedule_id == id
+                    && matches!(
+                        r.status,
+                        ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+                    )
+            }) {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "this schedule already has a run in progress",
+                ));
+            }
+            push_run(&mut guard.data.runs, run.clone());
+        }
+        app.schedules.persist(&app).await?;
+        let launched = app
             .schedules
-            .iter()
-            .find(|s| s.id == id)
-            .cloned()
-            .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
-        if guard.data.runs.iter().any(|r| {
-            r.schedule_id == id
-                && matches!(
-                    r.status,
-                    ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
-                )
-        }) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "this schedule already has a run in progress",
-            ));
-        }
-        schedule
-    };
-    // Validate directory trust before reserving a run so an untrusted directory fails cleanly.
-    validate_schedule_cwd(&app.home, &schedule.cwd).await?;
-    let now = app.schedules.now_ms();
-    let run = ScheduleRun {
-        id: new_run_id(),
-        schedule_id: schedule.id.clone(),
-        schedule_name: schedule.name.clone(),
-        trigger: ScheduleTrigger::Manual,
-        status: ScheduleRunStatus::Running,
-        scheduled_at: now,
-        started_at: Some(now),
-        completed_at: None,
-        missed_until: None,
-        missed_count: None,
-        session_id: None,
-        reason: None,
-        cost: None,
-    };
-    {
-        let mut guard = app.schedules.state.lock().await;
-        // Re-check overlap under lock.
-        if guard.data.runs.iter().any(|r| {
-            r.schedule_id == id
-                && matches!(
-                    r.status,
-                    ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
-                )
-        }) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "this schedule already has a run in progress",
-            ));
-        }
-        push_run(&mut guard.data.runs, run.clone());
-    }
-    app.schedules.persist(&app.home).await?;
-    let launched = app
-        .schedules
-        .launch_reserved_run(&app, schedule, run)
-        .await?;
-    Ok(Json(ScheduleRunResponse { run: launched }))
+            .launch_reserved_run(&app, schedule, run)
+            .await?;
+        Ok(Json(ScheduleRunResponse { run: launched }))
+    })
+    .await
+    .map_err(|_| ApiError::internal())?
 }
 
 pub(super) async fn runs(
@@ -1449,6 +1701,7 @@ async fn list_runs(
 ) -> Result<Json<ScheduleRunListResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let limit = limit.unwrap_or(DEFAULT_RUNS_LIMIT).min(MAX_STORED_RUNS);
+    let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
     let data = guard
         .data
@@ -1459,7 +1712,7 @@ async fn list_runs(
         .cloned()
         .collect();
     Ok(Json(ScheduleRunListResponse {
-        timezone: local_timezone_name(),
+        timezone: tz.name(),
         data,
     }))
 }

@@ -314,3 +314,76 @@ fn schedules_shows_upgrade_hint_on_old_server_error() {
         "{shown}"
     );
 }
+
+// Rework item 12 (TUI side): creation confirmation, schedule list, and run history
+// convert timestamps into the server-reported timezone regardless of client local timezone.
+#[test]
+fn schedules_display_converts_timestamps_to_server_timezone() {
+    // Fixed UTC instant: 2026-12-10T01:00:00Z
+    // -> Asia/Shanghai (UTC+8): 2026-12-10 09:00 (short: 12-10 09:00)
+    // -> America/New_York (EST, UTC-5): 2026-12-09 20:00 (short: 12-09 20:00)
+    let fixed_ms = 1_796_864_400_000i64;
+
+    for (tz, expected_full, expected_short) in [
+        (
+            "Asia/Shanghai",
+            "2026-12-10 09:00 (Asia/Shanghai)",
+            "12-10 09:00",
+        ),
+        (
+            "America/New_York",
+            "2026-12-09 20:00 (America/New_York)",
+            "12-09 20:00",
+        ),
+    ] {
+        let mut ui = Ui::new(
+            TestBackend::new(120, 35),
+            App::new(SessionSnapshot::empty("s1"), None, 0),
+        )
+        .unwrap();
+
+        let mut task = sample_schedules().data.remove(0);
+        task.next_run_at = Some(fixed_ms);
+        ui.app_mut().schedule_created(&ScheduleResponse {
+            timezone: tz.into(),
+            schedule: task.clone(),
+        });
+        ui.draw(1000).unwrap();
+        let notice = text(&ui);
+        assert!(
+            notice.contains(expected_full),
+            "expected creation notice '{expected_full}' for {tz}:\n{notice}"
+        );
+
+        let mut run = sample_runs().data.remove(0);
+        run.scheduled_at = fixed_ms;
+        run.started_at = Some(fixed_ms);
+        ui.app_mut().show_schedules(
+            Ok((
+                ScheduleListResponse {
+                    timezone: tz.into(),
+                    data: vec![task],
+                },
+                ScheduleRunListResponse {
+                    timezone: tz.into(),
+                    data: vec![run],
+                },
+            )),
+            None,
+        );
+        ui.draw(1000).unwrap();
+        let view = text(&ui);
+        assert!(
+            view.contains(&format!("Schedules · 1 task · {tz}")),
+            "expected timezone header for {tz}:\n{view}"
+        );
+        assert!(
+            view.contains(&format!("next {expected_short}")),
+            "expected next run '{expected_short}' for {tz}:\n{view}"
+        );
+        assert!(
+            view.contains(&format!("{expected_short}  Morning check")),
+            "expected run timestamp '{expected_short}' for {tz}:\n{view}"
+        );
+    }
+}

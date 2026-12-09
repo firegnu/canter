@@ -2137,8 +2137,23 @@ impl Session {
         let session = self.clone();
         owned(async move {
             session
-                .close_inner(SessionCloseReason::ClientRequest, true)
-                .await
+                .close_inner(SessionCloseReason::ClientRequest, CloseMode::ForTrash)
+                .await?
+                .ok_or_else(CoreError::internal)
+        })
+        .await
+    }
+
+    /// Closes and releases runtime and writer handles only when no external
+    /// client is attached and no turn, suggestion, approval, goal, background
+    /// command, or child agent is active. Returns `Ok(true)` if closed.
+    pub async fn close_if_idle(&self) -> Result<bool, CoreError> {
+        let session = self.clone();
+        owned(async move {
+            Ok(session
+                .close_inner(SessionCloseReason::ClientRequest, CloseMode::IfIdle)
+                .await?
+                .is_some())
         })
         .await
     }
@@ -2148,7 +2163,13 @@ impl Session {
         reason: SessionCloseReason,
     ) -> Result<SessionCloseResponse, CoreError> {
         let session = self.clone();
-        owned(async move { session.close_inner(reason, false).await }).await
+        owned(async move {
+            session
+                .close_inner(reason, CloseMode::Force)
+                .await?
+                .ok_or_else(CoreError::internal)
+        })
+        .await
     }
     pub(crate) fn check_trashable(&self, state: &State) -> Result<(), CoreError> {
         state.available()?;
@@ -2207,15 +2228,44 @@ impl Session {
         Ok(())
     }
 
+    async fn is_idle_for_release(&self, state: &State) -> bool {
+        if self.check_trashable(state).is_err() {
+            return false;
+        }
+        if self.shared.input_waiters.load(Ordering::SeqCst) != 0
+            || state.suggestions.active.is_some()
+            || !state.journal.snapshot.agent_requests.is_empty()
+        {
+            return false;
+        }
+        for child in state
+            .agent_children
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+        {
+            let child_state = child.state.lock().await;
+            if child_state.journal.snapshot.status != SessionStatus::Closed {
+                return false;
+            }
+        }
+        true
+    }
+
     async fn close_inner(
         &self,
         reason: SessionCloseReason,
-        for_trash: bool,
-    ) -> Result<SessionCloseResponse, CoreError> {
+        mode: CloseMode,
+    ) -> Result<Option<SessionCloseResponse>, CoreError> {
         let (done, btw_done, suggestion_done, children) = {
             let mut state = self.shared.state.lock().await;
-            if for_trash {
-                self.check_trashable(&state)?;
+            match mode {
+                CloseMode::Force => {}
+                CloseMode::ForTrash => self.check_trashable(&state)?,
+                CloseMode::IfIdle => {
+                    if !self.is_idle_for_release(&state).await {
+                        return Ok(None);
+                    }
+                }
             }
             state.closing = true;
             state.closing_reason = Some(reason);
@@ -2297,10 +2347,17 @@ impl Session {
                 .await?;
             state.journal.release().await?;
         }
-        Ok(SessionCloseResponse {
+        Ok(Some(SessionCloseResponse {
             event_seq: state.journal.snapshot.last_event_seq,
-        })
+        }))
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloseMode {
+    Force,
+    ForTrash,
+    IfIdle,
 }
 
 // A disconnected HTTP caller may drop its future. Once accepted, a mutation

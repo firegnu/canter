@@ -78,6 +78,49 @@ impl ScheduleFixture {
     }
 
     async fn boot_on(root: tempfile::TempDir, start_ms: i64) -> Self {
+        Self::boot_on_with_tz(root, start_ms, None).await
+    }
+
+    async fn new_with_tz(
+        config_extra: Value,
+        start_ms: i64,
+        tz: schedules::ServerTimezone,
+    ) -> Self {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let state = root.path().join("state");
+        let project = root.path().join("project");
+        let home = root.path().join("home");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let mut config = json!({
+            "base_url": "http://127.0.0.1:1/v1",
+            "model": "fake",
+            "context_window": 1048576,
+            "api_key": "test-only",
+            "sandbox": false,
+            "prompt_suggestions": false,
+            "prices": {
+                "fake": {
+                    "peak": { "cache_hit": 0.0, "cache_miss": 1000.0, "output": 2000.0 }
+                }
+            }
+        });
+        if let Value::Object(extra) = config_extra {
+            for (k, v) in extra {
+                config[k] = v;
+            }
+        }
+        std::fs::write(state.join("config.json"), config.to_string()).unwrap();
+        crate::trust::grant(&state, &project).unwrap();
+        Self::boot_on_with_tz(root, start_ms, Some(tz)).await
+    }
+
+    async fn boot_on_with_tz(
+        root: tempfile::TempDir,
+        start_ms: i64,
+        tz: Option<schedules::ServerTimezone>,
+    ) -> Self {
         let state = root.path().join("state");
         let config = crate::config::Config::load(&state).unwrap();
         let default_model = config.model.clone();
@@ -157,7 +200,10 @@ impl ScheduleFixture {
             session_locks: Default::default(),
             registry_changed: Default::default(),
             managed: Default::default(),
-            schedules: schedules::Scheduler::with_clock(clock.clone()),
+            schedules: match tz {
+                Some(tz) => schedules::Scheduler::with_clock_and_timezone(clock.clone(), tz),
+                None => schedules::Scheduler::with_clock(clock.clone()),
+            },
             pauses: Default::default(),
             draining: Default::default(),
             stopped: CancellationToken::new(),
@@ -909,4 +955,616 @@ async fn unknown_model_price_marks_run_cost_unknown() {
     let cost = done.cost.expect("run must record unknown cost");
     assert!(cost.unknown, "expected unknown cost: {cost:?}");
     fixture.close().await;
+}
+
+// Rework item 4: 500-run history cap evicts only finished runs, keeping active
+// (`running` / `waitingApproval`) runs intact so overlap checks never launch a duplicate.
+#[tokio::test]
+async fn history_cap_preserves_active_waiting_run_and_prevents_overlap() {
+    let start = local_ms(2026, 12, 10, 8, 59, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Minute Guard",
+            "cwd": fixture.project(),
+            "prompt": "Inspect project",
+            "schedule": { "kind": "cron", "expression": "* * * * *" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Start a run that stops in `waitingApproval`.
+    fixture.respond(vec![
+        shell_call("printf ok > cap-marker.txt", 1000, 500),
+        reply(r#"{"decision":"ask","reason":"Writes a file."}"#, 200, 100),
+        reply("Done after approval.", 500, 250),
+    ]);
+    fixture.clock.set(local_ms(2026, 12, 10, 9, 0, 2));
+    fixture.app.schedules.tick(&fixture.app).await;
+    let waiting = fixture
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::WaitingApproval)
+        .await;
+    let session_id = waiting.session_id.clone().unwrap();
+
+    // Pre-populate 500 newer `skipped` runs (simulating waiting overnight).
+    let base_ms = local_ms(2026, 12, 10, 9, 1, 0);
+    let skipped_runs: Vec<ScheduleRun> = (0..500)
+        .map(|i| {
+            let ts = base_ms + i64::from(i) * 60_000;
+            ScheduleRun {
+                id: format!("pre-skip-{i}"),
+                schedule_id: id.clone(),
+                schedule_name: "Minute Guard".into(),
+                trigger: ScheduleTrigger::Scheduled,
+                status: ScheduleRunStatus::Skipped,
+                scheduled_at: ts,
+                started_at: None,
+                completed_at: Some(ts + 1_000),
+                missed_until: None,
+                missed_count: None,
+                session_id: None,
+                reason: Some("Skipped: previous run is still waiting for approval".into()),
+                cost: None,
+            }
+        })
+        .collect();
+    fixture.app.schedules.push_test_runs(skipped_runs).await;
+
+    // One more due tick must STILL see the active WaitingApproval run and record Skipped
+    // instead of launching a second session.
+    fixture.clock.set(local_ms(2026, 12, 10, 9, 1, 5));
+    fixture.app.schedules.tick(&fixture.app).await;
+
+    let stored = fixture.app.schedules.stored_runs().await;
+    let active: Vec<_> = stored
+        .iter()
+        .filter(|r| {
+            matches!(
+                r.status,
+                ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+            )
+        })
+        .collect();
+    assert_eq!(
+        active.len(),
+        1,
+        "active run must not be evicted or duplicated"
+    );
+    assert_eq!(active[0].id, waiting.id);
+    assert_eq!(active[0].status, ScheduleRunStatus::WaitingApproval);
+    let terminal_count = stored
+        .iter()
+        .filter(|r| {
+            !matches!(
+                r.status,
+                ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+            )
+        })
+        .count();
+    assert_eq!(terminal_count, 500, "finished runs stay capped at 500");
+    assert_eq!(
+        stored[0].status,
+        ScheduleRunStatus::Skipped,
+        "new tick must record Skipped"
+    );
+
+    // Approving the original run still updates it to Completed and trims finished runs to 500.
+    let snap: SessionReadResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/sessions/{session_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let req_id = snap.session.pending_requests[0].id.clone();
+    fixture
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{session_id}/requests/{req_id}"
+        ))
+        .json(&json!({"decision": "accept", "clientName": "human-tui"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = fixture.app.schedules.stored_runs().await;
+        if runs.iter().all(|r| {
+            !matches!(
+                r.status,
+                ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+            )
+        }) {
+            assert!(
+                runs.len() <= 500,
+                "once finished, total runs trim to <= 500"
+            );
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for approved run to finish"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    fixture.close().await;
+}
+
+// Rework item 6:
+// (a) Cancelling an HTTP manual-run request after `running` is reserved still runs
+//     session creation, first message, and watcher to completion in a server-owned task.
+// (b) Cancelling a caller awaiting `persist` does not release `write_lock` while the
+//     blocking write is in flight, so an older snapshot cannot overwrite a newer one.
+#[tokio::test]
+async fn cancelled_manual_run_finishes_and_persist_lock_prevents_stale_overwrite() {
+    let start = local_ms(2026, 12, 10, 8, 59, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Manual resilience",
+            "cwd": fixture.project(),
+            "prompt": "Run resiliently",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Part A: pause manual run right after reserving `running`, cancel the HTTP request,
+    // then release the pause and verify the run completes cleanly.
+    fixture.respond(vec![reply("Completed despite HTTP cancel.", 1000, 500)]);
+    let launch_block = fixture.app.pauses.block(&id, "schedule_run_launch");
+    let cancel_client = fixture.client.clone();
+    let run_url = format!("http://localhost/v1/schedules/{id}/run");
+    let http_task = tokio::spawn(async move { cancel_client.post(run_url).send().await });
+    launch_block.reached().await;
+    http_task.abort();
+    let _ = http_task.await;
+    drop(launch_block);
+
+    let completed = fixture
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    assert_eq!(completed.trigger, ScheduleTrigger::Manual);
+    assert!(completed.session_id.is_some());
+    assert!(completed.cost.as_ref().is_some_and(|c| c.usd > 0.0));
+
+    // A follow-up manual run is not stuck in Conflict.
+    fixture.respond(vec![reply("Second run ok.", 200, 100)]);
+    let second: ScheduleRunResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/run"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    fixture
+        .wait_for_run(&id, |r| {
+            r.id == second.run.id && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+
+    // Part B: pause blocking save of `"Old name"`, cancel that HTTP caller, start `"New name"`,
+    // verify `"New name"` waits for `write_lock`, then release and verify `"New name"` is on disk.
+    let save_block = fixture.app.pauses.block("schedules", "schedule_save");
+    let patch_url = format!("http://localhost/v1/schedules/{id}");
+    let old_client = fixture.client.clone();
+    let old_url = patch_url.clone();
+    let old_req = tokio::spawn(async move {
+        old_client
+            .patch(old_url)
+            .json(&json!({ "name": "Old name" }))
+            .send()
+            .await
+    });
+    save_block.reached().await;
+    old_req.abort();
+    let _ = old_req.await;
+
+    let new_client = fixture.client.clone();
+    let new_req = tokio::spawn(async move {
+        new_client
+            .patch(patch_url)
+            .json(&json!({ "name": "New name" }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<ScheduleResponse>()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(
+        !new_req.is_finished(),
+        "second persist must wait for write_lock held by the in-flight blocking write"
+    );
+    drop(save_block);
+    let updated = new_req.await.unwrap();
+    assert_eq!(updated.schedule.name, "New name");
+
+    let on_disk: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture.root.path().join("state/schedules.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        on_disk["schedules"][0]["name"].as_str(),
+        Some("New name"),
+        "older cancelled write must never overwrite newer snapshot: {on_disk}"
+    );
+
+    fixture.close().await;
+}
+
+// Rework item 10: side requests triggered by this scheduled turn (such as prompt suggestions
+// recorded via `session.btwUsage`) are included in the run's cost so run cost == session cost,
+// while later human turns in the same session do not change the run's recorded cost.
+#[tokio::test]
+async fn run_cost_includes_prompt_suggestion_and_excludes_later_human_turn() {
+    let start = local_ms(2026, 12, 10, 8, 59, 30);
+    let fixture = ScheduleFixture::new(json!({ "prompt_suggestions": true }), start).await;
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Suggested Brief",
+            "cwd": fixture.project(),
+            "prompt": "Summarize repository health",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // 1. Main turn: 1000 in ($1.00) + 500 out ($1.00) = $2.00
+    // 2. Prompt suggestion (`session.btwUsage`): 400 in ($0.40) + 200 out ($0.40) = $0.80
+    // Total for scheduled run = $2.80.
+    fixture.respond(vec![
+        reply("Repository looks healthy.", 1000, 500),
+        reply("Run the full integration suite next", 400, 200),
+    ]);
+    fixture.clock.set(local_ms(2026, 12, 10, 9, 0, 5));
+    fixture.app.schedules.tick(&fixture.app).await;
+
+    let run = fixture
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    let session_id = run.session_id.clone().expect("session id");
+    assert_eq!(
+        fixture.requests.lock().unwrap().len(),
+        2,
+        "expected both main turn and prompt suggestion requests"
+    );
+
+    let session_usage: UsageResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/sessions/{session_id}/usage"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let run_cost = run.cost.expect("run cost");
+    assert!(
+        (run_cost.usd - 2.8).abs() < 1e-6,
+        "expected $2.80 (turn $2.00 + suggestion $0.80), got {run_cost:?}"
+    );
+    assert!(
+        (run_cost.usd - session_usage.total.cost.usd).abs() < 1e-6,
+        "run cost ({:?}) must match session cost ({:?})",
+        run_cost,
+        session_usage.total.cost
+    );
+
+    // Human later resumes the session and sends a follow-up turn costing $5.00 (+ $0.40 suggestion);
+    // session usage increases, while the completed scheduled run cost remains $2.80.
+    fixture
+        .client
+        .post(format!("http://localhost/v1/sessions/{session_id}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    fixture.respond(vec![
+        reply("Human follow-up done.", 1000, 2000),
+        reply("Archive old logs", 200, 100),
+    ]);
+    fixture
+        .client
+        .post(format!("http://localhost/v1/sessions/{session_id}/input"))
+        .json(&json!({
+            "input": [{"type": "text", "text": "Now inspect CI logs"}],
+            "mode": "queue",
+            "clientName": "human-tui"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if fixture.requests.lock().unwrap().len() >= 4 {
+            let snap: SessionReadResponse = fixture
+                .client
+                .get(format!("http://localhost/v1/sessions/{session_id}"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if snap.session.turns.len() == 2
+                && snap.session.turns[1].status == TurnStatus::Completed
+            {
+                break;
+            }
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let runs_after: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let same_run = runs_after
+        .data
+        .iter()
+        .find(|r| r.id == run.id)
+        .expect("original run");
+    assert!(
+        (same_run.cost.as_ref().unwrap().usd - 2.8).abs() < 1e-6,
+        "later human turn must not alter scheduled run cost: {:?}",
+        same_run.cost
+    );
+
+    fixture.close().await;
+}
+
+// Rework item 11: unattended scheduled sessions release their runtime and writer handles
+// once the run and post-turn work finish (remaining reopenable from disk), while sessions
+// with an attached client stay open.
+#[tokio::test]
+async fn unattended_session_releases_after_run_and_reopens_while_attached_client_stays_open() {
+    let start = local_ms(2026, 12, 10, 8, 59, 30);
+    let fixture = ScheduleFixture::new(json!({ "prompt_suggestions": true }), start).await;
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Release Check",
+            "cwd": fixture.project(),
+            "prompt": "Check release behavior",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Case 1: Unattended run finishes -> session is closed and unregistered from App.sessions,
+    // yet remains listed and reopenable via /resume.
+    fixture.respond(vec![
+        reply("Unattended complete.", 300, 100),
+        reply("Check next step", 100, 50),
+    ]);
+    fixture.clock.set(local_ms(2026, 12, 10, 9, 0, 5));
+    fixture.app.schedules.tick(&fixture.app).await;
+    let run1 = fixture
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    let sid1 = run1.session_id.expect("session id");
+    assert!(
+        fixture.app.opened_session(&sid1).await.is_none(),
+        "unattended scheduled session must release runtime & writer handles after completion"
+    );
+
+    // Listed in /v1/sessions and cleanly reopenable via /resume.
+    let sessions: SessionListResponse = fixture
+        .client
+        .get("http://localhost/v1/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(sessions.data.iter().any(|s| s.id == sid1));
+    let resumed: SessionResumeResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/sessions/{sid1}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resumed.session.id, sid1);
+    assert_eq!(resumed.session.turns.len(), 1);
+    assert!(fixture.app.opened_session(&sid1).await.is_some());
+
+    // Case 2: Client attaches via SSE while run is active -> session stays open after completion.
+    let manual: ScheduleRunResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/run"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sid2 = manual.run.session_id.expect("manual session id");
+    let sse_response = fixture
+        .client
+        .get(format!("http://localhost/v1/events?session={sid2}&after=0"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    fixture.respond(vec![
+        reply("Watched complete.", 300, 100),
+        reply("Keep going", 100, 50),
+    ]);
+    fixture
+        .wait_for_run(&id, |r| {
+            r.id == manual.run.id && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+    assert!(
+        fixture.app.opened_session(&sid2).await.is_some(),
+        "scheduled session with an attached client must not be closed"
+    );
+    drop(sse_response);
+
+    fixture.close().await;
+}
+
+// Rework item 12 (server side): server timezone resolution respects TZ over system IANA
+// and guarantees cron evaluation and the reported `timezone` name always match.
+#[tokio::test]
+async fn server_timezone_matches_calculation_and_reported_name() {
+    assert_eq!(
+        schedules::resolve_server_timezone(Some("UTC"), Some("Asia/Shanghai")),
+        schedules::ServerTimezone::Iana(chrono_tz::UTC)
+    );
+    assert_eq!(
+        schedules::resolve_server_timezone(Some(":America/New_York"), Some("Asia/Shanghai")),
+        schedules::ServerTimezone::Iana(chrono_tz::America::New_York)
+    );
+    assert_eq!(
+        schedules::resolve_server_timezone(None, Some("Asia/Shanghai")),
+        schedules::ServerTimezone::Iana(chrono_tz::Asia::Shanghai)
+    );
+
+    // Same UTC instant: 2026-12-10T00:00:00Z.
+    let utc_midnight = chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+
+    let shanghai = ScheduleFixture::new_with_tz(
+        json!({}),
+        utc_midnight,
+        schedules::ServerTimezone::Iana(chrono_tz::Asia::Shanghai),
+    )
+    .await;
+    let ny = ScheduleFixture::new_with_tz(
+        json!({}),
+        utc_midnight,
+        schedules::ServerTimezone::Iana(chrono_tz::America::New_York),
+    )
+    .await;
+
+    let sh_created: ScheduleResponse = shanghai
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Morning",
+            "cwd": shanghai.project(),
+            "prompt": "Check",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sh_created.timezone, "Asia/Shanghai");
+    // 09:00 Asia/Shanghai (UTC+8) = 01:00Z on 2026-12-10.
+    assert_eq!(
+        sh_created.schedule.next_run_at,
+        Some(
+            chrono::DateTime::parse_from_rfc3339("2026-12-10T01:00:00Z")
+                .unwrap()
+                .timestamp_millis()
+        )
+    );
+
+    let ny_created: ScheduleResponse = ny
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Morning",
+            "cwd": ny.project(),
+            "prompt": "Check",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(ny_created.timezone, "America/New_York");
+    // 09:00 America/New_York (EST, UTC-5) = 14:00Z on 2026-12-10.
+    assert_eq!(
+        ny_created.schedule.next_run_at,
+        Some(
+            chrono::DateTime::parse_from_rfc3339("2026-12-10T14:00:00Z")
+                .unwrap()
+                .timestamp_millis()
+        )
+    );
+
+    shanghai.close().await;
+    ny.close().await;
 }
