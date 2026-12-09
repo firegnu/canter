@@ -13,6 +13,11 @@ model?: string,
  */
 reasoningEffort?: ReasoningEffort, approvalPolicy: PermissionMode, paused: boolean,
 /**
- * Next upcoming run time in Unix milliseconds (local timezone); None when paused.
+ * Next upcoming run time in Unix milliseconds; None when paused.
  */
-nextRunAt?: number, createdAt: number, updatedAt: number, };
+nextRunAt?: number,
+/**
+ * Server UTC offset in seconds at `next_run_at` (east of UTC), evaluated
+ * with the server's system timezone database for that target date.
+ */
+nextRunUtcOffsetSeconds?: number, createdAt: number, updatedAt: number, };

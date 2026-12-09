@@ -378,10 +378,15 @@ pub struct Schedule {
     pub reasoning_effort: Option<ReasoningEffort>,
     pub approval_policy: PermissionMode,
     pub paused: bool,
-    /// Next upcoming run time in Unix milliseconds (local timezone); None when paused.
+    /// Next upcoming run time in Unix milliseconds; None when paused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub next_run_at: Option<i64>,
+    /// Server UTC offset in seconds at `next_run_at` (east of UTC), evaluated
+    /// with the server's system timezone database for that target date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_run_utc_offset_seconds: Option<i32>,
     #[ts(type = "number")]
     pub created_at: i64,
     #[ts(type = "number")]
@@ -403,6 +408,11 @@ pub struct ScheduleRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub started_at: Option<i64>,
+    /// Server UTC offset in seconds at `started_at.unwrap_or(scheduled_at)` (east
+    /// of UTC), evaluated with the server's system timezone database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub utc_offset_seconds: Option<i32>,
     /// Completion/recording time (Unix ms); absent while running or waiting approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]

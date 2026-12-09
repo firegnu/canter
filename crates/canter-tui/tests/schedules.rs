@@ -48,6 +48,7 @@ fn sample_schedules() -> ScheduleListResponse {
                 approval_policy: PermissionMode::AutoReview,
                 paused: false,
                 next_run_at: Some(1_796_864_400_000),
+                next_run_utc_offset_seconds: Some(8 * 3600),
                 created_at: 1_796_800_000_000,
                 updated_at: 1_796_800_000_000,
             },
@@ -66,6 +67,7 @@ fn sample_schedules() -> ScheduleListResponse {
                 approval_policy: PermissionMode::AskForExecution,
                 paused: true,
                 next_run_at: None,
+                next_run_utc_offset_seconds: None,
                 created_at: 1_796_800_000_000,
                 updated_at: 1_796_800_000_000,
             },
@@ -85,6 +87,7 @@ fn sample_runs() -> ScheduleRunListResponse {
                 status: ScheduleRunStatus::Completed,
                 scheduled_at: 1_796_800_000_000,
                 started_at: Some(1_796_800_001_000),
+                utc_offset_seconds: Some(8 * 3600),
                 completed_at: Some(1_796_800_030_000),
                 missed_until: None,
                 missed_count: None,
@@ -104,6 +107,7 @@ fn sample_runs() -> ScheduleRunListResponse {
                 status: ScheduleRunStatus::WaitingApproval,
                 scheduled_at: 1_796_800_500_000,
                 started_at: Some(1_796_800_500_000),
+                utc_offset_seconds: Some(8 * 3600),
                 completed_at: None,
                 missed_until: None,
                 missed_count: None,
@@ -315,23 +319,32 @@ fn schedules_shows_upgrade_hint_on_old_server_error() {
     );
 }
 
-// Rework item 12 (TUI side): creation confirmation, schedule list, and run history
-// convert timestamps into the server-reported timezone regardless of client local timezone.
+// Rework item 12 / Re-review item 3 (TUI side): creation confirmation, schedule list,
+// and run history format timestamps using the server-provided per-instant UTC offset
+// rather than client-bundled timezone rules.
 #[test]
 fn schedules_display_converts_timestamps_to_server_timezone() {
-    // Fixed UTC instant: 2026-12-10T01:00:00Z
-    // -> Asia/Shanghai (UTC+8): 2026-12-10 09:00 (short: 12-10 09:00)
-    // -> America/New_York (EST, UTC-5): 2026-12-09 20:00 (short: 12-09 20:00)
-    let fixed_ms = 1_796_864_400_000i64;
-
-    for (tz, expected_full, expected_short) in [
+    // 1. 2026-12-10T01:00:00Z with Asia/Shanghai (+08:00) => 2026-12-10 09:00
+    // 2. 2026-12-10T16:00:00Z with America/Vancouver (-07:00, 2026f permanent DST) => 2026-12-10 09:00
+    for (tz, fixed_ms, offset_secs, expected_full, expected_short) in [
         (
             "Asia/Shanghai",
+            1_796_864_400_000i64,
+            8 * 3600,
             "2026-12-10 09:00 (Asia/Shanghai)",
             "12-10 09:00",
         ),
         (
+            "America/Vancouver",
+            1_796_918_400_000i64,
+            -7 * 3600,
+            "2026-12-10 09:00 (America/Vancouver)",
+            "12-10 09:00",
+        ),
+        (
             "America/New_York",
+            1_796_864_400_000i64,
+            -5 * 3600,
             "2026-12-09 20:00 (America/New_York)",
             "12-09 20:00",
         ),
@@ -344,6 +357,7 @@ fn schedules_display_converts_timestamps_to_server_timezone() {
 
         let mut task = sample_schedules().data.remove(0);
         task.next_run_at = Some(fixed_ms);
+        task.next_run_utc_offset_seconds = Some(offset_secs);
         ui.app_mut().schedule_created(&ScheduleResponse {
             timezone: tz.into(),
             schedule: task.clone(),
@@ -358,6 +372,7 @@ fn schedules_display_converts_timestamps_to_server_timezone() {
         let mut run = sample_runs().data.remove(0);
         run.scheduled_at = fixed_ms;
         run.started_at = Some(fixed_ms);
+        run.utc_offset_seconds = Some(offset_secs);
         ui.app_mut().show_schedules(
             Ok((
                 ScheduleListResponse {

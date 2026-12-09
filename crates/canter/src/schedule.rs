@@ -400,7 +400,12 @@ fn format_next_run(schedule: &Schedule, timezone: &str) -> String {
     if schedule.paused {
         "paused".into()
     } else if let Some(next) = schedule.next_run_at {
-        format_timestamp_with_tz(next, timezone, "%Y-%m-%d %H:%M")
+        format_timestamp_with_tz(
+            next,
+            schedule.next_run_utc_offset_seconds,
+            timezone,
+            "%Y-%m-%d %H:%M",
+        )
     } else {
         "none".into()
     }
@@ -430,6 +435,7 @@ fn format_trigger(trigger: ScheduleTrigger) -> &'static str {
 fn format_run_line(run: &ScheduleRun, timezone: &str) -> String {
     let when = format_timestamp_in(
         run.started_at.unwrap_or(run.scheduled_at),
+        run.utc_offset_seconds,
         timezone,
         "%Y-%m-%d %H:%M",
     );
@@ -497,7 +503,15 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                 .list_schedules()
                 .await
                 .map_err(|error| error.to_string())?;
-            let tz_label = timezone_label(&response.timezone);
+            let (sample_ms, sample_offset) = response
+                .data
+                .iter()
+                .find_map(|s| {
+                    s.next_run_at
+                        .map(|ms| (Some(ms), s.next_run_utc_offset_seconds))
+                })
+                .unwrap_or((None, None));
+            let tz_label = timezone_label(&response.timezone, sample_ms, sample_offset);
             if response.data.is_empty() {
                 return Ok(format!(
                     "No scheduled tasks (server timezone: {tz_label}).\n"
@@ -605,7 +619,17 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
             if response.data.is_empty() {
                 return Ok("No schedule runs recorded.\n".into());
             }
-            let tz_label = timezone_label(&response.timezone);
+            let (sample_ms, sample_offset) = response
+                .data
+                .first()
+                .map(|r| {
+                    (
+                        Some(r.started_at.unwrap_or(r.scheduled_at)),
+                        r.utc_offset_seconds,
+                    )
+                })
+                .unwrap_or((None, None));
+            let tz_label = timezone_label(&response.timezone, sample_ms, sample_offset);
             let mut out = format!("Schedule runs (timezone: {tz_label}):\n");
             for run in &response.data {
                 out.push_str(&format_run_line(run, &response.timezone));
@@ -709,15 +733,16 @@ mod tests {
         assert!(parse(&args).is_err());
     }
 
-    // Rework item 12 (CLI side): creation/list next-run and run-history timestamps convert
-    // into the server-reported timezone rather than mislabeling client local time.
+    // Rework item 12 / Re-review item 3 (CLI side): creation/list next-run and run-history
+    // timestamps format using the server-provided UTC offset for that instant (never client-bundled
+    // timezone rules), and unknown/missing-offset fallbacks never mislabel client local time.
     #[test]
     fn formats_schedule_and_run_times_in_server_timezone() {
-        // Fixed UTC instant: 2026-12-10T01:00:00Z
-        // -> Asia/Shanghai (UTC+8): 2026-12-10 09:00
-        // -> America/New_York (EST, UTC-5): 2026-12-09 20:00
+        // 2026-12-10T01:00:00Z (+08:00 Asia/Shanghai => 2026-12-10 09:00; -05:00 NY => 2026-12-09 20:00)
         let fixed_ms = 1_796_864_400_000i64;
-        let schedule = Schedule {
+        // 2026-12-10T16:00:00Z (-07:00 America/Vancouver 2026f permanent DST => 2026-12-10 09:00)
+        let vancouver_ms = 1_796_918_400_000i64;
+        let mut schedule = Schedule {
             id: "sched-1".into(),
             name: "Morning check".into(),
             cwd: "/work".into(),
@@ -728,10 +753,11 @@ mod tests {
             approval_policy: PermissionMode::AutoReview,
             paused: false,
             next_run_at: Some(fixed_ms),
+            next_run_utc_offset_seconds: Some(8 * 3600),
             created_at: fixed_ms,
             updated_at: fixed_ms,
         };
-        let run = ScheduleRun {
+        let mut run = ScheduleRun {
             id: "run-1".into(),
             schedule_id: "sched-1".into(),
             schedule_name: "Morning check".into(),
@@ -739,6 +765,7 @@ mod tests {
             status: ScheduleRunStatus::Completed,
             scheduled_at: fixed_ms,
             started_at: Some(fixed_ms),
+            utc_offset_seconds: Some(8 * 3600),
             completed_at: Some(fixed_ms + 5_000),
             missed_until: None,
             missed_count: None,
@@ -751,14 +778,36 @@ mod tests {
             format_next_run(&schedule, "Asia/Shanghai"),
             "2026-12-10 09:00 (Asia/Shanghai)"
         );
-        assert_eq!(
-            format_next_run(&schedule, "America/New_York"),
-            "2026-12-09 20:00 (America/New_York)"
-        );
         assert!(
             format_run_line(&run, "Asia/Shanghai").starts_with("2026-12-10 09:00  Morning check"),
             "unexpected Shanghai run line: {}",
             format_run_line(&run, "Asia/Shanghai")
+        );
+
+        schedule.next_run_at = Some(vancouver_ms);
+        schedule.next_run_utc_offset_seconds = Some(-7 * 3600);
+        run.scheduled_at = vancouver_ms;
+        run.started_at = Some(vancouver_ms);
+        run.utc_offset_seconds = Some(-7 * 3600);
+        assert_eq!(
+            format_next_run(&schedule, "America/Vancouver"),
+            "2026-12-10 09:00 (America/Vancouver)"
+        );
+        assert!(
+            format_run_line(&run, "America/Vancouver")
+                .starts_with("2026-12-10 09:00  Morning check"),
+            "unexpected Vancouver run line: {}",
+            format_run_line(&run, "America/Vancouver")
+        );
+
+        schedule.next_run_at = Some(fixed_ms);
+        schedule.next_run_utc_offset_seconds = Some(-5 * 3600);
+        run.scheduled_at = fixed_ms;
+        run.started_at = Some(fixed_ms);
+        run.utc_offset_seconds = Some(-5 * 3600);
+        assert_eq!(
+            format_next_run(&schedule, "America/New_York"),
+            "2026-12-09 20:00 (America/New_York)"
         );
         assert!(
             format_run_line(&run, "America/New_York")
@@ -767,7 +816,14 @@ mod tests {
             format_run_line(&run, "America/New_York")
         );
 
-        // Unknown timezone label must never mislabel client local time as the server's zone.
+        // Fixed offset string works even if offset_seconds is absent.
+        schedule.next_run_utc_offset_seconds = None;
+        assert_eq!(
+            format_next_run(&schedule, "+05:30"),
+            "2026-12-10 06:30 (+05:30)"
+        );
+
+        // Missing server offset with non-fixed timezone name must never mislabel client local time.
         let fallback = format_next_run(&schedule, "Mars/Olympus");
         assert!(
             fallback.contains("local ") && fallback.contains("server: Mars/Olympus"),

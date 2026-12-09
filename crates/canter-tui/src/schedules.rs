@@ -405,7 +405,21 @@ impl View {
         } else {
             format!("{count} tasks")
         };
-        let tz_label = timezone_label(&self.schedules.timezone);
+        let sample_task = self
+            .schedules
+            .data
+            .iter()
+            .find_map(|s| s.next_run_at.map(|ms| (ms, s.next_run_utc_offset_seconds)));
+        let sample_run = self
+            .runs
+            .data
+            .first()
+            .map(|r| (r.started_at.unwrap_or(r.scheduled_at), r.utc_offset_seconds));
+        let (sample_ms, sample_offset) = match sample_task.or(sample_run) {
+            Some((ms, off)) => (Some(ms), off),
+            None => (None, None),
+        };
+        let tz_label = timezone_label(&self.schedules.timezone, sample_ms, sample_offset);
         let detail = format!("{count_label} · {}", clean(&tz_label));
 
         if let Some(id) = &self.confirming_delete {
@@ -475,7 +489,12 @@ impl View {
                     Span::styled(
                         format!(
                             "next {}",
-                            format_timestamp_in(next, &self.schedules.timezone, "%m-%d %H:%M")
+                            format_timestamp_in(
+                                next,
+                                task.next_run_utc_offset_seconds,
+                                &self.schedules.timezone,
+                                "%m-%d %H:%M",
+                            )
                         ),
                         theme::secondary(),
                     )
@@ -523,6 +542,7 @@ impl View {
                 };
                 let when = format_timestamp_in(
                     run.started_at.unwrap_or(run.scheduled_at),
+                    run.utc_offset_seconds,
                     run_tz,
                     "%m-%d %H:%M",
                 );
@@ -606,7 +626,12 @@ pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
     } else if let Some(ms) = schedule.next_run_at {
         format!(
             "next run: {}",
-            format_timestamp_with_tz(ms, timezone, "%Y-%m-%d %H:%M")
+            format_timestamp_with_tz(
+                ms,
+                schedule.next_run_utc_offset_seconds,
+                timezone,
+                "%Y-%m-%d %H:%M",
+            )
         )
     } else {
         "no upcoming run".to_string()
@@ -618,73 +643,101 @@ pub(crate) fn created_notice(schedule: &Schedule, timezone: &str) -> String {
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum DisplayTimezone {
-    Iana(chrono_tz::Tz),
-    Fixed { offset: FixedOffset, label: String },
-    ClientLocal { fallback_for: String },
+fn parse_fixed_or_utc(timezone: &str) -> Option<FixedOffset> {
+    let trimmed = timezone.trim();
+    if trimmed.eq_ignore_ascii_case("UTC")
+        || trimmed.eq_ignore_ascii_case("Etc/UTC")
+        || trimmed == "Z"
+    {
+        return FixedOffset::east_opt(0);
+    }
+    trimmed.parse::<FixedOffset>().ok()
 }
 
-impl DisplayTimezone {
-    fn parse(timezone: &str) -> Self {
-        let trimmed = timezone.trim();
-        if let Ok(tz) = trimmed.parse::<chrono_tz::Tz>() {
-            return Self::Iana(tz);
-        }
-        if let Ok(offset) = trimmed.parse::<FixedOffset>() {
-            return Self::Fixed {
-                offset,
-                label: trimmed.to_string(),
-            };
-        }
-        Self::ClientLocal {
-            fallback_for: trimmed.to_string(),
-        }
-    }
+fn resolved_offset(offset_seconds: Option<i32>, timezone: &str) -> Option<FixedOffset> {
+    offset_seconds
+        .and_then(FixedOffset::east_opt)
+        .or_else(|| parse_fixed_or_utc(timezone))
+}
 
-    fn format(&self, ms: i64, pattern: &str) -> String {
-        let Some(utc) = DateTime::from_timestamp_millis(ms) else {
-            return ms.to_string();
-        };
-        match self {
-            Self::Iana(tz) => utc.with_timezone(tz).format(pattern).to_string(),
-            Self::Fixed { offset, .. } => utc.with_timezone(offset).format(pattern).to_string(),
-            Self::ClientLocal { .. } => utc.with_timezone(&Local).format(pattern).to_string(),
+fn format_offset_label(ms: i64, offset_seconds: Option<i32>, timezone: &str) -> String {
+    let trimmed = timezone.trim();
+    if let Some(offset) = resolved_offset(offset_seconds, trimmed) {
+        if trimmed.is_empty() {
+            offset.to_string()
+        } else {
+            trimmed.to_string()
         }
-    }
-
-    fn label(&self) -> String {
-        match self {
-            Self::Iana(tz) => tz.name().to_string(),
-            Self::Fixed { label, .. } => label.clone(),
-            Self::ClientLocal { fallback_for } => {
-                let local = Local::now().offset().to_string();
-                if fallback_for.is_empty() {
-                    format!("local {local}")
-                } else {
-                    format!("local {local}; server: {fallback_for}")
-                }
-            }
+    } else {
+        let local_offset = DateTime::from_timestamp_millis(ms)
+            .map(|utc| utc.with_timezone(&Local).offset().to_string())
+            .unwrap_or_else(|| Local::now().offset().to_string());
+        if trimmed.is_empty() {
+            format!("local {local_offset}")
+        } else {
+            format!("local {local_offset}; server: {trimmed}")
         }
     }
 }
 
-/// Formats a Unix millisecond timestamp in the server-reported timezone
-/// (IANA name or fixed offset), falling back to client local time if unknown.
-pub fn format_timestamp_in(ms: i64, timezone: &str, pattern: &str) -> String {
-    DisplayTimezone::parse(timezone).format(ms, pattern)
+/// Formats a Unix millisecond timestamp using the server-provided UTC offset for
+/// that timestamp (falling back to fixed-offset parsing, or client local time at
+/// that target date — never client-bundled timezone rules).
+pub fn format_timestamp_in(
+    ms: i64,
+    offset_seconds: Option<i32>,
+    timezone: &str,
+    pattern: &str,
+) -> String {
+    let Some(utc) = DateTime::from_timestamp_millis(ms) else {
+        return ms.to_string();
+    };
+    if let Some(offset) = resolved_offset(offset_seconds, timezone) {
+        utc.with_timezone(&offset).format(pattern).to_string()
+    } else {
+        utc.with_timezone(&Local).format(pattern).to_string()
+    }
 }
 
-/// Formats a Unix millisecond timestamp in the server-reported timezone and
+/// Formats a Unix millisecond timestamp using the server-provided UTC offset and
 /// appends the matching timezone label (never mislabeling client local time).
-pub fn format_timestamp_with_tz(ms: i64, timezone: &str, pattern: &str) -> String {
-    let tz = DisplayTimezone::parse(timezone);
-    format!("{} ({})", tz.format(ms, pattern), tz.label())
+pub fn format_timestamp_with_tz(
+    ms: i64,
+    offset_seconds: Option<i32>,
+    timezone: &str,
+    pattern: &str,
+) -> String {
+    let formatted = format_timestamp_in(ms, offset_seconds, timezone, pattern);
+    let label = format_offset_label(ms, offset_seconds, timezone);
+    format!("{formatted} ({label})")
 }
 
-/// Returns the timezone label matching [`format_timestamp_in`].
-pub fn timezone_label(timezone: &str) -> String {
-    DisplayTimezone::parse(timezone).label()
+/// Returns the timezone label matching [`format_timestamp_in`] for a list header.
+pub fn timezone_label(
+    timezone: &str,
+    sample_ms: Option<i64>,
+    sample_offset_seconds: Option<i32>,
+) -> String {
+    let trimmed = timezone.trim();
+    if let Some(offset) = resolved_offset(sample_offset_seconds, trimmed) {
+        if trimmed.is_empty() {
+            offset.to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else if sample_ms.is_none() && !trimmed.is_empty() {
+        trimmed.to_string()
+    } else {
+        let local_offset = sample_ms
+            .and_then(DateTime::from_timestamp_millis)
+            .map(|utc| utc.with_timezone(&Local).offset().to_string())
+            .unwrap_or_else(|| Local::now().offset().to_string());
+        if trimmed.is_empty() {
+            format!("local {local_offset}")
+        } else {
+            format!("local {local_offset}; server: {trimmed}")
+        }
+    }
 }
 
 fn mode_label(mode: PermissionMode) -> &'static str {

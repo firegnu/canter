@@ -86,6 +86,10 @@ struct TestServer {
 
 impl TestServer {
     async fn start(model_url: &str) -> Self {
+        Self::start_with_tz(model_url, None).await
+    }
+
+    async fn start_with_tz(model_url: &str, tz: Option<&str>) -> Self {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         fs::create_dir_all(root.path().join("home")).unwrap();
         fs::create_dir_all(root.path().join("state")).unwrap();
@@ -122,7 +126,8 @@ impl TestServer {
             .append(true)
             .open(root.path().join("server.log"))
             .unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_canter"))
+        let mut serve_cmd = Command::new(env!("CARGO_BIN_EXE_canter"));
+        serve_cmd
             .arg("serve")
             .env_clear()
             .env("HOME", root.path().join("home"))
@@ -131,9 +136,11 @@ impl TestServer {
             .stdin(std::process::Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
+            .kill_on_drop(true);
+        if let Some(tz) = tz {
+            serve_cmd.env("TZ", tz);
+        }
+        let child = serve_cmd.spawn().unwrap();
         let mut server = Self {
             root,
             child,
@@ -170,6 +177,18 @@ impl TestServer {
         cwd: &Path,
         stdin: Option<&str>,
     ) -> Output {
+        self.run_cli_with_tz(args, state_dir, cwd, stdin, None)
+            .await
+    }
+
+    async fn run_cli_with_tz(
+        &self,
+        args: &[&str],
+        state_dir: &Path,
+        cwd: &Path,
+        stdin: Option<&str>,
+        tz: Option<&str>,
+    ) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_canter"));
         cmd.args(args)
             .env_clear()
@@ -178,6 +197,9 @@ impl TestServer {
             .current_dir(cwd)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        if let Some(tz) = tz {
+            cmd.env("TZ", tz);
+        }
         if stdin.is_some() {
             cmd.stdin(std::process::Stdio::piped());
         } else {
@@ -686,8 +708,25 @@ async fn tui_schedule_form_and_manager_end_to_end() {
     tokio::time::sleep(Duration::from_millis(ANSWER_GUARD_MS as u64 + 50)).await;
     send_key(KeyCode::Char('r'));
     wait_for(&backend_buf, "Started \"Summarize commits\"").await;
-    // Wait until the run completes on the server, then reopen `/schedules` to see completed + cost.
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    // Poll the server with a timeout until the run reaches a terminal state, then reopen
+    // `/schedules` and verify cost, completed status, and opening the scheduled session.
+    let api_client = Client::new(&socket).unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let runs = api_client.schedule_runs(None, None).await.unwrap();
+        if runs
+            .data
+            .iter()
+            .any(|run| run.status == canter_protocol::ScheduleRunStatus::Completed)
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for scheduled run to reach completed state: {runs:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     send_key(KeyCode::Esc);
     tokio::time::sleep(Duration::from_millis(50)).await;
     type_text("/schedules");
@@ -706,6 +745,169 @@ async fn tui_schedule_form_and_manager_end_to_end() {
         KeyModifiers::CONTROL,
     )));
     let _ = task.await.unwrap();
+    server.stop().await;
+    model.stop().await;
+}
+
+// Re-review item 3: launching the server with `TZ` pointing to a zone in the host
+// system zoneinfo database (`America/Vancouver`) evaluates fire time against system
+// rules and displays that exact server local time even from a client in `TZ=UTC`.
+#[tokio::test]
+async fn schedule_server_with_tz_env_computes_and_displays_target_timezone() {
+    use canter_tui::client::Client;
+    use chrono::{DateTime, FixedOffset, Timelike};
+
+    let model = FakeModel::start().await;
+    let server = TestServer::start_with_tz(&model.url, Some("America/Vancouver")).await;
+    let state = server.root.path().join("state");
+    let project = server.root.path().join("project");
+    let project_str = project.to_string_lossy().into_owned();
+
+    // Run CLI from a client in TZ=UTC against the TZ=America/Vancouver server.
+    let add = server
+        .run_cli_with_tz(
+            &[
+                "schedule",
+                "add",
+                "--cwd",
+                &project_str,
+                "--at",
+                "09:00",
+                "--prompt",
+                "Check Vancouver morning status",
+                "--name",
+                "Vancouver check",
+            ],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(add.status.success(), "stderr: {}", stderr_str(&add));
+    let add_out = stdout_str(&add);
+    assert!(
+        add_out.contains("09:00 (America/Vancouver)"),
+        "CLI client in TZ=UTC must display 09:00 (America/Vancouver), got:\n{add_out}"
+    );
+    let id = extract_schedule_id(&add_out);
+
+    // Inspect raw API response: `next_run_at` + `next_run_utc_offset_seconds` must match
+    // the host system `/usr/share/zoneinfo/America/Vancouver` rule for that date and land on 09:00.
+    let api = Client::new(&state.join("server.sock")).unwrap();
+    let listed_api = api.list_schedules().await.unwrap();
+    assert_eq!(listed_api.timezone, "America/Vancouver");
+    let sched = listed_api.data.iter().find(|s| s.id == id).unwrap();
+    let next_ms = sched.next_run_at.expect("next_run_at");
+    let offset_secs = sched
+        .next_run_utc_offset_seconds
+        .expect("next_run_utc_offset_seconds");
+    let offset = FixedOffset::east_opt(offset_secs).unwrap();
+    let local_next = DateTime::from_timestamp_millis(next_ms)
+        .unwrap()
+        .with_timezone(&offset);
+    assert_eq!((local_next.hour(), local_next.minute()), (9, 0));
+
+    // Cross-check the exact UTC instant against the host OS's own `TZ=America/Vancouver date`.
+    let date_args = if cfg!(target_os = "macos") {
+        vec![
+            "-r".to_string(),
+            (next_ms / 1000).to_string(),
+            "+%H:%M %z".to_string(),
+        ]
+    } else {
+        vec![
+            "-d".to_string(),
+            format!("@{}", next_ms / 1000),
+            "+%H:%M %z".to_string(),
+        ]
+    };
+    let date_check = Command::new("date")
+        .args(&date_args)
+        .env("TZ", "America/Vancouver")
+        .output()
+        .await
+        .unwrap();
+    assert!(date_check.status.success());
+    let host_formatted = stdout_str(&date_check).trim().to_string();
+    let expected_offset_hm = format!(
+        "{:+03}{:02}",
+        offset_secs / 3600,
+        (offset_secs.abs() % 3600) / 60
+    );
+    assert_eq!(
+        host_formatted,
+        format!("09:00 {expected_offset_hm}"),
+        "server trigger timestamp must match host system tzdb for America/Vancouver"
+    );
+
+    // CLI `list` from TZ=UTC also shows `09:00 (America/Vancouver)`.
+    let list = server
+        .run_cli_with_tz(&["schedule", "list"], &state, &project, None, Some("UTC"))
+        .await;
+    assert!(list.status.success(), "stderr: {}", stderr_str(&list));
+    let list_out = stdout_str(&list);
+    assert!(
+        list_out.contains("Schedules (timezone: America/Vancouver):")
+            && list_out.contains("09:00 (America/Vancouver)"),
+        "unexpected list output:\n{list_out}"
+    );
+
+    // Trigger a manual run and verify `schedule runs` from TZ=UTC displays server local time.
+    let run = server
+        .run_cli_with_tz(
+            &["schedule", "run", &id],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(run.status.success(), "stderr: {}", stderr_str(&run));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let completed_run = loop {
+        let runs = api.schedule_runs(Some(&id), None).await.unwrap();
+        if let Some(done) = runs
+            .data
+            .into_iter()
+            .find(|r| r.status == canter_protocol::ScheduleRunStatus::Completed)
+        {
+            break done;
+        }
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let run_ms = completed_run
+        .started_at
+        .unwrap_or(completed_run.scheduled_at);
+    let run_offset = FixedOffset::east_opt(completed_run.utc_offset_seconds.unwrap()).unwrap();
+    let expected_run_str = DateTime::from_timestamp_millis(run_ms)
+        .unwrap()
+        .with_timezone(&run_offset)
+        .format("%Y-%m-%d %H:%M")
+        .to_string();
+
+    let runs_cli = server
+        .run_cli_with_tz(
+            &["schedule", "runs", &id],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(
+        runs_cli.status.success(),
+        "stderr: {}",
+        stderr_str(&runs_cli)
+    );
+    let runs_out = stdout_str(&runs_cli);
+    assert!(
+        runs_out.contains("Schedule runs (timezone: America/Vancouver):")
+            && runs_out.contains(&expected_run_str),
+        "expected Vancouver local run time '{expected_run_str}' in:\n{runs_out}"
+    );
+
     server.stop().await;
     model.stop().await;
 }

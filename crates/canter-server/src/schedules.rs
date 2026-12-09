@@ -21,7 +21,9 @@ use axum::{
 };
 use canter_core::Session;
 use canter_protocol::*;
-use chrono::{DateTime, Local};
+use chrono::{
+    DateTime, Datelike, FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime, Timelike,
+};
 use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
@@ -104,6 +106,7 @@ impl StoredSchedule {
         } else {
             tz.next_occurrence_ms(&self.schedule, now_ms)
         };
+        let next_run_utc_offset_seconds = next_run_at.map(|ms| tz.offset_seconds_at(ms));
         Schedule {
             id: self.id.clone(),
             name: self.name.clone(),
@@ -115,6 +118,7 @@ impl StoredSchedule {
             approval_policy: self.approval_policy,
             paused: self.paused,
             next_run_at,
+            next_run_utc_offset_seconds,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -127,39 +131,45 @@ struct Inner {
     data: StoredState,
 }
 
+/// Server timezone backed by the host system's timezone database via `jiff`
+/// (no bundled timezone rules). Implements `chrono::TimeZone` so `croner`
+/// evaluates every target date against the host's live zoneinfo/TZ rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ServerTimezone {
-    Iana(chrono_tz::Tz),
-    LocalOffset(String),
-}
+pub(crate) struct ServerTimezone(jiff::tz::TimeZone);
 
 impl ServerTimezone {
     pub(crate) fn current() -> Self {
         let tz_env = std::env::var("TZ").ok();
-        let system_iana = iana_time_zone::get_timezone().ok();
-        resolve_server_timezone(tz_env.as_deref(), system_iana.as_deref())
+        resolve_server_timezone(tz_env.as_deref())
     }
 
-    pub(crate) fn name(&self) -> String {
-        match self {
-            Self::Iana(tz) => tz.name().to_string(),
-            Self::LocalOffset(offset) => offset.clone(),
+    #[cfg(test)]
+    pub(crate) fn from_iana(name: &str) -> Self {
+        Self(
+            jiff::tz::TimeZone::get(name)
+                .unwrap_or_else(|error| panic!("system tzdb missing timezone '{name}': {error}")),
+        )
+    }
+
+    pub(crate) fn offset_seconds_at(&self, ms: i64) -> i32 {
+        self.0.to_offset(ms_to_jiff_timestamp(ms)).seconds()
+    }
+
+    /// Returns the IANA name when known, or the fixed UTC offset string
+    /// evaluated at `target_ms` (target date, never an unrelated current date).
+    pub(crate) fn name_at(&self, target_ms: i64) -> String {
+        if let Some(name) = self.0.iana_name() {
+            return name.to_string();
         }
+        format_utc_offset_seconds(self.offset_seconds_at(target_ms))
     }
 
     pub(crate) fn next_occurrence_ms(&self, spec: &ScheduleSpec, after_ms: i64) -> Option<i64> {
         let cron = parse_cron(spec).ok()?;
-        let utc = DateTime::from_timestamp_millis(after_ms)?;
-        match self {
-            Self::Iana(tz) => cron
-                .find_next_occurrence(&utc.with_timezone(tz), false)
-                .ok()
-                .map(|next| next.timestamp_millis()),
-            Self::LocalOffset(_) => cron
-                .find_next_occurrence(&utc.with_timezone(&Local), false)
-                .ok()
-                .map(|next| next.timestamp_millis()),
-        }
+        let dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(self);
+        cron.find_next_occurrence(&dt, false)
+            .ok()
+            .map(|next| next.timestamp_millis())
     }
 
     fn missed_window(
@@ -172,58 +182,115 @@ impl ServerTimezone {
             return None;
         }
         let cron = parse_cron(spec).ok()?;
-        let after_utc = DateTime::from_timestamp_millis(after_ms)?;
-        let up_to_utc = DateTime::from_timestamp_millis(up_to_ms)?;
-        match self {
-            Self::Iana(tz) => missed_window_in_tz(
-                &cron,
-                after_utc.with_timezone(tz),
-                up_to_utc.with_timezone(tz),
-                up_to_ms,
-            ),
-            Self::LocalOffset(_) => missed_window_in_tz(
-                &cron,
-                after_utc.with_timezone(&Local),
-                up_to_utc.with_timezone(&Local),
-                up_to_ms,
-            ),
-        }
+        let after_dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(self);
+        let up_to_dt = DateTime::from_timestamp_millis(up_to_ms)?.with_timezone(self);
+        missed_window_in_tz(&cron, after_dt, up_to_dt, up_to_ms)
     }
 
     fn format_minute(&self, ms: i64) -> String {
-        let Some(utc) = DateTime::from_timestamp_millis(ms) else {
-            return ms.to_string();
-        };
-        match self {
-            Self::Iana(tz) => utc.with_timezone(tz).format("%Y-%m-%d %H:%M").to_string(),
-            Self::LocalOffset(_) => utc
-                .with_timezone(&Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string(),
-        }
+        DateTime::from_timestamp_millis(ms)
+            .map(|utc| utc.with_timezone(self).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| ms.to_string())
     }
 }
 
-pub(crate) fn resolve_server_timezone(
-    tz_env: Option<&str>,
-    system_iana: Option<&str>,
-) -> ServerTimezone {
-    if let Some(raw) = tz_env.map(str::trim).filter(|s| !s.is_empty()) {
-        let cleaned = raw.strip_prefix(':').unwrap_or(raw);
-        let cleaned = cleaned
-            .strip_prefix("/usr/share/zoneinfo/")
-            .unwrap_or(cleaned);
-        if let Ok(tz) = cleaned.parse::<chrono_tz::Tz>() {
-            return ServerTimezone::Iana(tz);
+impl chrono::TimeZone for ServerTimezone {
+    type Offset = FixedOffset;
+
+    fn from_offset(offset: &Self::Offset) -> Self {
+        let jiff_offset = jiff::tz::Offset::from_seconds(offset.local_minus_utc())
+            .expect("chrono FixedOffset within jiff range");
+        Self(jiff::tz::TimeZone::fixed(jiff_offset))
+    }
+
+    fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<Self::Offset> {
+        self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).expect("valid midnight"))
+    }
+
+    fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> MappedLocalTime<Self::Offset> {
+        let Some(dt) = naive_to_jiff_datetime(local) else {
+            return MappedLocalTime::None;
+        };
+        match self.0.to_ambiguous_timestamp(dt).offset() {
+            jiff::tz::AmbiguousOffset::Unambiguous { offset } => {
+                MappedLocalTime::Single(jiff_to_chrono_offset(offset))
+            }
+            jiff::tz::AmbiguousOffset::Fold { before, after } => MappedLocalTime::Ambiguous(
+                jiff_to_chrono_offset(before),
+                jiff_to_chrono_offset(after),
+            ),
+            jiff::tz::AmbiguousOffset::Gap { .. } => MappedLocalTime::None,
         }
-        return ServerTimezone::LocalOffset(Local::now().offset().to_string());
     }
-    if let Some(name) = system_iana.map(str::trim).filter(|s| !s.is_empty())
-        && let Ok(tz) = name.parse::<chrono_tz::Tz>()
-    {
-        return ServerTimezone::Iana(tz);
+
+    fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
+        self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).expect("valid midnight"))
     }
-    ServerTimezone::LocalOffset(Local::now().offset().to_string())
+
+    fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Self::Offset {
+        let utc = utc.and_utc();
+        let ts = jiff::Timestamp::new(utc.timestamp(), utc.timestamp_subsec_nanos() as i32)
+            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
+        jiff_to_chrono_offset(self.0.to_offset(ts))
+    }
+}
+
+fn ms_to_jiff_timestamp(ms: i64) -> jiff::Timestamp {
+    let secs = ms.div_euclid(1_000);
+    let nanos = (ms.rem_euclid(1_000) * 1_000_000) as i32;
+    jiff::Timestamp::new(secs, nanos).unwrap_or(jiff::Timestamp::UNIX_EPOCH)
+}
+
+fn naive_to_jiff_datetime(local: &NaiveDateTime) -> Option<jiff::civil::DateTime> {
+    let year = i16::try_from(local.year()).ok()?;
+    jiff::civil::DateTime::new(
+        year,
+        local.month() as i8,
+        local.day() as i8,
+        local.hour() as i8,
+        local.minute() as i8,
+        local.second().min(59) as i8,
+        local.nanosecond().min(999_999_999) as i32,
+    )
+    .ok()
+}
+
+fn jiff_to_chrono_offset(offset: jiff::tz::Offset) -> FixedOffset {
+    FixedOffset::east_opt(offset.seconds()).expect("jiff offset within chrono FixedOffset range")
+}
+
+fn format_utc_offset_seconds(secs: i32) -> String {
+    FixedOffset::east_opt(secs)
+        .map(|offset| offset.to_string())
+        .unwrap_or_else(|| "+00:00".to_string())
+}
+
+pub(crate) fn resolve_server_timezone(tz_env: Option<&str>) -> ServerTimezone {
+    if let Some(raw) = tz_env {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return ServerTimezone(jiff::tz::TimeZone::UTC);
+        }
+        let cleaned = trimmed.strip_prefix(':').unwrap_or(trimmed);
+        if let Ok(tz) = jiff::tz::TimeZone::get(cleaned) {
+            return ServerTimezone(tz);
+        }
+        if let Some((_, after)) = cleaned.rsplit_once("zoneinfo/")
+            && let Ok(tz) = jiff::tz::TimeZone::get(after)
+        {
+            return ServerTimezone(tz);
+        }
+        if cleaned.starts_with('/')
+            && let Ok(bytes) = fs::read(cleaned)
+            && let Ok(tz) = jiff::tz::TimeZone::tzif("", &bytes)
+        {
+            return ServerTimezone(tz);
+        }
+        if let Ok(tz) = jiff::tz::TimeZone::posix(cleaned) {
+            return ServerTimezone(tz);
+        }
+    }
+    ServerTimezone(jiff::tz::TimeZone::system())
 }
 
 pub(crate) struct Scheduler {
@@ -491,6 +558,7 @@ impl Scheduler {
                             status: ScheduleRunStatus::Skipped,
                             scheduled_at: due_ms,
                             started_at: None,
+                            utc_offset_seconds: Some(tz.offset_seconds_at(due_ms)),
                             completed_at: Some(now),
                             missed_until: None,
                             missed_count: None,
@@ -508,6 +576,7 @@ impl Scheduler {
                             status: ScheduleRunStatus::Running,
                             scheduled_at: due_ms,
                             started_at: Some(now),
+                            utc_offset_seconds: Some(tz.offset_seconds_at(now)),
                             completed_at: None,
                             missed_until: None,
                             missed_count: None,
@@ -1113,6 +1182,7 @@ fn missed_run(
         status: ScheduleRunStatus::Missed,
         scheduled_at: first_ms,
         started_at: None,
+        utc_offset_seconds: Some(tz.offset_seconds_at(first_ms)),
         completed_at: Some(detected_at_ms),
         missed_until: Some(last_ms),
         missed_count: Some(count),
@@ -1341,14 +1411,19 @@ pub(super) async fn list(
     let now = app.schedules.now_ms();
     let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
-    let data = guard
+    let data: Vec<Schedule> = guard
         .data
         .schedules
         .iter()
         .map(|s| s.to_public(now, &tz))
         .collect();
+    let ref_ms = data
+        .iter()
+        .filter_map(|s| s.next_run_at)
+        .min()
+        .unwrap_or(now);
     Ok(Json(ScheduleListResponse {
-        timezone: tz.name(),
+        timezone: tz.name_at(ref_ms),
         data,
     }))
 }
@@ -1367,9 +1442,11 @@ pub(super) async fn read(
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
+    let public = schedule.to_public(now, &tz);
+    let ref_ms = public.next_run_at.unwrap_or(now);
     Ok(Json(ScheduleResponse {
-        timezone: tz.name(),
-        schedule: schedule.to_public(now, &tz),
+        timezone: tz.name_at(ref_ms),
+        schedule: public,
     }))
 }
 
@@ -1426,8 +1503,9 @@ pub(super) async fn create(
         guard.data.schedules.push(stored);
     }
     app.schedules.persist(&app).await?;
+    let ref_ms = public.next_run_at.unwrap_or(now);
     Ok(Json(ScheduleResponse {
-        timezone: tz.name(),
+        timezone: tz.name_at(ref_ms),
         schedule: public,
     }))
 }
@@ -1524,8 +1602,9 @@ pub(super) async fn update(
         *slot = next;
     }
     app.schedules.persist(&app).await?;
+    let ref_ms = public.next_run_at.unwrap_or(now);
     Ok(Json(ScheduleResponse {
-        timezone: tz.name(),
+        timezone: tz.name_at(ref_ms),
         schedule: public,
     }))
 }
@@ -1590,8 +1669,9 @@ async fn set_paused(
         slot.to_public(now, &tz)
     };
     app.schedules.persist(app).await?;
+    let ref_ms = public.next_run_at.unwrap_or(now);
     Ok(Json(ScheduleResponse {
-        timezone: tz.name(),
+        timezone: tz.name_at(ref_ms),
         schedule: public,
     }))
 }
@@ -1634,6 +1714,7 @@ pub(super) async fn run_now(
         // Validate directory trust before reserving a run so an untrusted directory fails cleanly.
         validate_schedule_cwd(&app.home, &schedule.cwd).await?;
         let now = app.schedules.now_ms();
+        let tz = app.schedules.timezone();
         let run = ScheduleRun {
             id: new_run_id(),
             schedule_id: schedule.id.clone(),
@@ -1642,6 +1723,7 @@ pub(super) async fn run_now(
             status: ScheduleRunStatus::Running,
             scheduled_at: now,
             started_at: Some(now),
+            utc_offset_seconds: Some(tz.offset_seconds_at(now)),
             completed_at: None,
             missed_until: None,
             missed_count: None,
@@ -1701,18 +1783,30 @@ async fn list_runs(
 ) -> Result<Json<ScheduleRunListResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let limit = limit.unwrap_or(DEFAULT_RUNS_LIMIT).min(MAX_STORED_RUNS);
+    let now = app.schedules.now_ms();
     let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
-    let data = guard
+    let data: Vec<ScheduleRun> = guard
         .data
         .runs
         .iter()
         .filter(|run| schedule_id.is_none_or(|id| run.schedule_id == id))
         .take(limit)
         .cloned()
+        .map(|mut run| {
+            if run.utc_offset_seconds.is_none() {
+                let ts = run.started_at.unwrap_or(run.scheduled_at);
+                run.utc_offset_seconds = Some(tz.offset_seconds_at(ts));
+            }
+            run
+        })
         .collect();
+    let ref_ms = data
+        .first()
+        .map(|run| run.started_at.unwrap_or(run.scheduled_at))
+        .unwrap_or(now);
     Ok(Json(ScheduleRunListResponse {
-        timezone: tz.name(),
+        timezone: tz.name_at(ref_ms),
         data,
     }))
 }

@@ -1008,6 +1008,7 @@ async fn history_cap_preserves_active_waiting_run_and_prevents_overlap() {
                 status: ScheduleRunStatus::Skipped,
                 scheduled_at: ts,
                 started_at: None,
+                utc_offset_seconds: None,
                 completed_at: Some(ts + 1_000),
                 missed_until: None,
                 missed_count: None,
@@ -1474,22 +1475,38 @@ async fn unattended_session_releases_after_run_and_reopens_while_attached_client
     fixture.close().await;
 }
 
-// Rework item 12 (server side): server timezone resolution respects TZ over system IANA
-// and guarantees cron evaluation and the reported `timezone` name always match.
+// Rework item 12 / Re-review item 3 (server side): server timezone reads the host
+// system timezone database via `jiff` (no bundled rules), respects `TZ`, matches
+// target-date DST rules (including 2026f `America/Vancouver`), and evaluates
+// fixed-offset fallbacks at the target date rather than `now`.
 #[tokio::test]
 async fn server_timezone_matches_calculation_and_reported_name() {
     assert_eq!(
-        schedules::resolve_server_timezone(Some("UTC"), Some("Asia/Shanghai")),
-        schedules::ServerTimezone::Iana(chrono_tz::UTC)
+        schedules::resolve_server_timezone(Some("UTC")).name_at(0),
+        "UTC"
     );
     assert_eq!(
-        schedules::resolve_server_timezone(Some(":America/New_York"), Some("Asia/Shanghai")),
-        schedules::ServerTimezone::Iana(chrono_tz::America::New_York)
+        schedules::resolve_server_timezone(Some(":America/New_York")).name_at(0),
+        "America/New_York"
     );
     assert_eq!(
-        schedules::resolve_server_timezone(None, Some("Asia/Shanghai")),
-        schedules::ServerTimezone::Iana(chrono_tz::Asia::Shanghai)
+        schedules::resolve_server_timezone(Some("America/Vancouver")).name_at(0),
+        "America/Vancouver"
     );
+
+    // Fixed-offset fallback for POSIX rules (no IANA name) must use the target date's offset:
+    // EST5EDT is UTC-04:00 in July and UTC-05:00 in December.
+    let posix = schedules::resolve_server_timezone(Some("EST5EDT,M3.2.0,M11.1.0"));
+    let july_ms = chrono::DateTime::parse_from_rfc3339("2026-07-15T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let dec_ms = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(posix.name_at(july_ms), "-04:00");
+    assert_eq!(posix.offset_seconds_at(july_ms), -4 * 3600);
+    assert_eq!(posix.name_at(dec_ms), "-05:00");
+    assert_eq!(posix.offset_seconds_at(dec_ms), -5 * 3600);
 
     // Same UTC instant: 2026-12-10T00:00:00Z.
     let utc_midnight = chrono::DateTime::parse_from_rfc3339("2026-12-10T00:00:00Z")
@@ -1499,13 +1516,19 @@ async fn server_timezone_matches_calculation_and_reported_name() {
     let shanghai = ScheduleFixture::new_with_tz(
         json!({}),
         utc_midnight,
-        schedules::ServerTimezone::Iana(chrono_tz::Asia::Shanghai),
+        schedules::ServerTimezone::from_iana("Asia/Shanghai"),
     )
     .await;
     let ny = ScheduleFixture::new_with_tz(
         json!({}),
         utc_midnight,
-        schedules::ServerTimezone::Iana(chrono_tz::America::New_York),
+        schedules::ServerTimezone::from_iana("America/New_York"),
+    )
+    .await;
+    let vancouver = ScheduleFixture::new_with_tz(
+        json!({}),
+        utc_midnight,
+        schedules::ServerTimezone::from_iana("America/Vancouver"),
     )
     .await;
 
@@ -1536,6 +1559,10 @@ async fn server_timezone_matches_calculation_and_reported_name() {
                 .timestamp_millis()
         )
     );
+    assert_eq!(
+        sh_created.schedule.next_run_utc_offset_seconds,
+        Some(8 * 3600)
+    );
 
     let ny_created: ScheduleResponse = ny
         .client
@@ -1564,7 +1591,46 @@ async fn server_timezone_matches_calculation_and_reported_name() {
                 .timestamp_millis()
         )
     );
+    assert_eq!(
+        ny_created.schedule.next_run_utc_offset_seconds,
+        Some(-5 * 3600)
+    );
+
+    let van_created: ScheduleResponse = vancouver
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Morning",
+            "cwd": vancouver.project(),
+            "prompt": "Check",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(van_created.timezone, "America/Vancouver");
+    // Verify against the host system tzdb for 2026-12-10 09:00 America/Vancouver
+    // (on tzdata 2026f+ permanent DST: -07:00 => 16:00Z, never stale bundled 2025b rules).
+    let van_tz = jiff::tz::TimeZone::get("America/Vancouver").unwrap();
+    let expected_van_ts = van_tz
+        .to_ambiguous_timestamp(jiff::civil::date(2026, 12, 10).at(9, 0, 0, 0))
+        .compatible()
+        .unwrap();
+    assert_eq!(
+        van_created.schedule.next_run_at,
+        Some(expected_van_ts.as_millisecond())
+    );
+    assert_eq!(
+        van_created.schedule.next_run_utc_offset_seconds,
+        Some(van_tz.to_offset(expected_van_ts).seconds())
+    );
 
     shanghai.close().await;
     ny.close().await;
+    vancouver.close().await;
 }

@@ -13,6 +13,11 @@ scheduledAt: number,
  */
 startedAt?: number,
 /**
+ * Server UTC offset in seconds at `started_at.unwrap_or(scheduled_at)` (east
+ * of UTC), evaluated with the server's system timezone database.
+ */
+utcOffsetSeconds?: number,
+/**
  * Completion/recording time (Unix ms); absent while running or waiting approval.
  */
 completedAt?: number,

@@ -9023,7 +9023,15 @@
             "null"
           ],
           "format": "int64",
-          "description": "Next upcoming run time in Unix milliseconds (local timezone); None when paused."
+          "description": "Next upcoming run time in Unix milliseconds; None when paused."
+        },
+        "nextRunUtcOffsetSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "description": "Server UTC offset in seconds at `next_run_at` (east of UTC), evaluated\nwith the server's system timezone database for that target date."
         },
         "createdAt": {
           "type": "integer",
@@ -9180,6 +9188,14 @@
           ],
           "format": "int64",
           "description": "Actual start time (Unix ms); absent for skipped or missed runs."
+        },
+        "utcOffsetSeconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int32",
+          "description": "Server UTC offset in seconds at `started_at.unwrap_or(scheduled_at)` (east\nof UTC), evaluated with the server's system timezone database."
         },
         "completedAt": {
           "type": [
