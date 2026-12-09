@@ -969,15 +969,27 @@ where
                     ui.app_mut().show_memories(result);
                 }
                 Some(Action::OpenScheduleForm(prefill)) => {
-                    match chat.client.ensure_schedules_feature().await {
-                        Ok(()) => ui.app_mut().open_schedule_form(&prefill),
-                        Err(error) => ui.app_mut().warning(&error.to_string()),
+                    match chat.client.list_schedules().await {
+                        Ok(schedules) => {
+                            let sample_offset = schedules
+                                .data
+                                .iter()
+                                .find_map(|s| s.next_run_utc_offset_seconds);
+                            ui.app_mut().open_schedule_form_with_timezone(
+                                &prefill,
+                                schedules.timezone,
+                                sample_offset,
+                            );
+                        }
+                        Err(error) => ui.app_mut().warning(&schedule_error_message(&error)),
                     }
                 }
                 Some(Action::CreateSchedule(params)) => {
                     match chat.client.create_schedule(&params).await {
                         Ok(response) => ui.app_mut().schedule_created(&response),
-                        Err(error) => ui.app_mut().show_schedule_form_error(&error.to_string()),
+                        Err(error) => ui
+                            .app_mut()
+                            .show_schedule_form_error(&schedule_error_message(&error)),
                     }
                 }
                 Some(Action::UpdateSchedule {
@@ -996,7 +1008,9 @@ where
                             ui.app_mut().schedule_created(&response);
                         }
                     }
-                    Err(error) => ui.app_mut().show_schedule_form_error(&error.to_string()),
+                    Err(error) => ui
+                        .app_mut()
+                        .show_schedule_form_error(&schedule_error_message(&error)),
                 },
                 Some(Action::Schedules) => {
                     let loaded = load_schedules(&chat.client).await;
@@ -1019,7 +1033,8 @@ where
                         }
                         Err(error) => {
                             let loaded = load_schedules(&chat.client).await;
-                            ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                            ui.app_mut()
+                                .show_schedules(loaded, Some(schedule_error_message(&error)));
                         }
                     }
                 }
@@ -1033,7 +1048,8 @@ where
                     }
                     Err(error) => {
                         let loaded = load_schedules(&chat.client).await;
-                        ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                        ui.app_mut()
+                            .show_schedules(loaded, Some(schedule_error_message(&error)));
                     }
                 },
                 Some(Action::DeleteSchedule(id)) => match chat.client.delete_schedule(&id).await {
@@ -1044,7 +1060,8 @@ where
                     }
                     Err(error) => {
                         let loaded = load_schedules(&chat.client).await;
-                        ui.app_mut().show_schedules(loaded, Some(error.to_string()));
+                        ui.app_mut()
+                            .show_schedules(loaded, Some(schedule_error_message(&error)));
                     }
                 },
                 Some(Action::OpenScheduledSession(session_id)) => {
@@ -3331,6 +3348,13 @@ fn terminal_input_open(tty: BorrowedFd<'_>, wait_ms: i32) -> io::Result<bool> {
         }
     }
     Ok(poll.revents & (nix::libc::POLLHUP | nix::libc::POLLERR | nix::libc::POLLNVAL) == 0)
+}
+
+fn schedule_error_message(error: &ClientError) -> String {
+    match error {
+        ClientError::Server { message, .. } => message.clone(),
+        other => other.to_string(),
+    }
 }
 
 async fn load_schedules(

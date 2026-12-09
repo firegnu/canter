@@ -2882,11 +2882,33 @@ impl App {
 
     /// `/schedule [prompt]`: open the form pre-filled from the current session.
     pub fn open_schedule_form(&mut self, prefill_prompt: &str) {
-        let form = crate::schedules::Form::new_from_session(&self.snapshot, prefill_prompt);
+        self.open_schedule_form_with_timezone(prefill_prompt, String::new(), None);
+    }
+
+    /// `/schedule [prompt]`: open the form with the server's timezone for `once` resolution.
+    pub fn open_schedule_form_with_timezone(
+        &mut self,
+        prefill_prompt: &str,
+        server_timezone: String,
+        server_offset_seconds: Option<i32>,
+    ) {
+        let form = crate::schedules::Form::new_from_session_with_tz(
+            &self.snapshot,
+            prefill_prompt,
+            server_timezone,
+            server_offset_seconds,
+        );
         let report = form.report(self.home.as_deref());
         self.open_report(report);
         self.schedules = None;
         self.schedule_form = Some((self.choosers, form));
+    }
+
+    #[doc(hidden)]
+    pub fn set_schedule_form_clock(&mut self, now_ms: i64) {
+        if let Some((_, form)) = self.schedule_form.as_mut() {
+            form.clock_override_ms = Some(now_ms);
+        }
     }
 
     /// Server rejected a create/edit submission: keep the form open with the error shown.
@@ -3038,7 +3060,17 @@ impl App {
                     }
                     KeyCode::Char('e') => {
                         if let Some(task) = view.selected_task().cloned() {
-                            let form = crate::schedules::Form::from_schedule(&task);
+                            let tz = view.schedules.timezone.clone();
+                            let fallback_offset = view
+                                .schedules
+                                .data
+                                .iter()
+                                .find_map(|s| s.next_run_utc_offset_seconds)
+                                .or_else(|| {
+                                    view.runs.data.iter().find_map(|r| r.utc_offset_seconds)
+                                });
+                            let form =
+                                crate::schedules::Form::from_schedule(&task, &tz, fallback_offset);
                             let report = form.report(self.home.as_deref());
                             self.open_report(report);
                             self.schedule_form = Some((self.choosers, form));
@@ -3056,7 +3088,17 @@ impl App {
                     }
                     KeyCode::Enter => {
                         if let Some(task) = view.selected_task().cloned() {
-                            let form = crate::schedules::Form::from_schedule(&task);
+                            let tz = view.schedules.timezone.clone();
+                            let fallback_offset = view
+                                .schedules
+                                .data
+                                .iter()
+                                .find_map(|s| s.next_run_utc_offset_seconds)
+                                .or_else(|| {
+                                    view.runs.data.iter().find_map(|r| r.utc_offset_seconds)
+                                });
+                            let form =
+                                crate::schedules::Form::from_schedule(&task, &tz, fallback_offset);
                             let report = form.report(self.home.as_deref());
                             self.open_report(report);
                             self.schedule_form = Some((self.choosers, form));

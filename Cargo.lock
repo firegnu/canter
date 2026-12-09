@@ -636,6 +636,7 @@ dependencies = [
  "chrono",
  "crossterm",
  "futures-util",
+ "jiff 1.1.1",
  "nix",
  "pulldown-cmark",
  "ratatui",

@@ -168,11 +168,19 @@ impl ServerTimezone {
     }
 
     pub(crate) fn next_occurrence_ms(&self, spec: &ScheduleSpec, after_ms: i64) -> Option<i64> {
-        let cron = parse_cron(spec).ok()?;
-        let start = self.zoned_at(after_ms);
-        cron.find_next_occurrence(&start, false)
-            .ok()
-            .map(|next| next.timestamp().as_millisecond())
+        match spec {
+            ScheduleSpec::Once { at } => Some(*at),
+            ScheduleSpec::Unknown => None,
+            ScheduleSpec::Daily { .. }
+            | ScheduleSpec::Weekly { .. }
+            | ScheduleSpec::Cron { .. } => {
+                let cron = parse_cron(spec).ok()?;
+                let start = self.zoned_at(after_ms);
+                cron.find_next_occurrence(&start, false)
+                    .ok()
+                    .map(|next| next.timestamp().as_millisecond())
+            }
+        }
     }
 
     /// Find `(first_ms, last_ms, count)` of occurrences strictly in `(after_ms, up_to_ms]`,
@@ -184,6 +192,9 @@ impl ServerTimezone {
         up_to_ms: i64,
     ) -> Option<(i64, i64, u32)> {
         if up_to_ms <= after_ms {
+            return None;
+        }
+        if matches!(spec, ScheduleSpec::Once { .. } | ScheduleSpec::Unknown) {
             return None;
         }
         let cron = parse_cron(spec).ok()?;
@@ -419,13 +430,59 @@ impl Scheduler {
             }
         }
         let tz = self.timezone();
-        let should_persist = {
+        let (to_launch, should_persist) = {
             let mut guard = self.state.lock().await;
             let mut dirty = interrupted_any;
             let mut new_runs = Vec::new();
+            let mut to_launch = Vec::new();
             for schedule in &mut guard.data.schedules {
                 if schedule.paused {
                     continue;
+                }
+                match schedule.schedule {
+                    ScheduleSpec::Unknown => {
+                        if schedule.last_checked_at != now {
+                            schedule.last_checked_at = now;
+                            dirty = true;
+                        }
+                        continue;
+                    }
+                    ScheduleSpec::Once { at } => {
+                        if at <= now {
+                            let reason = (now > at).then(|| {
+                                "Ran late: server was not running at the scheduled time".into()
+                            });
+                            let run = ScheduleRun {
+                                id: new_run_id(),
+                                schedule_id: schedule.id.clone(),
+                                schedule_name: schedule.name.clone(),
+                                trigger: ScheduleTrigger::Scheduled,
+                                status: ScheduleRunStatus::Running,
+                                scheduled_at: at,
+                                started_at: Some(now),
+                                utc_offset_seconds: Some(tz.offset_seconds_at(now)),
+                                completed_at: None,
+                                missed_until: None,
+                                missed_count: None,
+                                session_id: None,
+                                reason,
+                                cost: None,
+                            };
+                            schedule.paused = true;
+                            schedule.updated_at = now;
+                            schedule.last_checked_at = now;
+                            new_runs.push(run.clone());
+                            to_launch.push((schedule.clone(), run));
+                            dirty = true;
+                        } else if schedule.last_checked_at != now {
+                            schedule.last_checked_at = now;
+                            dirty = true;
+                        }
+                        continue;
+                    }
+                    ScheduleSpec::Daily { .. }
+                    | ScheduleSpec::Weekly { .. }
+                    | ScheduleSpec::Cron { .. } => {}
                 }
                 if now < schedule.last_checked_at {
                     schedule.last_checked_at = now;
@@ -448,16 +505,20 @@ impl Scheduler {
             }
             trim_runs(&mut guard.data.runs);
             let has_data = !guard.data.schedules.is_empty() || !guard.data.runs.is_empty();
-            if dirty || (has_data && guard.data.last_tick_at != Some(now)) {
+            let should_persist = if dirty || (has_data && guard.data.last_tick_at != Some(now)) {
                 guard.data.last_tick_at = Some(now);
                 guard.last_persisted_tick_ms = Some(now);
                 true
             } else {
                 false
-            }
+            };
+            (to_launch, should_persist)
         };
         if should_persist {
             self.persist(app).await?;
+        }
+        for (schedule, run) in to_launch {
+            let _ = self.launch_reserved_run(app, schedule, run).await;
         }
         Ok(())
     }
@@ -497,6 +558,67 @@ impl Scheduler {
             for schedule in &mut guard.data.schedules {
                 if schedule.paused {
                     continue;
+                }
+                match schedule.schedule {
+                    ScheduleSpec::Unknown => {
+                        schedule.last_checked_at = now;
+                        continue;
+                    }
+                    ScheduleSpec::Once { at } => {
+                        if at <= now {
+                            if active_schedules.iter().any(|(id, _)| id == &schedule.id) {
+                                // Wait for the active run (e.g. manual Run Now or waiting approval)
+                                // to finish instead of skipping.
+                                if now > schedule.last_checked_at {
+                                    schedule.last_checked_at = now;
+                                }
+                            } else {
+                                let late_reason = if now.saturating_sub(at) > FIRE_GRACE_MS {
+                                    if schedule.last_checked_at < at {
+                                        Some(
+                                            "Ran late: server was not running at the scheduled time"
+                                                .into(),
+                                        )
+                                    } else {
+                                        Some("Ran late: waited for previous run to finish".into())
+                                    }
+                                } else {
+                                    None
+                                };
+                                let run = ScheduleRun {
+                                    id: new_run_id(),
+                                    schedule_id: schedule.id.clone(),
+                                    schedule_name: schedule.name.clone(),
+                                    trigger: ScheduleTrigger::Scheduled,
+                                    status: ScheduleRunStatus::Running,
+                                    scheduled_at: at,
+                                    started_at: Some(now),
+                                    utc_offset_seconds: Some(tz.offset_seconds_at(now)),
+                                    completed_at: None,
+                                    missed_until: None,
+                                    missed_count: None,
+                                    session_id: None,
+                                    reason: late_reason,
+                                    cost: None,
+                                };
+                                schedule.paused = true;
+                                schedule.updated_at = now;
+                                schedule.last_checked_at = now;
+                                new_runs.push(run.clone());
+                                to_launch.push((schedule.clone(), run));
+                                dirty = true;
+                            }
+                        } else {
+                            if now < schedule.last_checked_at {
+                                dirty = true;
+                            }
+                            schedule.last_checked_at = now;
+                        }
+                        continue;
+                    }
+                    ScheduleSpec::Daily { .. }
+                    | ScheduleSpec::Weekly { .. }
+                    | ScheduleSpec::Cron { .. } => {}
                 }
                 if now < schedule.last_checked_at {
                     // System clock moved backwards; reset watermark without firing or marking missed.
@@ -722,19 +844,102 @@ impl Scheduler {
         run_id: &str,
         update: impl FnOnce(&mut ScheduleRun) -> bool,
     ) {
-        let changed = {
+        let (changed, finished_schedule_id) = {
             let mut guard = self.state.lock().await;
             let Some(entry) = guard.data.runs.iter_mut().find(|r| r.id == run_id) else {
                 return;
             };
+            let was_terminal = is_terminal(entry.status);
             let changed = update(entry);
-            if changed && is_terminal(entry.status) {
+            let finished = if changed && !was_terminal && is_terminal(entry.status) {
+                let schedule_id = entry.schedule_id.clone();
                 trim_runs(&mut guard.data.runs);
-            }
-            changed
+                Some(schedule_id)
+            } else {
+                None
+            };
+            (changed, finished)
         };
         if changed {
             let _ = self.persist(app).await;
+        }
+        if let Some(schedule_id) = finished_schedule_id {
+            self.trigger_due_once_for_schedule(app, &schedule_id).await;
+        }
+    }
+
+    /// If a one-shot schedule was waiting for an active run to finish and is already due,
+    /// launch it immediately now that the active run has reached a terminal state.
+    async fn trigger_due_once_for_schedule(&self, app: &Arc<App>, schedule_id: &str) {
+        if *app.draining.read().await {
+            return;
+        }
+        let now = self.now_ms();
+        let tz = self.timezone();
+        let launch = {
+            let mut guard = self.state.lock().await;
+            let still_active = guard.data.runs.iter().any(|run| {
+                run.schedule_id == schedule_id
+                    && matches!(
+                        run.status,
+                        ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
+                    )
+            });
+            if still_active {
+                return;
+            }
+            let Some(schedule) = guard
+                .data
+                .schedules
+                .iter_mut()
+                .find(|s| s.id == schedule_id)
+            else {
+                return;
+            };
+            if schedule.paused {
+                return;
+            }
+            let ScheduleSpec::Once { at } = schedule.schedule else {
+                return;
+            };
+            if at > now {
+                return;
+            }
+            let late_reason = if now.saturating_sub(at) > FIRE_GRACE_MS {
+                Some("Ran late: waited for previous run to finish".into())
+            } else {
+                None
+            };
+            let run = ScheduleRun {
+                id: new_run_id(),
+                schedule_id: schedule.id.clone(),
+                schedule_name: schedule.name.clone(),
+                trigger: ScheduleTrigger::Scheduled,
+                status: ScheduleRunStatus::Running,
+                scheduled_at: at,
+                started_at: Some(now),
+                utc_offset_seconds: Some(tz.offset_seconds_at(now)),
+                completed_at: None,
+                missed_until: None,
+                missed_count: None,
+                session_id: None,
+                reason: late_reason,
+                cost: None,
+            };
+            schedule.paused = true;
+            schedule.updated_at = now;
+            schedule.last_checked_at = now;
+            let cloned = schedule.clone();
+            push_run(&mut guard.data.runs, run.clone());
+            guard.data.last_tick_at = Some(now);
+            guard.last_persisted_tick_ms = Some(now);
+            Some((cloned, run))
+        };
+        if let Some((schedule, run)) = launch {
+            if let Err(error) = self.persist(app).await {
+                eprintln!("Warning: could not save schedules: {}", error.0.message);
+            }
+            let _ = self.launch_reserved_run(app, schedule, run).await;
         }
     }
 }
@@ -969,7 +1174,9 @@ fn spawn_run_watcher(
                             if final_cost.is_some() {
                                 run.cost = final_cost;
                             }
-                            run.reason = reason;
+                            if reason.is_some() {
+                                run.reason = reason;
+                            }
                             true
                         })
                         .await;
@@ -1040,7 +1247,9 @@ async fn finalize_run_from_snapshot(
             if cost.is_some() {
                 run.cost = cost;
             }
-            run.reason = reason;
+            if reason.is_some() {
+                run.reason = reason;
+            }
             true
         })
         .await;
@@ -1408,7 +1617,26 @@ pub(super) async fn create(
         .schedule
         .normalize()
         .map_err(|error| ApiError::new(ErrorCode::InvalidRequest, &error))?;
-    parse_cron(&spec)?;
+    let now = app.schedules.now_ms();
+    match spec {
+        ScheduleSpec::Once { at } => {
+            if at <= now {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "scheduled time is in the past",
+                ));
+            }
+        }
+        ScheduleSpec::Unknown => {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "unknown schedule kind",
+            ));
+        }
+        ScheduleSpec::Daily { .. } | ScheduleSpec::Weekly { .. } | ScheduleSpec::Cron { .. } => {
+            parse_cron(&spec)?;
+        }
+    }
     let approval_policy = params.approval_policy.unwrap_or(PermissionMode::AutoReview);
     if approval_policy == PermissionMode::Unknown {
         return Err(ApiError::new(
@@ -1423,7 +1651,6 @@ pub(super) async fn create(
     validate_model_and_effort(&app, model.as_deref(), params.reasoning_effort).await?;
     validate_schedule_cwd(&app.home, &params.cwd).await?;
 
-    let now = app.schedules.now_ms();
     let tz = app.schedules.timezone();
     let stored = StoredSchedule {
         id: new_schedule_id(),
@@ -1488,12 +1715,35 @@ pub(super) async fn update(
         validate_schedule_cwd(&app.home, &cwd).await?;
         next.cwd = cwd;
     }
+    let now = app.schedules.now_ms();
     let mut schedule_changed = false;
+    let mut updated_to_future_once = false;
     if let Some(spec) = params.schedule {
         let normalized = spec
             .normalize()
             .map_err(|error| ApiError::new(ErrorCode::InvalidRequest, &error))?;
-        parse_cron(&normalized)?;
+        match normalized {
+            ScheduleSpec::Once { at } => {
+                if at <= now {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidRequest,
+                        "scheduled time is in the past",
+                    ));
+                }
+                updated_to_future_once = true;
+            }
+            ScheduleSpec::Unknown => {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "unknown schedule kind",
+                ));
+            }
+            ScheduleSpec::Daily { .. }
+            | ScheduleSpec::Weekly { .. }
+            | ScheduleSpec::Cron { .. } => {
+                parse_cron(&normalized)?;
+            }
+        }
         if normalized != next.schedule {
             schedule_changed = true;
             next.schedule = normalized;
@@ -1521,12 +1771,20 @@ pub(super) async fn update(
     let mut resumed = false;
     if let Some(paused) = params.paused {
         if existing.paused && !paused {
+            if matches!(next.schedule, ScheduleSpec::Once { at } if at <= now) {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidRequest,
+                    "scheduled time has passed; edit the time first",
+                ));
+            }
             resumed = true;
         }
         next.paused = paused;
+    } else if updated_to_future_once && next.paused {
+        next.paused = false;
+        resumed = true;
     }
 
-    let now = app.schedules.now_ms();
     let tz = app.schedules.timezone();
     next.updated_at = now;
     if schedule_changed || resumed {
@@ -1601,6 +1859,13 @@ async fn set_paused(
             .iter_mut()
             .find(|s| s.id == id)
             .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?;
+        if !paused && slot.paused && matches!(slot.schedule, ScheduleSpec::Once { at } if at <= now)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "scheduled time has passed; edit the time first",
+            ));
+        }
         if slot.paused != paused {
             slot.paused = paused;
             slot.updated_at = now;

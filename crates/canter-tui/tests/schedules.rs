@@ -402,3 +402,220 @@ fn schedules_display_converts_timestamps_to_server_timezone() {
         );
     }
 }
+
+#[test]
+fn schedule_form_supports_in_and_once_with_server_timezone() {
+    use canter_protocol::{OnceTime, ScheduleInput};
+    use canter_tui::schedules::resolve_schedule_input;
+
+    // 2026-12-09 23:00:00Z == 2026-12-09 18:00 America/New_York (-05:00)
+    let now_ms = 1_796_857_200_000i64;
+    let mut snapshot = SessionSnapshot::empty("s1");
+    snapshot.settings.cwd = "/work/repo".into();
+    snapshot.settings.model = "deepseek-flash".into();
+
+    let mut ui = Ui::new(TestBackend::new(110, 35), App::new(snapshot, None, 0)).unwrap();
+    ui.draw(1000).unwrap();
+
+    // Open form with America/New_York server timezone and deterministic clock.
+    ui.app_mut().open_schedule_form_with_timezone(
+        "Ping CI",
+        "America/New_York".into(),
+        Some(-5 * 3600),
+    );
+    ui.app_mut().set_schedule_form_clock(now_ms);
+    ui.draw(1000).unwrap();
+    let shown = text(&ui);
+    assert!(shown.contains("in 30m"), "{shown}");
+    assert!(shown.contains("once 18:30"), "{shown}");
+    assert!(shown.contains("once 2026-12-10 09:00"), "{shown}");
+
+    // Submit `in 30m` -> ScheduleSpec::Once { at: now_ms + 30m }.
+    type_str(&mut ui, "in 30m");
+    let action = key(&mut ui, KeyCode::Enter);
+    assert_eq!(
+        action,
+        Some(Action::CreateSchedule(ScheduleCreateParams {
+            name: None,
+            cwd: "/work/repo".into(),
+            prompt: "Ping CI".into(),
+            schedule: ScheduleSpec::Once {
+                at: now_ms + 30 * 60_000,
+            },
+            model: Some("deepseek-flash".into()),
+            reasoning_effort: Some(ReasoningEffort::High),
+            approval_policy: Some(PermissionMode::AutoReview),
+            paused: false,
+        }))
+    );
+
+    // `once 18:30` at 18:00 NY -> same day 18:30 NY (now_ms + 30m).
+    ui.app_mut().open_schedule_form_with_timezone(
+        "Evening check",
+        "America/New_York".into(),
+        Some(-5 * 3600),
+    );
+    ui.app_mut().set_schedule_form_clock(now_ms);
+    ui.draw(1000).unwrap();
+    type_str(&mut ui, "once 18:30");
+    let action = key(&mut ui, KeyCode::Enter);
+    assert!(matches!(
+        action,
+        Some(Action::CreateSchedule(ref params))
+            if params.schedule == ScheduleSpec::Once { at: now_ms + 30 * 60_000 }
+    ));
+
+    // `once 17:30` at 18:00 NY -> rolls to next day 17:30 NY (+23h30m).
+    let next_day_1730 = resolve_schedule_input(
+        &ScheduleInput::Once(OnceTime::Time {
+            hour: 17,
+            minute: 30,
+        }),
+        now_ms,
+        "America/New_York",
+        Some(-5 * 3600),
+    )
+    .unwrap();
+    assert_eq!(
+        next_day_1730,
+        ScheduleSpec::Once {
+            at: now_ms + (23 * 60 + 30) * 60_000,
+        }
+    );
+
+    // `once 2026-12-10 09:00` in Asia/Shanghai (+08:00) -> 2026-12-10 01:00:00Z.
+    ui.app_mut().open_schedule_form_with_timezone(
+        "Morning deploy",
+        "Asia/Shanghai".into(),
+        Some(8 * 3600),
+    );
+    ui.app_mut().set_schedule_form_clock(now_ms);
+    ui.draw(1000).unwrap();
+    type_str(&mut ui, "once 2026-12-10 09:00");
+    let action = key(&mut ui, KeyCode::Enter);
+    assert!(matches!(
+        action,
+        Some(Action::CreateSchedule(ref params))
+            if params.schedule == ScheduleSpec::Once { at: 1_796_864_400_000 }
+    ));
+}
+
+#[test]
+fn schedules_list_shows_once_done_unknown_and_resume_error() {
+    // 2026-12-09 18:30 Asia/Shanghai (+08:00) == 2026-12-09 10:30:00Z
+    let done_at = 1_796_812_200_000i64;
+    // 2026-12-10 09:00 Asia/Shanghai (+08:00) == 2026-12-10 01:00:00Z
+    let upcoming_at = 1_796_864_400_000i64;
+
+    let schedules = ScheduleListResponse {
+        timezone: "Asia/Shanghai".into(),
+        data: vec![
+            Schedule {
+                id: "sched-once-active".into(),
+                name: "Upcoming once".into(),
+                cwd: "/work/repo".into(),
+                prompt: "Run tomorrow".into(),
+                schedule: ScheduleSpec::Once { at: upcoming_at },
+                model: None,
+                reasoning_effort: None,
+                approval_policy: PermissionMode::AutoReview,
+                paused: false,
+                next_run_at: Some(upcoming_at),
+                next_run_utc_offset_seconds: Some(8 * 3600),
+                created_at: done_at - 60_000,
+                updated_at: done_at - 60_000,
+            },
+            Schedule {
+                id: "sched-once-done".into(),
+                name: "Finished once".into(),
+                cwd: "/work/repo".into(),
+                prompt: "Already ran".into(),
+                schedule: ScheduleSpec::Once { at: done_at },
+                model: None,
+                reasoning_effort: None,
+                approval_policy: PermissionMode::AutoReview,
+                paused: true,
+                next_run_at: None,
+                next_run_utc_offset_seconds: None,
+                created_at: done_at - 60_000,
+                updated_at: done_at,
+            },
+            Schedule {
+                id: "sched-unknown".into(),
+                name: "Future type".into(),
+                cwd: "/work/repo".into(),
+                prompt: "Keep schedule intact".into(),
+                schedule: ScheduleSpec::Unknown,
+                model: None,
+                reasoning_effort: None,
+                approval_policy: PermissionMode::AutoReview,
+                paused: false,
+                next_run_at: None,
+                next_run_utc_offset_seconds: None,
+                created_at: done_at - 60_000,
+                updated_at: done_at - 60_000,
+            },
+        ],
+    };
+    let runs = ScheduleRunListResponse {
+        timezone: "Asia/Shanghai".into(),
+        data: vec![ScheduleRun {
+            id: "run-done".into(),
+            schedule_id: "sched-once-done".into(),
+            schedule_name: "Finished once".into(),
+            trigger: ScheduleTrigger::Scheduled,
+            status: ScheduleRunStatus::Completed,
+            scheduled_at: done_at,
+            started_at: Some(done_at),
+            utc_offset_seconds: Some(8 * 3600),
+            completed_at: Some(done_at + 5_000),
+            missed_until: None,
+            missed_count: None,
+            session_id: Some("sess-done".into()),
+            reason: None,
+            cost: None,
+        }],
+    };
+
+    let mut ui = Ui::new(
+        TestBackend::new(120, 35),
+        App::new(SessionSnapshot::empty("s1"), None, 0),
+    )
+    .unwrap();
+    ui.app_mut().show_schedules(
+        Ok((schedules, runs)),
+        Some("scheduled time has passed; edit the time first".into()),
+    );
+    ui.draw(1000).unwrap();
+    let shown = text(&ui);
+    for expected in [
+        "scheduled time has passed; edit the time first",
+        "Upcoming once · once 12-10 09:00 · next 12-10 09:00",
+        "Finished once · once 12-09 18:30 · done",
+        "Future type · unknown · no next run",
+    ] {
+        assert!(shown.contains(expected), "missing '{expected}':\n{shown}");
+    }
+
+    // Editing the `unknown` task locks its schedule field and submits `schedule: None`.
+    assert_eq!(key(&mut ui, KeyCode::Down), None); // Finished once
+    assert_eq!(key(&mut ui, KeyCode::Down), None); // Future type
+    assert_eq!(key(&mut ui, KeyCode::Char('e')), None);
+    let edit_shown = text(&ui);
+    assert!(
+        edit_shown.contains("unknown (cannot edit schedule time)"),
+        "{edit_shown}"
+    );
+    let update = key(&mut ui, KeyCode::Enter);
+    assert!(
+        matches!(
+            update,
+            Some(Action::UpdateSchedule {
+                ref id,
+                ref params,
+                ..
+            }) if id == "sched-unknown" && params.schedule.is_none()
+        ),
+        "expected UpdateSchedule with schedule: None for unknown task, got {update:?}"
+    );
+}

@@ -599,6 +599,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         }),
         features: Some(vec![
             "schedules".into(),
+            "scheduleOnce".into(),
             "autoReview".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),

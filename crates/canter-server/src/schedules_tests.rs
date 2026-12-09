@@ -1805,3 +1805,790 @@ async fn dst_cross_season_and_fall_back_fixed_time_fires_once() {
 
     fallback.close().await;
 }
+
+// ---------------------------------------------------------------------------
+// P2-327: One-shot schedules (`once`, `scheduleOnce`, and `unknown` fallback)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn once_create_and_edit_reject_past_time_and_advertise_feature() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    // `/v1/info.features` advertises `"scheduleOnce"`.
+    let info: InfoResponse = fixture
+        .client
+        .get("http://localhost/v1/info")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        info.features
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|f| f == "scheduleOnce")
+    );
+
+    // Creating a `once` schedule with at == now or at < now is rejected with exact message.
+    for bad_at in [start, start - 60_000] {
+        let resp = fixture
+            .client
+            .post("http://localhost/v1/schedules")
+            .json(&json!({
+                "cwd": fixture.project(),
+                "prompt": "Past once",
+                "schedule": { "kind": "once", "at": bad_at }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let err: ErrorResponse = resp.json().await.unwrap();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+        assert_eq!(err.message, "scheduled time is in the past");
+    }
+
+    // Creating a `once` schedule in the future succeeds and reports nextRunAt + offset.
+    let target = start + 30 * 60_000;
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Run in 30m",
+            "name": "Half-hour ping",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(created.schedule.schedule, ScheduleSpec::Once { at: target });
+    assert!(!created.schedule.paused);
+    assert_eq!(created.schedule.next_run_at, Some(target));
+    assert!(created.schedule.next_run_utc_offset_seconds.is_some());
+
+    // Editing to a past or equal time is rejected with the exact message.
+    let edit_resp = fixture
+        .client
+        .patch(format!(
+            "http://localhost/v1/schedules/{}",
+            created.schedule.id
+        ))
+        .json(&json!({
+            "schedule": { "kind": "once", "at": start }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(edit_resp.status(), StatusCode::BAD_REQUEST);
+    let err: ErrorResponse = edit_resp.json().await.unwrap();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+    assert_eq!(err.message, "scheduled time is in the past");
+
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn once_fires_once_auto_pauses_and_manual_run_does_not_cancel_scheduled() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let target = start + 30 * 60_000;
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Check release notes",
+            "name": "One-shot check",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Manual Run Now at T+5m runs and completes without pausing or cancelling the scheduled run.
+    fixture.clock.set(start + 5 * 60_000);
+    fixture.respond(vec![reply("Manual reply", 100, 50)]);
+    let manual: ScheduleRunResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/run"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(manual.run.trigger, ScheduleTrigger::Manual);
+    fixture
+        .wait_for_run(&id, |r| {
+            r.id == manual.run.id && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+
+    let still_active: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!still_active.schedule.paused);
+    assert_eq!(still_active.schedule.next_run_at, Some(target));
+
+    // At T+30m the scheduled run fires once and immediately auto-pauses the task.
+    fixture.clock.set(target);
+    fixture.respond(vec![reply("Scheduled once reply", 120, 60)]);
+    fixture.app.schedules.tick_at(&fixture.app, target).await;
+
+    let scheduled_run = fixture
+        .wait_for_run(&id, |r| {
+            r.trigger == ScheduleTrigger::Scheduled && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+    assert_eq!(scheduled_run.scheduled_at, target);
+    assert_eq!(scheduled_run.started_at, Some(target));
+    assert_eq!(scheduled_run.reason, None);
+    assert!(scheduled_run.session_id.is_some());
+    assert!(scheduled_run.cost.is_some());
+
+    let after: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(after.schedule.paused);
+    assert_eq!(after.schedule.next_run_at, None);
+    assert!(after.schedule.updated_at >= target);
+
+    // Later ticks do NOT trigger another run.
+    fixture.clock.set(target + 60_000);
+    fixture
+        .app
+        .schedules
+        .tick_at(&fixture.app, target + 60_000)
+        .await;
+    fixture.clock.set(target + 3_600_000);
+    fixture
+        .app
+        .schedules
+        .tick_at(&fixture.app, target + 3_600_000)
+        .await;
+
+    let runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scheduled_count = runs
+        .data
+        .iter()
+        .filter(|r| r.trigger == ScheduleTrigger::Scheduled)
+        .count();
+    assert_eq!(
+        scheduled_count, 1,
+        "expected only 1 scheduled run: {runs:?}"
+    );
+
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn once_catches_up_after_downtime_and_sleep_with_scheduled_time_and_reason() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let once_at = start + 30 * 60_000; // 10:30
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    // Create a once schedule at 10:30 AND a daily schedule at 11:00 to confirm recurring still misses.
+    let once_sched: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Catch up once",
+            "name": "Downtime once",
+            "schedule": { "kind": "once", "at": once_at }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let once_id = once_sched.schedule.id.clone();
+
+    let daily_sched: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Daily check",
+            "name": "Daily job",
+            "schedule": { "kind": "daily", "hour": 11, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let daily_id = daily_sched.schedule.id.clone();
+
+    // Part A: Server was stopped across 10:30 and 11:00, restarts 5 hours later at 15:00.
+    let restarted_at = start + 5 * 3_600_000;
+    let fixture = fixture.restart(restarted_at).await;
+    fixture.respond(vec![reply("Late catchup reply", 80, 40)]);
+
+    let late_run = fixture
+        .wait_for_run(&once_id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    assert_eq!(late_run.trigger, ScheduleTrigger::Scheduled);
+    assert_eq!(late_run.scheduled_at, once_at);
+    assert_eq!(late_run.started_at, Some(restarted_at));
+    assert!(
+        late_run
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("Ran late")),
+        "expected late reason, got {:?}",
+        late_run.reason
+    );
+
+    // No `missed` run was recorded for the once schedule, and it is now auto-paused.
+    let once_runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{once_id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(once_runs.data.len(), 1);
+    assert!(
+        once_runs
+            .data
+            .iter()
+            .all(|r| r.status != ScheduleRunStatus::Missed)
+    );
+    let after_once: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{once_id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(after_once.schedule.paused);
+    assert_eq!(after_once.schedule.next_run_at, None);
+
+    // Recurring daily schedule still recorded `missed` and did NOT catch up.
+    let daily_runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{daily_id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(daily_runs.data.len(), 1);
+    assert_eq!(daily_runs.data[0].status, ScheduleRunStatus::Missed);
+
+    // Part B: Machine slept while server stayed running (large tick jump).
+    let sleep_target = restarted_at + 10 * 60_000;
+    let sleep_sched: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Catch up after sleep",
+            "name": "Sleep once",
+            "schedule": { "kind": "once", "at": sleep_target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sleep_id = sleep_sched.schedule.id.clone();
+
+    let wake_at = sleep_target + 3 * 3_600_000;
+    fixture.clock.set(wake_at);
+    fixture.respond(vec![reply("Wake catchup reply", 80, 40)]);
+    fixture.app.schedules.tick_at(&fixture.app, wake_at).await;
+
+    let wake_run = fixture
+        .wait_for_run(&sleep_id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    assert_eq!(wake_run.scheduled_at, sleep_target);
+    assert_eq!(wake_run.started_at, Some(wake_at));
+    assert!(
+        wake_run
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("Ran late")),
+        "expected late reason after sleep, got {:?}",
+        wake_run.reason
+    );
+
+    let sleep_runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{sleep_id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sleep_runs.data.len(), 1);
+
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn once_waits_for_active_run_instead_of_skipping() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let target = start + 10 * 60_000;
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Wait for previous run",
+            "name": "Queued once",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Start a manual run at T+9m and hold its model response so it stays Running past T+10m.
+    fixture.clock.set(start + 9 * 60_000);
+    let manual: ScheduleRunResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/run"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(manual.run.status, ScheduleRunStatus::Running);
+
+    // Tick at T+10m while the manual run is still active: must NOT skip and must NOT pause.
+    fixture.clock.set(target);
+    fixture.app.schedules.tick_at(&fixture.app, target).await;
+
+    let runs_during: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(runs_during.data.len(), 1);
+    assert_eq!(runs_during.data[0].id, manual.run.id);
+    assert!(
+        runs_during
+            .data
+            .iter()
+            .all(|r| r.status != ScheduleRunStatus::Skipped)
+    );
+    let sched_during: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!sched_during.schedule.paused);
+
+    // Advance slightly (still active) and finish the manual run, plus queue the scheduled reply.
+    let finish_ms = target + 20_000;
+    fixture.clock.set(finish_ms);
+    fixture.respond(vec![
+        reply("Manual finished", 50, 20),
+        reply("Scheduled ran after manual", 60, 30),
+    ]);
+
+    fixture
+        .wait_for_run(&id, |r| {
+            r.id == manual.run.id && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+
+    // The due one-shot run automatically launches once the manual run finishes.
+    let scheduled = fixture
+        .wait_for_run(&id, |r| {
+            r.trigger == ScheduleTrigger::Scheduled && r.status == ScheduleRunStatus::Completed
+        })
+        .await;
+    assert_eq!(scheduled.scheduled_at, target);
+    assert_eq!(scheduled.started_at, Some(finish_ms));
+
+    let all_runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all_runs.data.len(), 2);
+    assert!(
+        all_runs
+            .data
+            .iter()
+            .all(|r| r.status != ScheduleRunStatus::Skipped)
+    );
+    let sched_after: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(sched_after.schedule.paused);
+    assert_eq!(sched_after.schedule.next_run_at, None);
+
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn once_pause_resume_and_edit_to_future_auto_resumes() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let target = start + 30 * 60_000;
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Pause and resume test",
+            "name": "Pausable once",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Pause at T+5m, resume at T+10m (target still in future) -> succeeds.
+    fixture.clock.set(start + 5 * 60_000);
+    let paused: ScheduleResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/pause"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(paused.schedule.paused);
+    assert_eq!(paused.schedule.next_run_at, None);
+
+    fixture.clock.set(start + 10 * 60_000);
+    let resumed: ScheduleResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/resume"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!resumed.schedule.paused);
+    assert_eq!(resumed.schedule.next_run_at, Some(target));
+
+    // Pause again before target, then pass target: paused once does NOT fire.
+    fixture.clock.set(start + 15 * 60_000);
+    fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/pause"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let after_target = target + 5 * 60_000;
+    fixture.clock.set(after_target);
+    fixture
+        .app
+        .schedules
+        .tick_at(&fixture.app, after_target)
+        .await;
+    let runs_empty: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(runs_empty.data.is_empty());
+
+    // Resuming after the scheduled time has passed is rejected with the exact message.
+    let resume_resp = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/resume"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), StatusCode::BAD_REQUEST);
+    let err: ErrorResponse = resume_resp.json().await.unwrap();
+    assert_eq!(err.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        err.message,
+        "scheduled time has passed; edit the time first"
+    );
+
+    // PATCH with paused=false and no new future time is also rejected.
+    let patch_resume_resp = fixture
+        .client
+        .patch(format!("http://localhost/v1/schedules/{id}"))
+        .json(&json!({ "paused": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_resume_resp.status(), StatusCode::BAD_REQUEST);
+    let patch_err: ErrorResponse = patch_resume_resp.json().await.unwrap();
+    assert_eq!(patch_err.code, ErrorCode::InvalidRequest);
+    assert_eq!(
+        patch_err.message,
+        "scheduled time has passed; edit the time first"
+    );
+
+    // Editing time to a future timestamp automatically resumes (`paused: false`).
+    let new_target = after_target + 20 * 60_000;
+    let edited: ScheduleResponse = fixture
+        .client
+        .patch(format!("http://localhost/v1/schedules/{id}"))
+        .json(&json!({
+            "schedule": { "kind": "once", "at": new_target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!edited.schedule.paused);
+    assert_eq!(edited.schedule.next_run_at, Some(new_target));
+
+    // At new_target, it fires once and auto-pauses.
+    fixture.clock.set(new_target);
+    fixture.respond(vec![reply("Rescheduled once reply", 40, 20)]);
+    fixture
+        .app
+        .schedules
+        .tick_at(&fixture.app, new_target)
+        .await;
+    let run = fixture
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    assert_eq!(run.scheduled_at, new_target);
+
+    let done: ScheduleResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(done.schedule.paused);
+    assert_eq!(done.schedule.next_run_at, None);
+
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn unknown_schedule_kind_reads_safely_and_rejects_create_or_edit() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    // Server rejects create with an unknown / future schedule kind.
+    for payload in [
+        json!({ "kind": "unknown" }),
+        json!({ "kind": "futureInterval", "everySeconds": 300 }),
+    ] {
+        let resp = fixture
+            .client
+            .post("http://localhost/v1/schedules")
+            .json(&json!({
+                "cwd": fixture.project(),
+                "prompt": "Bad kind",
+                "schedule": payload
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        let err: ErrorResponse = resp.json().await.unwrap();
+        assert_eq!(err.code, ErrorCode::InvalidRequest);
+    }
+
+    // Create a normal daily schedule, then verify PATCH rejects unknown schedule kind.
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Normal daily",
+            "name": "Daily",
+            "schedule": { "kind": "daily", "hour": 9, "minute": 0 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let patch_resp = fixture
+        .client
+        .patch(format!(
+            "http://localhost/v1/schedules/{}",
+            created.schedule.id
+        ))
+        .json(&json!({
+            "schedule": { "kind": "futureInterval", "everySeconds": 300 }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_resp.status(), StatusCode::BAD_REQUEST);
+    let patch_err: ErrorResponse = patch_resp.json().await.unwrap();
+    assert_eq!(patch_err.code, ErrorCode::InvalidRequest);
+
+    // Stop the server first, inject a future schedule kind into schedules.json on disk, then boot.
+    let sessions = fixture.app.begin_drain().await;
+    for session in sessions {
+        let _ = session.close_for_shutdown().await;
+    }
+    fixture.app.schedules.shutdown(&fixture.app).await;
+    fixture.stop.cancel();
+    for server in fixture.servers {
+        let _ = server.await;
+    }
+
+    let state_file = fixture.root.path().join("state/schedules.json");
+    let project = fixture
+        .root
+        .path()
+        .join("project")
+        .to_string_lossy()
+        .into_owned();
+    let mut on_disk: Value = serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+    on_disk["schedules"].as_array_mut().unwrap().push(json!({
+        "id": "sched-future-1",
+        "name": "Future task",
+        "cwd": project,
+        "prompt": "From newer version",
+        "schedule": { "kind": "interval", "seconds": 600 },
+        "approvalPolicy": "autoReview",
+        "paused": false,
+        "createdAt": start,
+        "updatedAt": start,
+        "lastCheckedAt": start
+    }));
+    std::fs::write(&state_file, serde_json::to_vec_pretty(&on_disk).unwrap()).unwrap();
+
+    let fixture = ScheduleFixture::boot_on(fixture.root, start + 60_000).await;
+    fixture
+        .app
+        .schedules
+        .tick_at(&fixture.app, start + 120_000)
+        .await;
+
+    let listed: ScheduleListResponse = fixture
+        .client
+        .get("http://localhost/v1/schedules")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed.data.len(), 2);
+    let unknown_task = listed
+        .data
+        .iter()
+        .find(|s| s.id == "sched-future-1")
+        .expect("unknown task preserved in list");
+    assert_eq!(unknown_task.schedule, ScheduleSpec::Unknown);
+    assert_eq!(unknown_task.next_run_at, None);
+
+    fixture.close().await;
+}

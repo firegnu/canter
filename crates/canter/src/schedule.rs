@@ -1,11 +1,15 @@
 //! `canter schedule` subcommand for managing scheduled tasks on the local or remote server.
 
 use canter_protocol::{
-    PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleRun,
+    PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleInput, ScheduleRun,
     ScheduleRunStatus, ScheduleSpec, ScheduleTrigger, ScheduleUpdateParams, parse_days_spec,
-    parse_time_hhmm,
+    parse_duration_ms, parse_once_time, parse_time_hhmm,
 };
-use canter_tui::schedules::{format_timestamp_in, format_timestamp_with_tz, timezone_label};
+use canter_tui::schedules::{
+    format_schedule_spec, format_timestamp_in, format_timestamp_with_tz, is_once_done,
+    resolve_schedule_input, timezone_label,
+};
+use chrono::Utc;
 use std::path::Path;
 
 pub const HELP: &str = "\
@@ -25,6 +29,9 @@ Add / edit options:
   --at <HH:MM>          Run daily at HH:MM (24-hour, server local timezone)
   --days <spec>         With --at: weekdays (e.g. mon-fri, mon,wed,fri, weekends)
   --cron <expr>         Standard 5-field cron expression (server local timezone)
+  --in <duration>       Run once after a relative duration (e.g. 30m, 2h, 1h30m)
+  --once <time>         Run once at HH:MM (next occurrence) or 'YYYY-MM-DD HH:MM'
+                        (server local timezone)
   --prompt <text>       Prompt sent as the first user message of the session
   --name <name>         Task name (optional on add; derived from prompt if omitted)
   --model <model>       Model override (use --default-model on edit to clear)
@@ -62,7 +69,7 @@ pub enum Command {
 #[derive(Debug, PartialEq, Eq)]
 pub struct AddArgs {
     pub cwd: Option<String>,
-    pub schedule: ScheduleSpec,
+    pub schedule: ScheduleInput,
     pub prompt: String,
     pub name: Option<String>,
     pub model: Option<String>,
@@ -75,7 +82,7 @@ pub struct AddArgs {
 pub struct EditArgs {
     pub id: String,
     pub cwd: Option<String>,
-    pub schedule: Option<ScheduleSpec>,
+    pub schedule: Option<ScheduleInput>,
     pub prompt: Option<String>,
     pub name: Option<String>,
     pub model: Option<String>,
@@ -136,6 +143,8 @@ fn parse_add(args: &[String]) -> Result<Command, String> {
     let mut at = None;
     let mut days = None;
     let mut cron = None;
+    let mut in_duration = None;
+    let mut once = None;
     let mut prompt = None;
     let mut name = None;
     let mut model = None;
@@ -150,6 +159,8 @@ fn parse_add(args: &[String]) -> Result<Command, String> {
             "--at" => at = Some(next_value(&mut iter, "--at")?),
             "--days" => days = Some(next_value(&mut iter, "--days")?),
             "--cron" => cron = Some(next_value(&mut iter, "--cron")?),
+            "--in" => in_duration = Some(next_value(&mut iter, "--in")?),
+            "--once" => once = Some(next_value(&mut iter, "--once")?),
             "--prompt" => prompt = Some(next_value(&mut iter, "--prompt")?),
             "--name" => name = Some(next_value(&mut iter, "--name")?),
             "--model" => model = Some(next_value(&mut iter, "--model")?),
@@ -161,8 +172,16 @@ fn parse_add(args: &[String]) -> Result<Command, String> {
             other => return Err(format!("unknown schedule add option: {other}")),
         }
     }
-    let schedule = build_schedule_spec(at.as_deref(), days.as_deref(), cron.as_deref())?
-        .ok_or("schedule add requires either --at <HH:MM> [--days <spec>] or --cron <expr>")?;
+    let schedule = build_schedule_input(
+        at.as_deref(),
+        days.as_deref(),
+        cron.as_deref(),
+        in_duration.as_deref(),
+        once.as_deref(),
+    )?
+    .ok_or(
+        "schedule add requires --at <HH:MM> [--days <spec>], --cron <expr>, --in <duration>, or --once <time>",
+    )?;
     let prompt = prompt.ok_or("schedule add requires --prompt <text>")?;
     if prompt.trim().is_empty() {
         return Err("--prompt cannot be empty".into());
@@ -193,6 +212,8 @@ fn parse_edit(args: &[String]) -> Result<Command, String> {
     let mut at = None;
     let mut days = None;
     let mut cron = None;
+    let mut in_duration = None;
+    let mut once = None;
 
     let mut iter = args[1..].iter();
     while let Some(arg) = iter.next() {
@@ -201,6 +222,8 @@ fn parse_edit(args: &[String]) -> Result<Command, String> {
             "--at" => at = Some(next_value(&mut iter, "--at")?),
             "--days" => days = Some(next_value(&mut iter, "--days")?),
             "--cron" => cron = Some(next_value(&mut iter, "--cron")?),
+            "--in" => in_duration = Some(next_value(&mut iter, "--in")?),
+            "--once" => once = Some(next_value(&mut iter, "--once")?),
             "--prompt" => edit.prompt = Some(next_value(&mut iter, "--prompt")?),
             "--name" => edit.name = Some(next_value(&mut iter, "--name")?),
             "--model" => {
@@ -237,7 +260,13 @@ fn parse_edit(args: &[String]) -> Result<Command, String> {
             other => return Err(format!("unknown schedule edit option: {other}")),
         }
     }
-    edit.schedule = build_schedule_spec(at.as_deref(), days.as_deref(), cron.as_deref())?;
+    edit.schedule = build_schedule_input(
+        at.as_deref(),
+        days.as_deref(),
+        cron.as_deref(),
+        in_duration.as_deref(),
+        once.as_deref(),
+    )?;
     if edit.cwd.is_none()
         && edit.schedule.is_none()
         && edit.prompt.is_none()
@@ -292,35 +321,51 @@ fn next_value(iter: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<Str
         .ok_or_else(|| format!("{flag} needs a value"))
 }
 
-fn build_schedule_spec(
+fn build_schedule_input(
     at: Option<&str>,
     days: Option<&str>,
     cron: Option<&str>,
-) -> Result<Option<ScheduleSpec>, String> {
-    match (at, days, cron) {
-        (None, None, None) => Ok(None),
-        (None, Some(_), None) => Err("--days requires --at <HH:MM>".into()),
-        (Some(_), _, Some(_)) | (_, Some(_), Some(_)) => {
-            Err("use either --at [--days] or --cron, not both".into())
-        }
-        (None, None, Some(expr)) => {
-            let spec = ScheduleSpec::Cron {
-                expression: expr.trim().to_string(),
-            };
-            spec.to_cron_expression()?;
-            Ok(Some(spec))
-        }
-        (Some(at), days, None) => {
-            let (hour, minute) = parse_time_hhmm(at)?;
-            match days {
-                None => Ok(Some(ScheduleSpec::Daily { hour, minute })),
-                Some(spec) => match parse_days_spec(spec)? {
-                    None => Ok(Some(ScheduleSpec::Daily { hour, minute })),
-                    Some(days) => Ok(Some(ScheduleSpec::Weekly { days, hour, minute })),
-                },
-            }
-        }
+    in_duration: Option<&str>,
+    once: Option<&str>,
+) -> Result<Option<ScheduleInput>, String> {
+    let has_at_or_days = at.is_some() || days.is_some();
+    let kind_count = usize::from(has_at_or_days)
+        + usize::from(cron.is_some())
+        + usize::from(in_duration.is_some())
+        + usize::from(once.is_some());
+    if kind_count > 1 {
+        return Err("use only one of --at [--days], --cron, --in, or --once".into());
     }
+    if days.is_some() && at.is_none() {
+        return Err("--days requires --at <HH:MM>".into());
+    }
+    if let Some(expr) = cron {
+        let spec = ScheduleSpec::Cron {
+            expression: expr.trim().to_string(),
+        };
+        spec.to_cron_expression()?;
+        return Ok(Some(ScheduleInput::Recurring(spec)));
+    }
+    if let Some(duration) = in_duration {
+        let duration_ms = parse_duration_ms(duration)?;
+        return Ok(Some(ScheduleInput::In { duration_ms }));
+    }
+    if let Some(target) = once {
+        let parsed = parse_once_time(target)?;
+        return Ok(Some(ScheduleInput::Once(parsed)));
+    }
+    if let Some(at) = at {
+        let (hour, minute) = parse_time_hhmm(at)?;
+        let spec = match days {
+            None => ScheduleSpec::Daily { hour, minute },
+            Some(spec) => match parse_days_spec(spec)? {
+                None => ScheduleSpec::Daily { hour, minute },
+                Some(days) => ScheduleSpec::Weekly { days, hour, minute },
+            },
+        };
+        return Ok(Some(ScheduleInput::Recurring(spec)));
+    }
+    Ok(None)
 }
 
 pub fn parse_mode(value: &str) -> Result<PermissionMode, String> {
@@ -397,7 +442,9 @@ fn resolve_cwd(
 }
 
 fn format_next_run(schedule: &Schedule, timezone: &str) -> String {
-    if schedule.paused {
+    if is_once_done(schedule, &[]) {
+        "done".into()
+    } else if schedule.paused {
         "paused".into()
     } else if let Some(next) = schedule.next_run_at {
         format_timestamp_with_tz(
@@ -474,12 +521,32 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
         Command::Help => unreachable!(),
         Command::Add(args) => {
             let cwd = resolve_cwd(&context, args.cwd, true)?.expect("required cwd");
+            let schedule = match &args.schedule {
+                ScheduleInput::Recurring(spec) => spec.clone(),
+                ScheduleInput::In { .. } => {
+                    resolve_schedule_input(&args.schedule, Utc::now().timestamp_millis(), "", None)?
+                }
+                ScheduleInput::Once(_) => {
+                    let list = client
+                        .list_schedules()
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let sample_offset =
+                        list.data.iter().find_map(|s| s.next_run_utc_offset_seconds);
+                    resolve_schedule_input(
+                        &args.schedule,
+                        Utc::now().timestamp_millis(),
+                        &list.timezone,
+                        sample_offset,
+                    )?
+                }
+            };
             let response = client
                 .create_schedule(&ScheduleCreateParams {
                     name: args.name,
                     cwd,
                     prompt: args.prompt,
-                    schedule: args.schedule,
+                    schedule,
                     model: args.model,
                     reasoning_effort: args.reasoning_effort,
                     approval_policy: Some(args.approval_policy),
@@ -492,7 +559,11 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                 "Created schedule {} ({})\n  When: {}\n  Next run: {}\n  Mode: {}\n  Directory: {}\n",
                 s.id,
                 s.name,
-                s.schedule.display(),
+                format_schedule_spec(
+                    &s.schedule,
+                    s.next_run_utc_offset_seconds,
+                    &response.timezone
+                ),
                 format_next_run(&s, &response.timezone),
                 format_mode(s.approval_policy),
                 s.cwd,
@@ -519,7 +590,13 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
             }
             let mut out = format!("Schedules (timezone: {tz_label}):\n");
             for s in &response.data {
-                let state = if s.paused { "paused" } else { "active" };
+                let state = if is_once_done(s, &[]) {
+                    "done"
+                } else if s.paused {
+                    "paused"
+                } else {
+                    "active"
+                };
                 let model = s.model.as_deref().unwrap_or("default");
                 let effort = s.reasoning_effort.map(|e| e.as_str()).unwrap_or("default");
                 out.push_str(&format!(
@@ -527,7 +604,11 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                     s.id,
                     s.name,
                     state,
-                    s.schedule.display(),
+                    format_schedule_spec(
+                        &s.schedule,
+                        s.next_run_utc_offset_seconds,
+                        &response.timezone
+                    ),
                     format_next_run(s, &response.timezone),
                     format_mode(s.approval_policy),
                     s.cwd,
@@ -537,6 +618,24 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
         }
         Command::Edit(args) => {
             let cwd = resolve_cwd(&context, args.cwd, false)?;
+            let schedule = if let Some(input) = &args.schedule {
+                let existing = client
+                    .get_schedule(&args.id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if existing.schedule.schedule == ScheduleSpec::Unknown {
+                    return Err("cannot edit the schedule time of an unknown schedule type".into());
+                }
+                let resolved = resolve_schedule_input(
+                    input,
+                    Utc::now().timestamp_millis(),
+                    &existing.timezone,
+                    existing.schedule.next_run_utc_offset_seconds,
+                )?;
+                Some(resolved)
+            } else {
+                None
+            };
             let model = if args.clear_model {
                 Some(String::new())
             } else {
@@ -549,7 +648,7 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                         name: args.name,
                         cwd,
                         prompt: args.prompt,
-                        schedule: args.schedule,
+                        schedule,
                         model,
                         reasoning_effort: args.reasoning_effort,
                         clear_reasoning_effort: args.clear_reasoning_effort,
@@ -564,7 +663,11 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                 "Updated schedule {} ({})\n  When: {}\n  Next run: {}\n  Mode: {}\n",
                 s.id,
                 s.name,
-                s.schedule.display(),
+                format_schedule_spec(
+                    &s.schedule,
+                    s.next_run_utc_offset_seconds,
+                    &response.timezone
+                ),
                 format_next_run(&s, &response.timezone),
                 format_mode(s.approval_policy),
             ))
@@ -674,7 +777,7 @@ mod tests {
             parsed,
             Command::Add(AddArgs {
                 cwd: Some("/work".into()),
-                schedule: ScheduleSpec::Weekly {
+                schedule: ScheduleInput::Recurring(ScheduleSpec::Weekly {
                     days: vec![
                         Weekday::Mon,
                         Weekday::Tue,
@@ -684,7 +787,7 @@ mod tests {
                     ],
                     hour: 9,
                     minute: 0,
-                },
+                }),
                 prompt: "Check CI".into(),
                 name: Some("Morning CI".into()),
                 model: Some("deepseek-flash".into()),
@@ -706,9 +809,9 @@ mod tests {
             Command::Add(add) => {
                 assert_eq!(
                     add.schedule,
-                    ScheduleSpec::Cron {
+                    ScheduleInput::Recurring(ScheduleSpec::Cron {
                         expression: "0 9 * * 1-5".into(),
-                    }
+                    })
                 );
                 assert_eq!(add.approval_policy, PermissionMode::AutoReview);
             }
@@ -829,5 +932,121 @@ mod tests {
             fallback.contains("local ") && fallback.contains("server: Mars/Olympus"),
             "unexpected fallback label: {fallback}"
         );
+    }
+
+    #[test]
+    fn parses_in_and_once_flags_and_rejects_conflicts() {
+        let add_in: Vec<String> = ["add", "--in", "1h30m", "--prompt", "Ping later"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        match parse(&add_in).unwrap() {
+            Command::Add(args) => assert_eq!(
+                args.schedule,
+                ScheduleInput::In {
+                    duration_ms: 90 * 60_000,
+                }
+            ),
+            other => panic!("expected Add, got {other:?}"),
+        }
+
+        let add_once: Vec<String> = [
+            "add",
+            "--once",
+            "2026-12-10 09:00",
+            "--prompt",
+            "Release check",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        match parse(&add_once).unwrap() {
+            Command::Add(args) => assert_eq!(
+                args.schedule,
+                ScheduleInput::Once(canter_protocol::OnceTime::DateTime {
+                    year: 2026,
+                    month: 12,
+                    day: 10,
+                    hour: 9,
+                    minute: 0,
+                })
+            ),
+            other => panic!("expected Add, got {other:?}"),
+        }
+
+        let edit_once: Vec<String> = ["edit", "sched-1", "--once", "18:30"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        match parse(&edit_once).unwrap() {
+            Command::Edit(args) => assert_eq!(
+                args.schedule,
+                Some(ScheduleInput::Once(canter_protocol::OnceTime::Time {
+                    hour: 18,
+                    minute: 30,
+                }))
+            ),
+            other => panic!("expected Edit, got {other:?}"),
+        }
+
+        for bad in [
+            vec!["add", "--in", "30m", "--once", "18:30", "--prompt", "x"],
+            vec!["add", "--in", "30m", "--at", "09:00", "--prompt", "x"],
+            vec![
+                "add",
+                "--once",
+                "18:30",
+                "--cron",
+                "0 9 * * *",
+                "--prompt",
+                "x",
+            ],
+            vec![
+                "add", "--once", "18:30", "--days", "mon-fri", "--prompt", "x",
+            ],
+        ] {
+            let args: Vec<String> = bad.into_iter().map(String::from).collect();
+            assert!(
+                parse(&args).is_err(),
+                "expected conflict error for {args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn formats_once_and_done_schedules() {
+        // 2026-12-09 18:30 Asia/Shanghai (+08:00) == 2026-12-09 10:30:00Z
+        let at_ms = 1_796_812_200_000i64;
+        let done = Schedule {
+            id: "sched-once".into(),
+            name: "One-shot".into(),
+            cwd: "/work".into(),
+            prompt: "Run once".into(),
+            schedule: ScheduleSpec::Once { at: at_ms },
+            model: None,
+            reasoning_effort: None,
+            approval_policy: PermissionMode::AutoReview,
+            paused: true,
+            next_run_at: None,
+            next_run_utc_offset_seconds: None,
+            created_at: at_ms - 60_000,
+            updated_at: at_ms,
+        };
+        assert_eq!(
+            format_schedule_spec(&done.schedule, None, "Asia/Shanghai"),
+            "once 12-09 18:30"
+        );
+        assert_eq!(format_next_run(&done, "Asia/Shanghai"), "done");
+        assert!(is_once_done(&done, &[]));
+
+        let paused_before_firing = Schedule {
+            updated_at: at_ms - 30_000,
+            ..done
+        };
+        assert_eq!(
+            format_next_run(&paused_before_firing, "Asia/Shanghai"),
+            "paused"
+        );
+        assert!(!is_once_done(&paused_before_firing, &[]));
     }
 }
