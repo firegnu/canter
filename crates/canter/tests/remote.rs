@@ -2196,3 +2196,359 @@ async fn remote_commit_difference_connects_without_warning_and_doctor_passes() {
     task.abort();
     let _ = task.await;
 }
+
+#[tokio::test]
+async fn remote_tui_uploads_pasted_files_to_server_while_local_keeps_paths_as_text() {
+    use canter_protocol::{SessionStatus, UserInput};
+    use canter_tui::{
+        ConnectError, Connected, Connector, Launch, Open, SocketConnector, client::Client, run_on,
+    };
+    use crossterm::event::{Event as TermEvent, KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    struct RemoteConnector {
+        url: String,
+        token: String,
+    }
+    impl Connector for RemoteConnector {
+        async fn connect(&self) -> Result<Connected, ConnectError> {
+            Ok(Connected {
+                client: Client::remote("remote-test", &self.url, &self.token)?,
+                warning: None,
+                server: None,
+            })
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let received = requests.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let model_addr = listener.local_addr().unwrap();
+    let router = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            received.lock().unwrap().push(body);
+            async {
+                let reply = json!({
+                    "choices": [{"index": 0, "delta": {"content": "Got it."}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+                });
+                (
+                    [("content-type", "text/event-stream")],
+                    format!("data: {reply}\n\ndata: [DONE]\n\n"),
+                )
+            }
+        }),
+    );
+    let model = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let server_root = fixture();
+    let skill_file = server_root.path().join(".agents/skills/xlsx/SKILL.md");
+    fs::create_dir_all(skill_file.parent().unwrap()).unwrap();
+    fs::write(
+        &skill_file,
+        "---\nname: xlsx\ndescription: Summarize spreadsheets\n---\n\nInspect the spreadsheet carefully.\n",
+    )
+    .unwrap();
+    let server = Server::configured_in(
+        server_root,
+        Some(json!(true)),
+        Some(format!("http://{model_addr}/v1")),
+    )
+    .await;
+    let token = server.token("files-e2e").await;
+    let upload_root = server.root.path().join("state-uploads");
+
+    let client_root = tempfile::tempdir().unwrap();
+    let pdf_name = "Q4 report + notes & 50% 报告.pdf";
+    let pdf_bytes = b"%PDF-1.4\nremote file upload test\n";
+    let pdf_path = client_root.path().join(pdf_name);
+    fs::write(&pdf_path, pdf_bytes).unwrap();
+    let xlsx_bytes = b"PK\x03\x04fake-spreadsheet-bytes";
+    let xlsx_path = client_root.path().join("budget.xlsx");
+    fs::write(&xlsx_path, xlsx_bytes).unwrap();
+
+    // 1) Remote TUI session over TCP `--server`.
+    let remote_client = Client::remote("remote-test", &server.url(""), &token).unwrap();
+    remote_client
+        .trust_folder(server.root.path().to_str().unwrap())
+        .await
+        .unwrap();
+    let remote_session = remote_client
+        .create_session(
+            &serde_json::from_value(json!({
+                "cwd": server.root.path(),
+                "model": "fake",
+                "approvalPolicy": "allowAll",
+                "clientName": "remote-test",
+                "restrictedMode": false,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .session
+        .id;
+    assert!(
+        remote_client
+            .list_skills(&remote_session)
+            .await
+            .unwrap()
+            .iter()
+            .any(|skill| skill.name == "xlsx"),
+        "expected xlsx skill to be discovered on server"
+    );
+
+    let (keys, input) = canter_tui::input();
+    let terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    let remote_task = tokio::spawn(run_on(
+        terminal,
+        input,
+        Launch {
+            session_file: None,
+            connected: Connected {
+                client: remote_client.clone(),
+                warning: None,
+                server: None,
+            },
+            connector: RemoteConnector {
+                url: server.url(""),
+                token: token.clone(),
+            },
+            open: Open::Resume {
+                id: Some(remote_session.clone()),
+                cwd: server.root.path().to_string_lossy().into_owned(),
+                update: Default::default(),
+            },
+            env: BTreeMap::from([(
+                "HOME".into(),
+                client_root.path().to_string_lossy().into_owned(),
+            )]),
+            client_name: "remote-test".into(),
+            home: Some(
+                server
+                    .root
+                    .path()
+                    .join("home")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            version: "test".into(),
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while keys.frames() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Paste the PDF alone and send.
+    keys.send(TermEvent::Paste(pdf_path.to_string_lossy().into_owned()));
+    keys.send(TermEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    let snapshot = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let session = remote_client
+                .read_session(&remote_session)
+                .await
+                .unwrap()
+                .session;
+            if session.turns.len() == 1 && session.status == SessionStatus::Idle {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let turn1_text = match snapshot.turns[0].input.as_slice() {
+        [UserInput::Text { text }] => text.as_str(),
+        other => panic!("unexpected turn 1 input: {other:?}"),
+    };
+    let uploaded_pdf = turn1_text
+        .strip_prefix("Attached files:\n")
+        .unwrap_or_else(|| panic!("missing Attached files section: {turn1_text:?}"));
+    assert!(
+        uploaded_pdf.starts_with(upload_root.to_str().unwrap()),
+        "uploaded file must live in isolated CANTER_HOME-uploads: {uploaded_pdf}"
+    );
+    assert!(
+        uploaded_pdf.ends_with(&format!("/{pdf_name}")),
+        "filename with +, &, %, spaces and Chinese must stay intact: {uploaded_pdf}"
+    );
+    assert_eq!(fs::read(uploaded_pdf).unwrap(), pdf_bytes);
+    {
+        let recorded = requests.lock().unwrap();
+        let last_user = recorded[0]["messages"].as_array().unwrap().last().unwrap();
+        assert_eq!(last_user["content"], turn1_text);
+    }
+
+    // Skill + words + spreadsheet file.
+    keys.send(TermEvent::Paste("/xlsx 汇总 ".into()));
+    keys.send(TermEvent::Paste(xlsx_path.to_string_lossy().into_owned()));
+    keys.send(TermEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    let snapshot = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let session = remote_client
+                .read_session(&remote_session)
+                .await
+                .unwrap()
+                .session;
+            if session.turns.len() == 2 && session.status == SessionStatus::Idle {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let uploaded_xlsx = match snapshot.turns[1].input.as_slice() {
+        [UserInput::Skill { name }, UserInput::Text { text }] => {
+            assert_eq!(name, "xlsx");
+            text.strip_prefix("汇总\n\nAttached files:\n")
+                .unwrap_or_else(|| panic!("skill turn lost Attached files section: {text:?}"))
+        }
+        other => panic!("unexpected skill turn input: {other:?}"),
+    };
+    assert!(uploaded_xlsx.ends_with("/budget.xlsx"), "{uploaded_xlsx}");
+    assert_eq!(fs::read(uploaded_xlsx).unwrap(), xlsx_bytes);
+    {
+        let recorded = requests.lock().unwrap();
+        let prompt = recorded[1]["messages"].as_array().unwrap().last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            prompt.contains("Inspect the spreadsheet carefully."),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(&format!("汇总\n\nAttached files:\n{uploaded_xlsx}")),
+            "{prompt}"
+        );
+    }
+
+    keys.send(TermEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    tokio::time::timeout(Duration::from_secs(10), remote_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    // 2) Local TUI session over Unix socket: pasting the same PDF stays plain text with no upload.
+    let socket = server.root.path().join("state/server.sock");
+    let local_client = Client::new(&socket).unwrap();
+    let local_session = local_client
+        .create_session(
+            &serde_json::from_value(json!({
+                "cwd": server.root.path(),
+                "env": {},
+                "model": "fake",
+                "approvalPolicy": "allowAll",
+                "clientName": "local-test",
+                "restrictedMode": true,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .session
+        .id;
+
+    let (keys, input) = canter_tui::input();
+    let terminal = Terminal::new(TestBackend::new(100, 28)).unwrap();
+    let local_task = tokio::spawn(run_on(
+        terminal,
+        input,
+        Launch {
+            session_file: None,
+            connected: Connected {
+                client: local_client.clone(),
+                warning: None,
+                server: None,
+            },
+            connector: SocketConnector(socket),
+            open: Open::Resume {
+                id: Some(local_session.clone()),
+                cwd: server.root.path().to_string_lossy().into_owned(),
+                update: Default::default(),
+            },
+            env: BTreeMap::from([(
+                "HOME".into(),
+                client_root.path().to_string_lossy().into_owned(),
+            )]),
+            client_name: "local-test".into(),
+            home: Some(
+                server
+                    .root
+                    .path()
+                    .join("home")
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            version: "test".into(),
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while keys.frames() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let local_pasted = pdf_path.to_string_lossy().into_owned();
+    keys.send(TermEvent::Paste(local_pasted.clone()));
+    keys.send(TermEvent::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )));
+    let snapshot = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let session = local_client
+                .read_session(&local_session)
+                .await
+                .unwrap()
+                .session;
+            if session.turns.len() == 1 && session.status == SessionStatus::Idle {
+                break session;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        snapshot.turns[0].input,
+        vec![UserInput::Text { text: local_pasted }]
+    );
+    assert!(
+        !upload_root.join(&local_session).exists(),
+        "local session must not upload pasted files"
+    );
+
+    keys.send(TermEvent::Key(KeyEvent::new(
+        KeyCode::Char('c'),
+        KeyModifiers::CONTROL,
+    )));
+    tokio::time::timeout(Duration::from_secs(10), local_task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    server.stop().await;
+    model.abort();
+    let _ = model.await;
+}

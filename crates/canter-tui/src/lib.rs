@@ -18,6 +18,7 @@ mod app;
 #[cfg(test)]
 extern crate self as canter_tui;
 mod approval;
+mod attachments;
 mod background;
 mod btw;
 mod cells;
@@ -84,6 +85,7 @@ mod welcome;
 
 pub use app::{ANSWER_GUARD_MS, Action, App};
 pub use export::Export;
+pub use input::AttachedFile;
 pub use links::LinkSystem;
 pub use run::{
     CLIENT_NAME, ConnectError, Connected, Connector, FrameSync, Input, InputSender, Launch, Open,

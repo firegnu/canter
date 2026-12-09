@@ -65,6 +65,10 @@ mod retract_tests;
 mod image_tests;
 
 #[cfg(test)]
+#[path = "run_file_tests.rs"]
+mod file_tests;
+
+#[cfg(test)]
 #[path = "run_input_tests.rs"]
 mod input_tests;
 
@@ -754,6 +758,7 @@ where
         pump,
         main_pump: None,
         btw: None,
+        file_upload: None,
         naming,
     };
     chat.follow_main(&mut ui).await;
@@ -1530,6 +1535,16 @@ enum Message {
         input: Vec<UserInput>,
     },
     ImageSendFailed(String),
+    FileUploadProgress {
+        sent: u64,
+        total: u64,
+    },
+    FileUploadFailed {
+        name: String,
+        error: String,
+    },
+    FileSendFailed(String),
+    ServerInfo(canter_protocol::InfoResponse),
     Models(canter_protocol::ModelListResponse),
     Skills(Vec<canter_protocol::Skill>),
     Server(Box<Event>),
@@ -1612,6 +1627,7 @@ struct Chat<C> {
     /// On a sub-agent's screen: forwards the main session's events.
     main_pump: Option<tokio::task::JoinHandle<()>>,
     btw: Option<(usize, tokio::task::JoinHandle<()>)>,
+    file_upload: Option<tokio::task::JoinHandle<()>>,
     naming: AutoName,
 }
 
@@ -1626,6 +1642,9 @@ impl<C> Drop for Chat<C> {
             pump.abort();
         }
         if let Some((_, task)) = &self.btw {
+            task.abort();
+        }
+        if let Some(task) = &self.file_upload {
             task.abort();
         }
     }
@@ -2098,6 +2117,9 @@ impl<C: Connector> Chat<C> {
         let (sender, messages) = mpsc::unbounded_channel();
         self.pump.abort();
         self.cancel_btw();
+        if let Some(task) = self.file_upload.take() {
+            task.abort();
+        }
         self.pump = tokio::spawn(pump(
             self.connector.clone(),
             stream,
@@ -2232,6 +2254,7 @@ impl<C: Connector> Chat<C> {
                 input,
                 steer,
             } => {
+                self.file_upload = None;
                 if steer {
                     app.steer_sent(event_seq, turn_id.is_some());
                 }
@@ -2240,6 +2263,16 @@ impl<C: Connector> Chat<C> {
                 app.input_sent(event_seq, input);
             }
             Message::ImageSendFailed(error) => app.image_send_failed(&error),
+            Message::FileUploadProgress { sent, total } => app.file_upload_progress(sent, total),
+            Message::FileUploadFailed { name, error } => {
+                self.file_upload = None;
+                app.file_upload_failed(&name, &error);
+            }
+            Message::FileSendFailed(error) => {
+                self.file_upload = None;
+                app.file_send_failed(&error);
+            }
+            Message::ServerInfo(info) => app.set_server_info(&info),
             Message::Models(models) => app.set_model_list(models),
             Message::Skills(skills) => app.set_skills(skills),
             Message::Server(event) => {
@@ -2294,10 +2327,15 @@ impl<C: Connector> Chat<C> {
                 if let Some(warning) = connected.warning {
                     app.warning(&warning);
                 }
-                // Agents may have started or stopped while the stream was down.
+                // Agents and server capabilities may have changed while the stream was down.
                 let (client, sender) = (self.client.clone(), self.sender.clone());
                 let main = app.main_session().to_owned();
                 tokio::spawn(async move {
+                    if client.is_remote()
+                        && let Ok(info) = client.info().await
+                    {
+                        let _ = sender.send(Message::ServerInfo(info));
+                    }
                     if let Ok(list) = client.agents(&main).await {
                         let _ = sender.send(Message::Agents(list.data));
                     }
@@ -2499,6 +2537,93 @@ impl<C: Connector> Chat<C> {
                     };
                     let _ = sender.send(message);
                 });
+            }
+            Action::SendFiles {
+                text,
+                mut input,
+                files,
+                steer,
+            } => {
+                let title = session_title(&text);
+                let from_suggestion = app.take_suggestion_origin();
+                let client_name = self.client_name.clone();
+                app.input_sending();
+                if let Some(task) = self.file_upload.take() {
+                    task.abort();
+                }
+                self.file_upload = Some(tokio::spawn(async move {
+                    use std::sync::atomic::{AtomicU64, Ordering};
+
+                    let total: u64 = files.iter().map(|file| file.size).sum();
+                    let uploaded_so_far = Arc::new(AtomicU64::new(0));
+                    let mut paths = Vec::with_capacity(files.len());
+                    for file in &files {
+                        let base = uploaded_so_far.load(Ordering::Relaxed);
+                        let progress_sent = uploaded_so_far.clone();
+                        let progress_sender = sender.clone();
+                        let last_reported = Arc::new(AtomicU64::new(base));
+                        let uploaded = client
+                            .upload_session_file(&session, &file.path, &file.name, move |delta| {
+                                let now = progress_sent.fetch_add(delta, Ordering::Relaxed) + delta;
+                                let prev = last_reported.load(Ordering::Relaxed);
+                                if now.saturating_sub(prev) >= 64 * 1024 || now >= total {
+                                    last_reported.store(now, Ordering::Relaxed);
+                                    let _ = progress_sender.send(Message::FileUploadProgress {
+                                        sent: now.min(total),
+                                        total,
+                                    });
+                                }
+                            })
+                            .await;
+                        match uploaded {
+                            Ok(uploaded) => {
+                                let finished = base.saturating_add(uploaded.size_bytes);
+                                uploaded_so_far.store(finished, Ordering::Relaxed);
+                                let shown_total = total.max(finished);
+                                let _ = sender.send(Message::FileUploadProgress {
+                                    sent: finished.min(shown_total),
+                                    total: shown_total,
+                                });
+                                paths.push(uploaded.path);
+                            }
+                            Err(error) => {
+                                let _ = sender.send(Message::FileUploadFailed {
+                                    name: file.name.clone(),
+                                    error: crate::attachments::upload_error_reason(&error),
+                                });
+                                return;
+                            }
+                        }
+                    }
+                    crate::attachments::append_attached_files(&mut input, &paths);
+                    let params = SessionInputParams {
+                        from_suggestion,
+                        non_interactive: false,
+                        approval_policy: None,
+                        review: None,
+                        input,
+                        mode: if steer {
+                            InputMode::Steer
+                        } else {
+                            InputMode::Queue
+                        },
+                        client_name,
+                    };
+                    match client.send_input(&session, &params).await {
+                        Ok(response) => {
+                            let _ = sender.send(Message::Sent {
+                                event_seq: response.event_seq,
+                                turn_id: response.turn_id,
+                                title,
+                                input: params.input,
+                                steer,
+                            });
+                        }
+                        Err(error) => {
+                            let _ = sender.send(Message::FileSendFailed(error.to_string()));
+                        }
+                    }
+                }));
             }
             action @ (Action::Send(_)
             | Action::SendInput { .. }

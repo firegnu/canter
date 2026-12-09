@@ -126,6 +126,12 @@ pub enum Action {
         text: String,
         input: Vec<UserInput>,
     },
+    SendFiles {
+        text: String,
+        input: Vec<UserInput>,
+        files: Vec<crate::input::AttachedFile>,
+        steer: bool,
+    },
     /// Tab while working: send this into the turn in progress (`mode: steer`).
     Steer {
         text: String,
@@ -679,6 +685,13 @@ impl Shown {
     }
 }
 
+struct UploadingFiles {
+    draft: InputBox,
+    count: usize,
+    sent: u64,
+    total: u64,
+}
+
 pub struct App {
     remote: bool,
     workspace: Option<crate::client::Client>,
@@ -736,6 +749,10 @@ pub struct App {
     /// What was sent from the input box, for ↑ and ↓.
     input_history: crate::input_history::InputHistory,
     sending_image: Option<InputBox>,
+    uploading_files: Option<UploadingFiles>,
+    /// Whether the remote server advertises `sessionFiles`, and its optional
+    /// per-file upload byte limit from `/v1/info.limits.uploadMaxBytes`.
+    file_upload: Option<Option<u64>>,
     /// Taken by the dispatcher so each in-flight text send owns its draft.
     sending_text: Option<InputBox>,
     sending_shell: bool,
@@ -891,16 +908,43 @@ impl App {
             .set(&self.snapshot.settings.cwd, summary);
     }
 
+    pub fn set_server_info(&mut self, info: &canter_protocol::InfoResponse) {
+        let supported = info
+            .features
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .any(|feature| feature == "sessionFiles");
+        self.file_upload =
+            supported.then(|| info.limits.as_ref().map(|limits| limits.upload_max_bytes));
+    }
+
     pub async fn load_workspace(&mut self) {
-        let Some(client) = &self.workspace else {
+        let Some(client) = self.workspace.clone() else {
             return;
         };
-        let result = async {
-            client.require_workspace().await?;
-            client.workspace_summary(&self.snapshot.id, false).await
+        let info = match client.info().await {
+            Ok(info) => info,
+            Err(error) => {
+                self.git_diff = None;
+                self.warning(&error.to_string());
+                return;
+            }
+        };
+        self.set_server_info(&info);
+        if !info
+            .features
+            .unwrap_or_default()
+            .iter()
+            .any(|feature| feature == "workspaceQueries")
+        {
+            self.git_diff = None;
+            self.warning(&client.upgrade_hint(
+                "This server does not support workspace queries; run canter serve --replace and retry",
+            ));
+            return;
         }
-        .await;
-        match result {
+        match client.workspace_summary(&self.snapshot.id, false).await {
             Ok(summary) => self.set_workspace_summary(summary),
             Err(error) => {
                 self.git_diff = None;
@@ -1160,6 +1204,8 @@ impl App {
             input: InputBox::messages(),
             input_history: Default::default(),
             sending_image: None,
+            uploading_files: None,
+            file_upload: None,
             sending_text: None,
             sending_shell: false,
             shell_wait: false,
@@ -1614,6 +1660,7 @@ impl App {
                     Action::Send(_)
                         | Action::SendInput { .. }
                         | Action::SendImages { .. }
+                        | Action::SendFiles { .. }
                         | Action::Steer { .. }
                 )
             )
@@ -1939,6 +1986,7 @@ impl App {
                     .any(|turn| turn.status == TurnStatus::InProgress)
                 || self.handoff_in_progress()
                 || self.sending_shell
+                || self.uploading_files.is_some()
             {
                 self.shell_wait = true;
                 return None;
@@ -1950,6 +1998,10 @@ impl App {
                 .any(|part| matches!(part, UserInput::LocalImage { .. }))
             {
                 self.warning("Remove images before running a shell command");
+                return None;
+            }
+            if self.input.has_files() {
+                self.warning("Remove files before running a shell command");
                 return None;
             }
             self.shell_wait = false;
@@ -2018,19 +2070,26 @@ impl App {
             self.warning("Wait for handoff to finish or press Esc to cancel");
             return None;
         }
-        if self.sending_image.is_some() {
+        if self.sending_image.is_some() || self.uploading_files.is_some() {
             return None;
         }
         // Sending follows the latest output again.
         self.scroll.top = None;
         self.handoff_back = None;
+        let files = self.input.attached_files();
         let mut input = self.input.parts();
-        let skill = input
-            .first()
-            .and_then(|part| match part {
-                UserInput::Text { text } => commands::parse(text),
-                _ => None,
+        let skill = self
+            .input
+            .text()
+            .trim_start()
+            .starts_with('/')
+            .then(|| {
+                input.first().and_then(|part| match part {
+                    UserInput::Text { text } => commands::parse(text),
+                    _ => None,
+                })
             })
+            .flatten()
             .filter(|(name, _)| {
                 commands::find(name).is_none()
                     && self.skills.iter().any(|skill| skill.name == *name)
@@ -2042,6 +2101,30 @@ impl App {
             if !args.is_empty() {
                 input.insert(1, UserInput::Text { text: args });
             }
+        }
+        if !files.is_empty() {
+            if input
+                .iter()
+                .any(|part| matches!(part, UserInput::LocalImage { .. }))
+                && !self.accepts_images()
+            {
+                return None;
+            }
+            let total = files.iter().map(|file| file.size).sum();
+            self.record_input(None);
+            self.uploading_files = Some(UploadingFiles {
+                draft: self.input.clone(),
+                count: files.len(),
+                sent: 0,
+                total,
+            });
+            let text = self.input.take();
+            return Some(Action::SendFiles {
+                text,
+                input,
+                files,
+                steer,
+            });
         }
         if input
             .iter()
@@ -2491,6 +2574,7 @@ impl App {
 
     pub(crate) fn start_handoff(&mut self, direction: &str) -> Result<Option<Action>, String> {
         if self.sending_image.is_some()
+            || self.uploading_files.is_some()
             || !self.snapshot.queued_inputs.is_empty()
             || self.snapshot.requests().next().is_some()
             || self
@@ -4246,7 +4330,13 @@ impl App {
             .client_directory
             .as_ref()
             .map_or(self.snapshot.settings.cwd.as_str(), |(cwd, _)| cwd.as_str());
-        if let Some(paths) = crate::images::pasted_paths(text, cwd) {
+        if self.remote {
+            if let Some(entries) = crate::attachments::pasted_entries(text, cwd) {
+                self.attach_pasted_entries(entries);
+            } else {
+                self.input.paste(text);
+            }
+        } else if let Some(paths) = crate::images::pasted_paths(text, cwd) {
             if self.accepts_images() {
                 for (index, path) in paths.into_iter().enumerate() {
                     if index > 0 {
@@ -4431,8 +4521,90 @@ impl App {
         self.input.attach(path.to_string_lossy().into_owned(), name);
     }
 
+    fn attach_pasted_entries(&mut self, entries: Vec<crate::attachments::PastedEntry>) {
+        use crate::attachments::{PastedEntry, format_bytes};
+
+        let mut attached_any = false;
+        let mut checked_images: Option<bool> = None;
+        let mut warned_unsupported = false;
+        for entry in entries {
+            match entry {
+                PastedEntry::Image(path) => {
+                    let accepted = *checked_images.get_or_insert_with(|| self.accepts_images());
+                    if accepted {
+                        if attached_any {
+                            self.input.insert(" ");
+                        }
+                        self.attach_accepted_image(path);
+                        attached_any = true;
+                    }
+                }
+                PastedEntry::File { path, size } => {
+                    let Some(limit) = self.file_upload else {
+                        if !warned_unsupported {
+                            self.warning(
+                                "This server can't receive files. Update canter on the server to attach files.",
+                            );
+                            warned_unsupported = true;
+                        }
+                        continue;
+                    };
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    if let Some(max) = limit
+                        && size > max
+                    {
+                        self.warning(&format!(
+                            "{} is too large to attach ({}; the server accepts up to {})",
+                            sanitize(&name),
+                            format_bytes(size),
+                            format_bytes(max),
+                        ));
+                        continue;
+                    }
+                    if attached_any {
+                        self.input.insert(" ");
+                    }
+                    self.input.attach_file(path, name, size);
+                    attached_any = true;
+                }
+            }
+        }
+    }
+
     pub fn sent(&mut self) {
         self.sending_image = None;
+        self.uploading_files = None;
+    }
+
+    pub(crate) fn file_upload_progress(&mut self, sent: u64, total: u64) {
+        if let Some(upload) = &mut self.uploading_files {
+            upload.sent = sent.min(total);
+            upload.total = total;
+        }
+    }
+
+    pub(crate) fn file_upload_failed(&mut self, name: &str, reason: &str) {
+        if let Some(upload) = self.uploading_files.take() {
+            self.input.restore(upload.draft);
+        }
+        self.retract_drafts.send_failed();
+        self.restore_retracted();
+        let reason = reason.trim_end_matches('.');
+        self.warning(&format!(
+            "Upload failed for {}: {reason}. Your message was not sent.",
+            sanitize(name),
+        ));
+    }
+
+    pub(crate) fn file_send_failed(&mut self, message: &str) {
+        if let Some(upload) = self.uploading_files.take() {
+            self.input.restore(upload.draft);
+        }
+        self.send_failed(message);
     }
 
     pub fn input_sending(&mut self) {
@@ -4459,9 +4631,10 @@ impl App {
 
     pub fn input_sent(&mut self, event_seq: u64, input: Vec<UserInput>) {
         self.images_need_paste = false;
-        if input
-            .iter()
-            .any(|part| matches!(part, UserInput::LocalImage { .. }))
+        if self.uploading_files.is_some()
+            || input
+                .iter()
+                .any(|part| matches!(part, UserInput::LocalImage { .. }))
         {
             self.sent();
         }
@@ -6494,6 +6667,23 @@ impl App {
         if interrupting {
             let line = Line::from(Span::styled(" ■ Interrupting…", theme::warning()));
             return (line, false);
+        }
+        if let Some(upload) = &self.uploading_files {
+            let frame = SPINNER[(now_ms.max(0) / 80) as usize % SPINNER.len()];
+            let label = format!(
+                "Uploading {} {} · {} of {}",
+                upload.count,
+                if upload.count == 1 { "file" } else { "files" },
+                crate::attachments::format_bytes(upload.sent),
+                crate::attachments::format_bytes(upload.total),
+            );
+            return (
+                Line::from(vec![
+                    Span::styled(format!(" {frame} "), theme::working()),
+                    Span::raw(label),
+                ]),
+                false,
+            );
         }
         let elapsed = self
             .working_since

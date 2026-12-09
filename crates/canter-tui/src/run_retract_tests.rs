@@ -71,6 +71,7 @@ impl Harness {
             pump: tokio::spawn(async {}),
             main_pump: None,
             btw: None,
+            file_upload: None,
             naming,
         };
         let mut snapshot = SessionSnapshot::empty("test");

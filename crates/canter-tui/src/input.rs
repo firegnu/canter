@@ -1,8 +1,16 @@
 //! The multi-line input box: text, a cursor and soft-wrapped rows.
 
-use std::ops::Range;
+use std::{ops::Range, path::PathBuf};
 
 use crate::text::{char_width, str_width};
+
+/// A local file attached to the draft for upload to a remote server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachedFile {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+}
 
 #[derive(Debug, Default, Clone)]
 pub(crate) struct InputBox {
@@ -11,6 +19,8 @@ pub(crate) struct InputBox {
     cursor: usize,
     images: Vec<(String, canter_protocol::UserInput)>,
     image_number: usize,
+    files: Vec<(String, AttachedFile)>,
+    file_number: usize,
     /// Folded pastes: the marker and the full text it stands for.
     pastes: Vec<(String, String)>,
     paste_number: usize,
@@ -23,10 +33,11 @@ pub(crate) struct InputBox {
 const FOLD_LINES: usize = 10;
 const FOLD_CHARS: usize = 1000;
 
-/// A stretch of the draft: typed text, an image marker or a folded paste.
+/// A stretch of the draft: typed text, an image or file marker, or a folded paste.
 enum Piece<'a> {
     Text(&'a str),
     Image(&'a str, &'a canter_protocol::UserInput),
+    File(&'a str, &'a AttachedFile),
     Paste(&'a str),
 }
 
@@ -84,24 +95,29 @@ impl InputBox {
         self.settle();
     }
 
-    /// The draft with folded pastes in full; image markers stay.
+    /// The draft with folded pastes in full; image and file markers stay.
     pub fn full_text(&self) -> String {
         self.pieces()
             .into_iter()
             .map(|piece| match piece {
-                Piece::Text(text) | Piece::Image(text, _) | Piece::Paste(text) => text,
+                Piece::Text(text)
+                | Piece::Image(text, _)
+                | Piece::File(text, _)
+                | Piece::Paste(text) => text,
             })
             .collect()
     }
 
-    /// Puts `text` in place of the whole draft, the cursor at the end. An
-    /// image stays while its marker is there; pastes are no longer folded.
+    /// Puts `text` in place of the whole draft, the cursor at the end. Images
+    /// and files stay while their markers are there; pastes are no longer folded.
     pub fn replace_all(&mut self, text: &str) {
         self.text = clean(text);
         self.cursor = self.text.len();
         self.pastes.clear();
         let text = &self.text;
         self.images
+            .retain(|(marker, _)| text.contains(marker.as_str()));
+        self.files
             .retain(|(marker, _)| text.contains(marker.as_str()));
     }
 
@@ -110,6 +126,7 @@ impl InputBox {
         let text = self.full_text();
         self.cursor = 0;
         self.images.clear();
+        self.files.clear();
         self.pastes.clear();
         self.text.clear();
         text
@@ -152,7 +169,35 @@ impl InputBox {
         ));
     }
 
-    /// What is sent: text with folded pastes in full, and the images.
+    pub fn attach_file(&mut self, path: PathBuf, name: String, size: u64) {
+        self.file_number += 1;
+        let marker = format!(
+            "[File #{} {} · {}]",
+            self.file_number,
+            crate::text::sanitize(&name),
+            crate::attachments::format_bytes(size),
+        );
+        self.insert(&marker);
+        self.files.push((marker, AttachedFile { path, name, size }));
+    }
+
+    pub fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    /// Attached files in the order their markers appear in the draft.
+    pub fn attached_files(&self) -> Vec<AttachedFile> {
+        self.pieces()
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::File(_, file) => Some(file.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What is sent: text with folded pastes in full, and the images (file
+    /// markers are left out and appended as `Attached files:` after upload).
     pub fn parts(&self) -> Vec<canter_protocol::UserInput> {
         use canter_protocol::UserInput;
         let mut parts = Vec::new();
@@ -160,6 +205,7 @@ impl InputBox {
         for piece in self.pieces() {
             match piece {
                 Piece::Text(more) | Piece::Paste(more) => text.push_str(more),
+                Piece::File(..) => {}
                 Piece::Image(_, image) => {
                     if !text.is_empty() {
                         parts.push(UserInput::Text {
@@ -183,12 +229,17 @@ impl InputBox {
                 .match_indices(marker.as_str())
                 .map(move |(i, m)| (i, m, Piece::Image(m, image)))
         });
+        let files = self.files.iter().flat_map(|(marker, file)| {
+            self.text
+                .match_indices(marker.as_str())
+                .map(move |(i, m)| (i, m, Piece::File(m, file)))
+        });
         let pastes = self.pastes.iter().flat_map(|(marker, text)| {
             self.text
                 .match_indices(marker.as_str())
                 .map(move |(i, m)| (i, m, Piece::Paste(text)))
         });
-        let mut found: Vec<_> = images.chain(pastes).collect();
+        let mut found: Vec<_> = images.chain(files).chain(pastes).collect();
         found.sort_by_key(|(i, _, _)| *i);
         let mut pieces = Vec::new();
         let mut at = 0;
@@ -209,13 +260,13 @@ impl InputBox {
     }
 
     /// The text kept in the input history file: folded pastes in full,
-    /// image markers left out.
+    /// image and file markers left out.
     pub fn text_only(&self) -> String {
         self.pieces()
             .into_iter()
             .map(|piece| match piece {
                 Piece::Text(text) | Piece::Paste(text) => text,
-                Piece::Image(..) => "",
+                Piece::Image(..) | Piece::File(..) => "",
             })
             .collect()
     }
@@ -230,7 +281,11 @@ impl InputBox {
         self.cursor = 0;
         self.insert(&draft.text);
         self.images.extend(draft.images);
+        self.files.extend(draft.files);
         self.pastes.extend(draft.pastes);
+        self.image_number = self.image_number.max(draft.image_number);
+        self.file_number = self.file_number.max(draft.file_number);
+        self.paste_number = self.paste_number.max(draft.paste_number);
     }
 
     pub fn clear(&mut self) {
@@ -243,6 +298,7 @@ impl InputBox {
         use canter_protocol::UserInput;
         enum Part {
             Input(UserInput),
+            File(AttachedFile),
             Paste(String),
         }
         let draft: Vec<Part> = self
@@ -251,6 +307,7 @@ impl InputBox {
             .map(|piece| match piece {
                 Piece::Text(text) => Part::Input(UserInput::Text { text: text.into() }),
                 Piece::Image(_, image) => Part::Input(image.clone()),
+                Piece::File(_, file) => Part::File(file.clone()),
                 Piece::Paste(text) => Part::Paste(text.into()),
             })
             .collect();
@@ -280,6 +337,7 @@ impl InputBox {
                     }
                     // Inline images are input-only; events always carry session copies.
                     Part::Input(UserInput::Image { .. } | UserInput::Unknown) => {}
+                    Part::File(file) => self.attach_file(file.path, file.name, file.size),
                     Part::Paste(text) => self.paste(&text),
                 }
             }
@@ -393,11 +451,12 @@ impl InputBox {
         }
     }
 
-    /// Byte ranges of the image and paste markers in the text.
+    /// Byte ranges of the image, file and paste markers in the text.
     fn markers(&self) -> Vec<Range<usize>> {
         self.images
             .iter()
             .map(|(marker, _)| marker)
+            .chain(self.files.iter().map(|(marker, _)| marker))
             .chain(self.pastes.iter().map(|(marker, _)| marker))
             .flat_map(|marker| {
                 self.text
@@ -408,7 +467,7 @@ impl InputBox {
     }
 
     /// Removes `range`, widened to whole markers, and puts the cursor where
-    /// it was; an image or paste whose marker is gone goes with it.
+    /// it was; an image, file or paste whose marker is gone goes with it.
     fn remove(&mut self, range: Range<usize>) {
         let mut range = range;
         for marker in self.markers() {
@@ -420,6 +479,8 @@ impl InputBox {
         self.replace(range, "", 0);
         let text = &self.text;
         self.images
+            .retain(|(marker, _)| text.contains(marker.as_str()));
+        self.files
             .retain(|(marker, _)| text.contains(marker.as_str()));
         self.pastes
             .retain(|(marker, _)| text.contains(marker.as_str()));
