@@ -1442,6 +1442,118 @@ async fn execute(
     }
     Ok(())
 }
+#[derive(Clone, Copy)]
+struct PermissionContext {
+    policy: PermissionMode,
+    plan_mode: bool,
+    agent_requires_readonly: bool,
+    in_review: bool,
+    is_subagent: bool,
+    non_interactive: bool,
+}
+
+impl PermissionContext {
+    fn snapshot(state: &crate::session::State) -> Self {
+        Self::snapshot_with(
+            || state.approval_policy(),
+            state.journal.snapshot.settings.plan_mode,
+            || state.agent_requires_readonly(),
+            state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.turn.review.is_some()),
+            state.journal.snapshot.parent.is_some(),
+            state.non_interactive(),
+        )
+    }
+
+    fn snapshot_with(
+        read_policy: impl FnOnce() -> PermissionMode,
+        plan_mode: bool,
+        read_agent_requires_readonly: impl FnOnce() -> bool,
+        in_review: bool,
+        is_subagent: bool,
+        non_interactive: bool,
+    ) -> Self {
+        Self {
+            policy: read_policy(),
+            plan_mode,
+            agent_requires_readonly: read_agent_requires_readonly(),
+            in_review,
+            is_subagent,
+            non_interactive,
+        }
+    }
+
+    fn restricted(self) -> bool {
+        self.plan_mode || self.agent_requires_readonly || self.in_review
+    }
+}
+
+fn evaluate_permission<'a>(
+    gate: &canter_tools::PermissionGate,
+    call: &'a PreparedCall,
+    ctx: PermissionContext,
+    reviewed: Option<&crate::auto_review::Outcome>,
+) -> (PermissionCheck<'a>, bool, Option<AutoReview>) {
+    let restricted = ctx.restricted();
+    let approved_reason = match reviewed {
+        Some(crate::auto_review::Outcome::Approve(reason))
+            if !restricted && !ctx.non_interactive && ctx.policy == PermissionMode::AutoReview =>
+        {
+            Some(reason.as_str())
+        }
+        _ => None,
+    };
+    let review_denied = ctx.in_review
+        && matches!(
+            gate.evaluate_review(call, ctx.policy),
+            PermissionCheck::Deny { .. }
+        );
+    // These tools open their own question/plan dialogs, including in review
+    // turns; they never required a separate ordinary tool approval.
+    let (permission, reviewable, auto_approved) =
+        if call.tool() == Tool::UpdatePlan && ctx.is_subagent {
+            let (check, reviewable) = gate.evaluate_detailed(call, ctx.policy);
+            (check, reviewable, false)
+        } else if matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
+            (gate.evaluate_plan(call, ctx.policy), false, false)
+        } else if review_denied {
+            (gate.evaluate_review(call, ctx.policy), false, false)
+        } else if ctx.plan_mode || ctx.agent_requires_readonly {
+            (gate.evaluate_plan(call, ctx.policy), false, false)
+        } else if ctx.in_review {
+            (gate.evaluate_review(call, ctx.policy), false, false)
+        } else if approved_reason.is_some() {
+            let (check, auto_approved) = gate.approve_auto_review(call, ctx.policy);
+            (check, false, auto_approved)
+        } else {
+            let (check, reviewable) = gate.evaluate_detailed(call, ctx.policy);
+            (check, reviewable, false)
+        };
+    // First enforce the hard plan/review restriction, then command policy.
+    let (permission, reviewable, auto_approved) = if restricted
+        && call.tool() == Tool::Shell
+        && matches!(permission, PermissionCheck::Execute(_))
+    {
+        (gate.evaluate(call, ctx.policy), false, false)
+    } else {
+        (
+            permission,
+            reviewable && !restricted,
+            auto_approved && !restricted,
+        )
+    };
+    let auto_review = if auto_approved && matches!(permission, PermissionCheck::Execute(_)) {
+        approved_reason.map(|reason| AutoReview {
+            reason: reason.to_owned(),
+        })
+    } else {
+        None
+    };
+    (permission, reviewable, auto_review)
+}
+
 async fn permission<'a>(
     shared: &Shared,
     turn_id: &str,
@@ -1453,10 +1565,6 @@ async fn permission<'a>(
     let mut reviewed: Option<crate::auto_review::Outcome> = None;
     let (mut receiver, session_prefixes) = loop {
         let mut state = shared.state.lock().await;
-        shared.runtime().tools.configure_shell(
-            state.approval_policy(),
-            &state.journal.snapshot.settings.additional_directories,
-        );
         if cancel.is_cancelled() {
             return Ok(None);
         }
@@ -1472,69 +1580,13 @@ async fn permission<'a>(
                 }])
                 .await?;
         }
-        let policy = state.approval_policy();
-        let restricted = state.journal.snapshot.settings.plan_mode
-            || state.agent_requires_readonly()
-            || state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.turn.review.is_some());
-        let approved_reason = match &reviewed {
-            Some(crate::auto_review::Outcome::Approve(reason))
-                if !restricted
-                    && !state.non_interactive()
-                    && policy == PermissionMode::AutoReview =>
-            {
-                Some(reason.as_str())
-            }
-            _ => None,
-        };
-        let review_denied = state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.turn.review.is_some())
-            && matches!(
-                state.gate.evaluate_review(call, policy),
-                PermissionCheck::Deny { .. }
-            );
-        // These tools open their own question/plan dialogs, including in review
-        // turns; they never required a separate ordinary tool approval.
-        let (permission, reviewable, auto_approved) =
-            if call.tool() == Tool::UpdatePlan && state.journal.snapshot.parent.is_some() {
-                let (check, reviewable) = state.gate.evaluate_detailed(call, policy);
-                (check, reviewable, false)
-            } else if matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
-                (state.gate.evaluate_plan(call, policy), false, false)
-            } else if review_denied {
-                (state.gate.evaluate_review(call, policy), false, false)
-            } else if state.journal.snapshot.settings.plan_mode || state.agent_requires_readonly() {
-                (state.gate.evaluate_plan(call, policy), false, false)
-            } else if state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.turn.review.is_some())
-            {
-                (state.gate.evaluate_review(call, policy), false, false)
-            } else if approved_reason.is_some() {
-                let (check, auto_approved) = state.gate.approve_auto_review(call, policy);
-                (check, false, auto_approved)
-            } else {
-                let (check, reviewable) = state.gate.evaluate_detailed(call, policy);
-                (check, reviewable, false)
-            };
-        // First enforce the hard plan/review restriction, then command policy.
-        let (permission, reviewable, auto_approved) = if restricted
-            && call.tool() == Tool::Shell
-            && matches!(permission, PermissionCheck::Execute(_))
-        {
-            (state.gate.evaluate(call, policy), false, false)
-        } else {
-            (
-                permission,
-                reviewable && !restricted,
-                auto_approved && !restricted,
-            )
-        };
+        let ctx = PermissionContext::snapshot(&state);
+        shared.runtime().tools.configure_shell(
+            ctx.policy,
+            &state.journal.snapshot.settings.additional_directories,
+        );
+        let (permission, reviewable, auto_review) =
+            evaluate_permission(&state.gate, call, ctx, reviewed.as_ref());
         if let Some(message) = state.gate.take_rules_warning() {
             state
                 .journal
@@ -1575,9 +1627,9 @@ async fn permission<'a>(
         match permission {
             PermissionCheck::Ask(mut approval) => {
                 let should_review = reviewable
-                    && !restricted
-                    && !state.non_interactive()
-                    && policy == PermissionMode::AutoReview;
+                    && !ctx.restricted()
+                    && !ctx.non_interactive
+                    && ctx.policy == PermissionMode::AutoReview;
                 if should_review {
                     match &reviewed {
                         None => {
@@ -1619,7 +1671,7 @@ async fn permission<'a>(
                         RequestKind::Approval(approval)
                     },
                 };
-                if state.non_interactive() {
+                if ctx.non_interactive {
                     let feedback = "No one is available to approve this action. Do not perform it without approval.".to_owned();
                     state
                         .resolve_without_user(
@@ -1661,17 +1713,7 @@ async fn permission<'a>(
                 state.requests.insert(request.id, sender);
                 break (receiver, session_prefixes);
             }
-            permission => {
-                let auto_review =
-                    if auto_approved && matches!(permission, PermissionCheck::Execute(_)) {
-                        approved_reason.map(|reason| AutoReview {
-                            reason: reason.to_owned(),
-                        })
-                    } else {
-                        None
-                    };
-                return Ok(Some((permission, auto_review)));
-            }
+            permission => return Ok(Some((permission, auto_review))),
         }
     };
     let resolution = tokio::select! {
@@ -1864,4 +1906,80 @@ async fn flush(shared: &Shared, pending: &mut Vec<EventPayload>) -> Result<(), C
             .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canter_tools::{LocalExecutor, PermissionGate, Tools};
+    use std::{cell::Cell, collections::BTreeMap};
+
+    #[tokio::test]
+    async fn permission_evaluation_reads_readonly_and_policy_once_and_keeps_shell_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules_path = dir.path().join("rules.json");
+        std::fs::write(
+            &rules_path,
+            r#"{"rules":[{"pattern":["ls"],"decision":"prompt"},{"pattern":["pwd"],"decision":"forbidden"}]}"#,
+        )
+        .unwrap();
+        let tools = Tools::new(Arc::new(
+            LocalExecutor::new(dir.path().to_path_buf(), BTreeMap::new(), vec![]).unwrap(),
+        ));
+        let gate = PermissionGate::default().with_rules_file(rules_path);
+        let cancel = CancellationToken::new();
+
+        let prompt_call = tools
+            .prepare(Tool::Shell, "sh-ls", r#"{"command":"ls"}"#, &cancel)
+            .await
+            .unwrap();
+        let forbid_call = tools
+            .prepare(Tool::Shell, "sh-pwd", r#"{"command":"pwd"}"#, &cancel)
+            .await
+            .unwrap();
+
+        for initial_readonly in [false, true] {
+            let policy_reads = Cell::new(0usize);
+            let readonly_reads = Cell::new(0usize);
+            let ctx = PermissionContext::snapshot_with(
+                || {
+                    policy_reads.set(policy_reads.get() + 1);
+                    PermissionMode::AutoReview
+                },
+                false,
+                || {
+                    let count = readonly_reads.get();
+                    readonly_reads.set(count + 1);
+                    if count == 0 {
+                        initial_readonly
+                    } else {
+                        !initial_readonly
+                    }
+                },
+                false,
+                true,
+                false,
+            );
+            assert_eq!(policy_reads.get(), 1);
+            assert_eq!(readonly_reads.get(), 1);
+
+            let (prompt_check, reviewable, auto_review) =
+                evaluate_permission(&gate, &prompt_call, ctx, None);
+            assert!(
+                matches!(prompt_check, PermissionCheck::Ask(_))
+                    && !reviewable
+                    && auto_review.is_none(),
+                "prompt rule on read-only shell must never be bypassed (initial_readonly={initial_readonly})"
+            );
+
+            let (forbid_check, reviewable, auto_review) =
+                evaluate_permission(&gate, &forbid_call, ctx, None);
+            assert!(
+                matches!(forbid_check, PermissionCheck::Forbidden { .. })
+                    && !reviewable
+                    && auto_review.is_none(),
+                "forbidden rule on read-only shell must never be bypassed (initial_readonly={initial_readonly})"
+            );
+        }
+    }
 }
