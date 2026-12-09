@@ -634,6 +634,7 @@ dependencies = [
  "canter-protocol",
  "canter-server",
  "chrono",
+ "croner",
  "crossterm",
  "futures-util",
  "jiff 1.1.1",
