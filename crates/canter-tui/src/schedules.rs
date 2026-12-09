@@ -10,11 +10,19 @@ use crate::{
 use canter_protocol::{
     OnceTime, PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleInput,
     ScheduleListResponse, ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus, ScheduleSpec,
-    ScheduleTrigger, ScheduleUpdateParams, SessionSnapshot, parse_schedule_when,
+    ScheduleTrigger, ScheduleUpdateParams, SessionSnapshot, Weekday, parse_duration_ms,
+    parse_once_time, parse_time_hhmm,
 };
 use chrono::{DateTime, FixedOffset, Local, Utc};
+use croner::{
+    Cron,
+    parser::{CronParser, Seconds, Year},
+};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{style::Style, text::Span};
+use ratatui::{
+    style::{Modifier, Style},
+    text::Span,
+};
 
 const MODES: [PermissionMode; 4] = [
     PermissionMode::AutoReview,
@@ -23,25 +31,93 @@ const MODES: [PermissionMode; 4] = [
     PermissionMode::AllowAll,
 ];
 
+/// How often a schedule repeats, picked with ←→ in the form's first row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Repeat {
+    Once,
+    Daily,
+    Weekdays,
+    Weekly,
+    Cron,
+}
+
+impl Repeat {
+    const ALL: [Self; 5] = [
+        Self::Once,
+        Self::Daily,
+        Self::Weekdays,
+        Self::Weekly,
+        Self::Cron,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Once => "Once",
+            Self::Daily => "Daily",
+            Self::Weekdays => "Weekdays",
+            Self::Weekly => "Weekly",
+            Self::Cron => "Cron",
+        }
+    }
+}
+
+/// Quick choices for a one-shot run; `Custom` opens a text row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OncePreset {
+    In30Minutes,
+    In1Hour,
+    Tonight,
+    Tomorrow,
+    Custom,
+}
+
+impl OncePreset {
+    const ALL: [Self; 5] = [
+        Self::In30Minutes,
+        Self::In1Hour,
+        Self::Tonight,
+        Self::Tomorrow,
+        Self::Custom,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::In30Minutes => "In 30 minutes",
+            Self::In1Hour => "In 1 hour",
+            Self::Tonight => "Tonight 22:00",
+            Self::Tomorrow => "Tomorrow 09:00",
+            Self::Custom => "Custom…",
+        }
+    }
+}
+
+const WEEKDAY_SET: [Weekday; 5] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FormField {
-    When,
+    Repeat,
+    At,
+    Custom,
+    Days,
+    Time,
+    Cron,
     Prompt,
     Name,
     Mode,
 }
 
 impl FormField {
-    const ALL: [Self; 4] = [Self::When, Self::Prompt, Self::Name, Self::Mode];
-
-    fn next(self) -> Self {
-        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0);
-        Self::ALL[(idx + 1) % Self::ALL.len()]
-    }
-
-    fn prev(self) -> Self {
-        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0);
-        Self::ALL[(idx + Self::ALL.len() - 1) % Self::ALL.len()]
+    fn is_when(self) -> bool {
+        matches!(
+            self,
+            Self::Repeat | Self::At | Self::Custom | Self::Days | Self::Time | Self::Cron
+        )
     }
 }
 
@@ -51,7 +127,13 @@ pub(crate) struct Form {
     pub cwd: String,
     pub model: Option<String>,
     pub effort: Option<ReasoningEffort>,
-    pub when: String,
+    pub repeat: Repeat,
+    pub once_preset: OncePreset,
+    pub custom: String,
+    pub time: String,
+    pub days: [bool; 7],
+    pub day_cursor: usize,
+    pub cron: String,
     pub when_readonly: bool,
     pub when_modified: bool,
     pub server_timezone: String,
@@ -81,7 +163,13 @@ impl Form {
             cwd: snapshot.settings.cwd.clone(),
             model,
             effort,
-            when: String::new(),
+            repeat: Repeat::Once,
+            once_preset: OncePreset::In30Minutes,
+            custom: String::new(),
+            time: String::new(),
+            days: [false; 7],
+            day_cursor: 0,
+            cron: String::new(),
             when_readonly: false,
             when_modified: true,
             server_timezone,
@@ -90,7 +178,7 @@ impl Form {
             prompt: prefill_prompt.trim().to_string(),
             name: String::new(),
             mode: PermissionMode::AutoReview,
-            field: FormField::When,
+            field: FormField::Repeat,
             error: None,
         }
     }
@@ -104,14 +192,19 @@ impl Form {
         let offset = schedule
             .next_run_utc_offset_seconds
             .or(fallback_offset_seconds);
-        let when = format_schedule_for_edit(&schedule.schedule, offset, server_timezone);
-        Self {
+        let mut form = Self {
             editing_id: Some(schedule.id.clone()),
             return_to_list: true,
             cwd: schedule.cwd.clone(),
             model: schedule.model.clone(),
             effort: schedule.reasoning_effort,
-            when,
+            repeat: Repeat::Once,
+            once_preset: OncePreset::In30Minutes,
+            custom: String::new(),
+            time: String::new(),
+            days: [false; 7],
+            day_cursor: 0,
+            cron: String::new(),
             when_readonly,
             when_modified: false,
             server_timezone: server_timezone.to_string(),
@@ -127,25 +220,92 @@ impl Form {
             field: if when_readonly {
                 FormField::Prompt
             } else {
-                FormField::When
+                FormField::Repeat
             },
             error: None,
+        };
+        match &schedule.schedule {
+            ScheduleSpec::Daily { hour, minute } => {
+                form.repeat = Repeat::Daily;
+                form.time = format!("{hour:02}:{minute:02}");
+            }
+            ScheduleSpec::Weekly { days, hour, minute } => {
+                form.repeat = if days.as_slice() == WEEKDAY_SET {
+                    Repeat::Weekdays
+                } else {
+                    Repeat::Weekly
+                };
+                for day in days {
+                    if let Some(idx) = Weekday::ALL.iter().position(|d| d == day) {
+                        form.days[idx] = true;
+                    }
+                }
+                form.time = format!("{hour:02}:{minute:02}");
+            }
+            ScheduleSpec::Cron { expression } => {
+                form.repeat = Repeat::Cron;
+                form.cron = expression.clone();
+            }
+            ScheduleSpec::Once { at } => {
+                form.repeat = Repeat::Once;
+                form.once_preset = OncePreset::Custom;
+                form.custom = format_timestamp_in(*at, offset, server_timezone, "%Y-%m-%d %H:%M");
+            }
+            ScheduleSpec::Unknown => {}
         }
+        form
     }
 
     pub fn paste(&mut self, text: &str) {
         let cleaned = text.replace(['\r', '\n'], " ");
-        match self.field {
-            FormField::When if !self.when_readonly => {
-                self.when.push_str(&cleaned);
+        let is_when = self.field.is_when();
+        if let Some(buf) = self.active_text_mut() {
+            buf.push_str(&cleaned);
+            if is_when {
                 self.when_modified = true;
             }
-            FormField::When => {}
-            FormField::Prompt => self.prompt.push_str(&cleaned),
-            FormField::Name => self.name.push_str(&cleaned),
-            FormField::Mode => {}
         }
         self.error = None;
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.clock_override_ms
+            .unwrap_or_else(|| Utc::now().timestamp_millis())
+    }
+
+    /// Rows shown for the current repeat choice, top to bottom.
+    fn visible_fields(&self) -> Vec<FormField> {
+        let mut fields = Vec::new();
+        if !self.when_readonly {
+            fields.push(FormField::Repeat);
+            match self.repeat {
+                Repeat::Once => {
+                    fields.push(FormField::At);
+                    if self.once_preset == OncePreset::Custom {
+                        fields.push(FormField::Custom);
+                    }
+                }
+                Repeat::Daily | Repeat::Weekdays => fields.push(FormField::Time),
+                Repeat::Weekly => {
+                    fields.push(FormField::Days);
+                    fields.push(FormField::Time);
+                }
+                Repeat::Cron => fields.push(FormField::Cron),
+            }
+        }
+        fields.extend([FormField::Prompt, FormField::Name, FormField::Mode]);
+        fields
+    }
+
+    fn advance_field(&mut self, forward: bool) {
+        let fields = self.visible_fields();
+        let idx = fields.iter().position(|&f| f == self.field).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % fields.len()
+        } else {
+            (idx + fields.len() - 1) % fields.len()
+        };
+        self.field = fields[next];
     }
 
     fn cycle_mode(&mut self, forward: bool) {
@@ -159,25 +319,72 @@ impl Form {
         self.error = None;
     }
 
-    fn advance_field(&mut self, forward: bool) {
-        let mut next = if forward {
-            self.field.next()
+    fn cycle_repeat(&mut self, forward: bool) {
+        let all = Repeat::ALL;
+        let idx = all.iter().position(|&r| r == self.repeat).unwrap_or(0);
+        let next = if forward {
+            (idx + 1) % all.len()
         } else {
-            self.field.prev()
+            (idx + all.len() - 1) % all.len()
         };
-        if self.when_readonly && next == FormField::When {
-            next = if forward { next.next() } else { next.prev() };
+        self.repeat = all[next];
+        if self.repeat == Repeat::Weekly && !self.days.iter().any(|&d| d) {
+            for (idx, day) in Weekday::ALL.iter().enumerate() {
+                self.days[idx] = WEEKDAY_SET.contains(day);
+            }
         }
-        self.field = next;
+        self.when_modified = true;
+        self.error = None;
+    }
+
+    /// `Tonight 22:00` is offered only before 22:00 server time.
+    fn tonight_available(&self, now_ms: i64) -> bool {
+        match resolve_client_timezone(&self.server_timezone, self.server_offset_seconds) {
+            Ok(tz) => {
+                ms_to_jiff_timestamp(now_ms)
+                    .to_zoned_datetime(tz)
+                    .datetime()
+                    .hour()
+                    < 22
+            }
+            Err(_) => true,
+        }
+    }
+
+    fn available_presets(&self, now_ms: i64) -> Vec<OncePreset> {
+        let tonight = self.tonight_available(now_ms);
+        OncePreset::ALL
+            .into_iter()
+            .filter(|&preset| preset != OncePreset::Tonight || tonight)
+            .collect()
+    }
+
+    fn cycle_preset(&mut self, forward: bool) {
+        let presets = self.available_presets(self.now_ms());
+        let next = match presets.iter().position(|&p| p == self.once_preset) {
+            Some(idx) if forward => (idx + 1) % presets.len(),
+            Some(idx) => (idx + presets.len() - 1) % presets.len(),
+            None => 0,
+        };
+        self.once_preset = presets[next];
+        self.when_modified = true;
+        self.error = None;
+    }
+
+    fn toggle_day(&mut self) {
+        self.days[self.day_cursor] = !self.days[self.day_cursor];
+        self.when_modified = true;
+        self.error = None;
     }
 
     fn active_text_mut(&mut self) -> Option<&mut String> {
         match self.field {
-            FormField::When if !self.when_readonly => Some(&mut self.when),
-            FormField::When => None,
+            FormField::Custom => Some(&mut self.custom),
+            FormField::Time => Some(&mut self.time),
+            FormField::Cron => Some(&mut self.cron),
             FormField::Prompt => Some(&mut self.prompt),
             FormField::Name => Some(&mut self.name),
-            FormField::Mode => None,
+            FormField::Repeat | FormField::At | FormField::Days | FormField::Mode => None,
         }
     }
 
@@ -199,18 +406,30 @@ impl Form {
             return Some(FormOutcome::Close);
         }
         match key.code {
-            KeyCode::Tab | KeyCode::Down => {
-                self.advance_field(true);
+            KeyCode::Tab | KeyCode::Down => self.advance_field(true),
+            KeyCode::BackTab | KeyCode::Up => self.advance_field(false),
+            KeyCode::Left | KeyCode::Right => {
+                let forward = key.code == KeyCode::Right;
+                match self.field {
+                    FormField::Repeat => self.cycle_repeat(forward),
+                    FormField::At => self.cycle_preset(forward),
+                    FormField::Days => {
+                        self.day_cursor = if forward {
+                            (self.day_cursor + 1) % 7
+                        } else {
+                            (self.day_cursor + 6) % 7
+                        };
+                    }
+                    FormField::Mode => self.cycle_mode(forward),
+                    _ => {}
+                }
             }
-            KeyCode::BackTab | KeyCode::Up => {
-                self.advance_field(false);
-            }
-            KeyCode::Left if self.field == FormField::Mode => self.cycle_mode(false),
-            KeyCode::Right | KeyCode::Char(' ') if self.field == FormField::Mode => {
-                self.cycle_mode(true);
-            }
+            KeyCode::Char(' ') if self.field == FormField::Repeat => self.cycle_repeat(true),
+            KeyCode::Char(' ') if self.field == FormField::At => self.cycle_preset(true),
+            KeyCode::Char(' ') if self.field == FormField::Days => self.toggle_day(),
+            KeyCode::Char(' ') if self.field == FormField::Mode => self.cycle_mode(true),
             KeyCode::Backspace => {
-                let is_when = self.field == FormField::When;
+                let is_when = self.field.is_when();
                 if let Some(buf) = self.active_text_mut() {
                     buf.pop();
                     if is_when {
@@ -219,15 +438,13 @@ impl Form {
                     self.error = None;
                 }
             }
-            KeyCode::Enter => {
-                return self.submit();
-            }
+            KeyCode::Enter => return self.submit(),
             KeyCode::Char(c)
                 if !key
                     .modifiers
                     .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
-                let is_when = self.field == FormField::When;
+                let is_when = self.field.is_when();
                 if let Some(buf) = self.active_text_mut() {
                     buf.push(c);
                     if is_when {
@@ -241,31 +458,199 @@ impl Form {
         None
     }
 
+    /// The row to focus when the schedule part of the form is invalid.
+    fn when_field(&self) -> FormField {
+        match self.repeat {
+            Repeat::Once if self.once_preset == OncePreset::Custom => FormField::Custom,
+            Repeat::Once => FormField::At,
+            Repeat::Daily | Repeat::Weekdays => FormField::Time,
+            Repeat::Weekly if !self.days.iter().any(|&d| d) => FormField::Days,
+            Repeat::Weekly => FormField::Time,
+            Repeat::Cron => FormField::Cron,
+        }
+    }
+
+    fn once_at(&self, now_ms: i64) -> Result<i64, String> {
+        let tz = self.server_timezone.as_str();
+        let offset = self.server_offset_seconds;
+        match self.once_preset {
+            OncePreset::In30Minutes => Ok(now_ms + 30 * 60_000),
+            OncePreset::In1Hour => Ok(now_ms + 60 * 60_000),
+            OncePreset::Tonight => {
+                if !self.tonight_available(now_ms) {
+                    return Err("It is already past 22:00; pick another time.".into());
+                }
+                resolve_once_time_ms(
+                    &OnceTime::Time {
+                        hour: 22,
+                        minute: 0,
+                    },
+                    now_ms,
+                    tz,
+                    offset,
+                )
+            }
+            OncePreset::Tomorrow => {
+                let zone = resolve_client_timezone(tz, offset)?;
+                let tomorrow = ms_to_jiff_timestamp(now_ms)
+                    .to_zoned_datetime(zone)
+                    .date()
+                    .tomorrow()
+                    .map_err(|error| format!("date overflow: {error}"))?;
+                resolve_once_time_ms(
+                    &OnceTime::DateTime {
+                        year: i32::from(tomorrow.year()),
+                        month: tomorrow.month() as u8,
+                        day: tomorrow.day() as u8,
+                        hour: 9,
+                        minute: 0,
+                    },
+                    now_ms,
+                    tz,
+                    offset,
+                )
+            }
+            OncePreset::Custom => {
+                let value = self.custom.trim();
+                if value.is_empty() {
+                    return Err("Enter a time like 18:30, 2026-12-10 09:00, or in 1h30m.".into());
+                }
+                let lower = value.to_ascii_lowercase();
+                if let Some(rest) = lower.strip_prefix("in ") {
+                    let duration = parse_duration_ms(rest)?;
+                    return now_ms
+                        .checked_add(duration)
+                        .ok_or_else(|| "scheduled timestamp is out of range".to_string());
+                }
+                let value = lower.strip_prefix("once ").unwrap_or(&lower);
+                let once = parse_once_time(value)?;
+                resolve_once_time_ms(&once, now_ms, tz, offset)
+            }
+        }
+    }
+
+    fn time_of_day(&self) -> Result<(u8, u8), String> {
+        if self.time.trim().is_empty() {
+            return Err("Enter a time like 09:00.".into());
+        }
+        parse_time_hhmm(self.time.trim())
+    }
+
+    /// The schedule the current choices describe, checked the way the server will check it.
+    fn spec(&self, now_ms: i64) -> Result<ScheduleSpec, String> {
+        match self.repeat {
+            Repeat::Once => {
+                let at = self.once_at(now_ms)?;
+                if at <= now_ms {
+                    return Err("That time has already passed.".into());
+                }
+                Ok(ScheduleSpec::Once { at })
+            }
+            Repeat::Daily => {
+                let (hour, minute) = self.time_of_day()?;
+                Ok(ScheduleSpec::Daily { hour, minute })
+            }
+            Repeat::Weekdays => {
+                let (hour, minute) = self.time_of_day()?;
+                Ok(ScheduleSpec::Weekly {
+                    days: WEEKDAY_SET.to_vec(),
+                    hour,
+                    minute,
+                })
+            }
+            Repeat::Weekly => {
+                let days: Vec<Weekday> = Weekday::ALL
+                    .into_iter()
+                    .zip(self.days)
+                    .filter_map(|(day, on)| on.then_some(day))
+                    .collect();
+                if days.is_empty() {
+                    return Err("Pick at least one day.".into());
+                }
+                let (hour, minute) = self.time_of_day()?;
+                Ok(ScheduleSpec::Weekly { days, hour, minute })
+            }
+            Repeat::Cron => {
+                if self.cron.trim().is_empty() {
+                    return Err("Enter a 5-field cron expression like 0 9 * * 1-5.".into());
+                }
+                let spec = ScheduleSpec::Cron {
+                    expression: self.cron.trim().to_string(),
+                }
+                .normalize()?;
+                parse_cron(&spec)?;
+                Ok(spec)
+            }
+        }
+    }
+
+    /// Live line under the schedule rows: when it runs next, or what is wrong.
+    fn preview(&self) -> Result<String, String> {
+        let now_ms = self.now_ms();
+        let tz = resolve_client_timezone(&self.server_timezone, self.server_offset_seconds)?;
+        let label =
+            |ms: i64| format_offset_label(ms, self.server_offset_seconds, &self.server_timezone);
+        let when = |ms: i64| {
+            ms_to_jiff_timestamp(ms)
+                .to_zoned_datetime(tz.clone())
+                .strftime("%a %m-%d %H:%M")
+                .to_string()
+        };
+        if self.editing_id.is_some() && !self.when_modified && self.repeat == Repeat::Once {
+            let at = self.once_at(now_ms)?;
+            if at <= now_ms {
+                return Ok(format!(
+                    "Was due {} · change the time to run it again · server time {}",
+                    when(at),
+                    label(at)
+                ));
+            }
+        }
+        let spec = self.spec(now_ms)?;
+        let next = match &spec {
+            ScheduleSpec::Once { at } => *at,
+            _ => {
+                let cron = parse_cron(&spec)?;
+                cron.find_next_occurrence(
+                    &ms_to_jiff_timestamp(now_ms).to_zoned_datetime(tz.clone()),
+                    false,
+                )
+                .map_err(|error| format!("cannot find the next run: {error}"))?
+                .timestamp()
+                .as_millisecond()
+            }
+        };
+        let next_text = format!("{} ({})", when(next), format_until(next - now_ms));
+        let summary = match &spec {
+            ScheduleSpec::Once { .. } => format!("Runs once at {next_text}"),
+            ScheduleSpec::Daily { hour, minute } => {
+                format!("Runs daily at {hour:02}:{minute:02} · next {next_text}")
+            }
+            ScheduleSpec::Weekly { days, hour, minute } if days.as_slice() == WEEKDAY_SET => {
+                format!("Runs every weekday at {hour:02}:{minute:02} · next {next_text}")
+            }
+            ScheduleSpec::Weekly { days, hour, minute } => {
+                let names: Vec<&str> = days.iter().map(|d| weekday_label(*d)).collect();
+                format!(
+                    "Runs on {} at {hour:02}:{minute:02} · next {next_text}",
+                    names.join(", ")
+                )
+            }
+            _ => format!("Cron · next {next_text}"),
+        };
+        Ok(format!("{summary} · server time {}", label(next)))
+    }
+
     fn submit(&mut self) -> Option<FormOutcome> {
-        let now_ms = self
-            .clock_override_ms
-            .unwrap_or_else(|| Utc::now().timestamp_millis());
+        let now_ms = self.now_ms();
         let schedule = if self.editing_id.is_some() && (self.when_readonly || !self.when_modified) {
             None
         } else {
-            let input = match parse_schedule_when(&self.when) {
-                Ok(input) => input,
-                Err(error) => {
-                    self.error = Some(error);
-                    self.field = FormField::When;
-                    return None;
-                }
-            };
-            match resolve_schedule_input(
-                &input,
-                now_ms,
-                &self.server_timezone,
-                self.server_offset_seconds,
-            ) {
+            match self.spec(now_ms) {
                 Ok(spec) => Some(spec),
                 Err(error) => {
                     self.error = Some(error);
-                    self.field = FormField::When;
+                    self.field = self.when_field();
                     return None;
                 }
             }
@@ -311,6 +696,17 @@ impl Form {
         }
     }
 
+    fn keys_hint(&self) -> &'static str {
+        match self.field {
+            FormField::Repeat | FormField::At => {
+                " Tab/↑↓ field · ←→ change · Enter save · Esc cancel"
+            }
+            FormField::Days => " ←→ day · Space select · Tab/↑↓ field · Enter save · Esc cancel",
+            FormField::Mode => " Tab/↑↓ field · ←→ mode · Enter save · Esc cancel",
+            _ => " Tab/↑↓ field · Enter save · Esc cancel",
+        }
+    }
+
     pub fn report(&self, home: Option<&str>) -> Report {
         let heading = if self.editing_id.is_some() {
             "Edit schedule"
@@ -336,20 +732,67 @@ impl Form {
         ];
         if self.when_readonly {
             body.push(Part::Line(vec![
-                Span::styled("   When:   ", theme::secondary()),
+                Span::styled("   Repeat: ", theme::secondary()),
                 Span::styled("unknown (cannot edit schedule time)", theme::secondary()),
             ]));
         } else {
-            body.push(field_line(
-                self.field == FormField::When,
-                "When:  ",
-                &self.when,
-                "09:00, mon-fri 09:00, in 30m, once 18:30, or cron",
+            body.push(choice_line(
+                self.field == FormField::Repeat,
+                "Repeat:",
+                self.repeat.label(),
             ));
-            body.push(Part::Line(vec![Span::styled(
-                "           e.g. in 1h30m · once 2026-12-10 09:00 · 0 9 * * 1-5",
-                theme::secondary(),
-            )]));
+            match self.repeat {
+                Repeat::Once => {
+                    body.push(choice_line(
+                        self.field == FormField::At,
+                        "At:    ",
+                        self.once_preset.label(),
+                    ));
+                    if self.once_preset == OncePreset::Custom {
+                        body.push(field_line(
+                            self.field == FormField::Custom,
+                            "       ",
+                            &self.custom,
+                            "18:30, 2026-12-10 09:00, or in 1h30m",
+                        ));
+                    }
+                }
+                Repeat::Daily | Repeat::Weekdays => body.push(field_line(
+                    self.field == FormField::Time,
+                    "Time:  ",
+                    &self.time,
+                    "09:00",
+                )),
+                Repeat::Weekly => {
+                    body.push(days_line(
+                        self.field == FormField::Days,
+                        &self.days,
+                        self.day_cursor,
+                    ));
+                    body.push(field_line(
+                        self.field == FormField::Time,
+                        "Time:  ",
+                        &self.time,
+                        "09:00",
+                    ));
+                }
+                Repeat::Cron => body.push(field_line(
+                    self.field == FormField::Cron,
+                    "Cron:  ",
+                    &self.cron,
+                    "0 9 * * 1-5 (minute hour day month weekday)",
+                )),
+            }
+            body.push(match self.preview() {
+                Ok(text) => Part::Line(vec![Span::styled(
+                    format!("           → {}", clean(&text)),
+                    theme::secondary(),
+                )]),
+                Err(error) => Part::Line(vec![Span::styled(
+                    format!("           {}", clean(&error)),
+                    theme::failure(),
+                )]),
+            });
         }
         body.push(field_line(
             self.field == FormField::Prompt,
@@ -373,8 +816,7 @@ impl Form {
                 rows: 4,
             });
         }
-        Report::new(crate::report::title(heading, ""), body, Vec::new())
-            .keys(" Tab/↑↓ field · ←→ mode · Enter save · Esc cancel")
+        Report::new(crate::report::title(heading, ""), body, Vec::new()).keys(self.keys_hint())
     }
 }
 
@@ -422,6 +864,99 @@ fn mode_line(active: bool, mode: PermissionMode) -> Part {
         Span::styled(format!("{marker}Mode:   "), label_style),
         value_span,
     ])
+}
+
+fn choice_line(active: bool, label: &str, value: &str) -> Part {
+    let marker = if active { " › " } else { "   " };
+    let label_style = if active {
+        theme::accent().bold()
+    } else {
+        Style::default()
+    };
+    let value_span = if active {
+        Span::styled(format!("< {value} >"), theme::accent().bold())
+    } else {
+        Span::raw(value.to_string())
+    };
+    Part::Line(vec![
+        Span::styled(format!("{marker}{label} "), label_style),
+        value_span,
+    ])
+}
+
+fn days_line(active: bool, days: &[bool; 7], cursor: usize) -> Part {
+    let marker = if active { " › " } else { "   " };
+    let label_style = if active {
+        theme::accent().bold()
+    } else {
+        Style::default()
+    };
+    let mut spans = vec![Span::styled(format!("{marker}Days:   "), label_style)];
+    for (idx, day) in Weekday::ALL.into_iter().enumerate() {
+        let name = weekday_label(day);
+        let text = if days[idx] {
+            format!("[{name}]")
+        } else {
+            format!(" {name} ")
+        };
+        let mut style = if days[idx] {
+            theme::accent()
+        } else {
+            theme::secondary()
+        };
+        if active && idx == cursor {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        spans.push(Span::styled(text, style));
+    }
+    Part::Line(spans)
+}
+
+fn weekday_label(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Mon => "Mon",
+        Weekday::Tue => "Tue",
+        Weekday::Wed => "Wed",
+        Weekday::Thu => "Thu",
+        Weekday::Fri => "Fri",
+        Weekday::Sat => "Sat",
+        Weekday::Sun => "Sun",
+    }
+}
+
+/// `in 30 min`, `in 14h 20m`, `in 2d 3h` for a positive span.
+fn format_until(delta_ms: i64) -> String {
+    let minutes = (delta_ms.max(0) + 59_999) / 60_000;
+    if minutes < 60 {
+        return format!("in {minutes} min");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        let rest = minutes % 60;
+        return if rest == 0 {
+            format!("in {hours}h")
+        } else {
+            format!("in {hours}h {rest}m")
+        };
+    }
+    let days = hours / 24;
+    let rest = hours % 24;
+    if rest == 0 {
+        format!("in {days}d")
+    } else {
+        format!("in {days}d {rest}h")
+    }
+}
+
+/// Parses a recurring spec with the same cron rules as the server (5 fields, no seconds or year).
+fn parse_cron(spec: &ScheduleSpec) -> Result<Cron, String> {
+    let expr = spec.to_cron_expression()?;
+    CronParser::builder()
+        .seconds(Seconds::Disallowed)
+        .year(Year::Disallowed)
+        .build()
+        .parse(&expr)
+        .map_err(|error| format!("Invalid cron expression: {error}"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

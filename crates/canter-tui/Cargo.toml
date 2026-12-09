@@ -20,6 +20,7 @@ pulldown-cmark.workspace = true
 unicode-width.workspace = true
 chrono.workspace = true
 jiff.workspace = true
+croner.workspace = true
 nix.workspace = true
 terminal-colorsaurus.workspace = true
 similar = { workspace = true, features = ["inline"] }

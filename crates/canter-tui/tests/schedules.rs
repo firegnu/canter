@@ -155,9 +155,17 @@ fn schedule_slash_command_opens_form_prefills_prompt_and_submits() {
         assert!(shown.contains(expected), "missing '{expected}':\n{shown}");
     }
 
-    // Fill When = "mon-fri 09:00", tab to Prompt (already filled), tab to Name, type "CI check",
-    // tab to Mode, press Right once -> Ask for execution, press Enter -> CreateSchedule.
-    type_str(&mut ui, "mon-fri 09:00");
+    // Repeat Once -> Daily -> Weekdays, tab to Time, type "09:00", tab to Prompt (already filled),
+    // tab to Name, type "CI check", tab to Mode, press Right once -> Ask for execution, Enter.
+    assert_eq!(key(&mut ui, KeyCode::Right), None); // -> Daily
+    assert_eq!(key(&mut ui, KeyCode::Right), None); // -> Weekdays
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Time
+    type_str(&mut ui, "09:00");
+    assert!(
+        text(&ui).contains("Runs every weekday at 09:00"),
+        "{}",
+        text(&ui)
+    );
     assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Prompt
     assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Name
     type_str(&mut ui, "CI check");
@@ -249,7 +257,8 @@ fn schedules_manager_supports_pause_run_edit_delete_confirm_and_open_session() {
     assert_eq!(key(&mut ui, KeyCode::Char('e')), None);
     let edit_screen = text(&ui);
     assert!(edit_screen.contains("Edit schedule"), "{edit_screen}");
-    assert!(edit_screen.contains("daily 09:00"), "{edit_screen}");
+    assert!(edit_screen.contains("Daily"), "{edit_screen}");
+    assert!(edit_screen.contains("09:00"), "{edit_screen}");
     assert!(edit_screen.contains("Morning check"), "{edit_screen}");
     let update = key(&mut ui, KeyCode::Enter);
     assert!(
@@ -403,35 +412,55 @@ fn schedules_display_converts_timestamps_to_server_timezone() {
     }
 }
 
-#[test]
-fn schedule_form_supports_in_and_once_with_server_timezone() {
-    use canter_protocol::{OnceTime, ScheduleInput};
-    use canter_tui::schedules::resolve_schedule_input;
+/// 2026-12-09 23:00:00Z == 2026-12-09 18:00 America/New_York (-05:00).
+const NY_EVENING_MS: i64 = 1_796_857_200_000;
 
-    // 2026-12-09 23:00:00Z == 2026-12-09 18:00 America/New_York (-05:00)
-    let now_ms = 1_796_857_200_000i64;
-    let mut snapshot = SessionSnapshot::empty("s1");
-    snapshot.settings.cwd = "/work/repo".into();
-    snapshot.settings.model = "deepseek-flash".into();
-
-    let mut ui = Ui::new(TestBackend::new(110, 35), App::new(snapshot, None, 0)).unwrap();
-    ui.draw(1000).unwrap();
-
-    // Open form with America/New_York server timezone and deterministic clock.
+fn open_ny_form(ui: &mut Ui<TestBackend>, prompt: &str, now_ms: i64) {
     ui.app_mut().open_schedule_form_with_timezone(
-        "Ping CI",
+        prompt,
         "America/New_York".into(),
         Some(-5 * 3600),
     );
     ui.app_mut().set_schedule_form_clock(now_ms);
     ui.draw(1000).unwrap();
-    let shown = text(&ui);
-    assert!(shown.contains("in 30m"), "{shown}");
-    assert!(shown.contains("once 18:30"), "{shown}");
-    assert!(shown.contains("once 2026-12-10 09:00"), "{shown}");
+}
 
-    // Submit `in 30m` -> ScheduleSpec::Once { at: now_ms + 30m }.
-    type_str(&mut ui, "in 30m");
+fn form_ui() -> Ui<TestBackend> {
+    let mut snapshot = SessionSnapshot::empty("s1");
+    snapshot.settings.cwd = "/work/repo".into();
+    snapshot.settings.model = "deepseek-flash".into();
+    let mut ui = Ui::new(TestBackend::new(110, 35), App::new(snapshot, None, 0)).unwrap();
+    ui.draw(1000).unwrap();
+    ui
+}
+
+fn created_spec(action: Option<Action>) -> ScheduleSpec {
+    match action {
+        Some(Action::CreateSchedule(params)) => params.schedule,
+        other => panic!("expected CreateSchedule, got {other:?}"),
+    }
+}
+
+#[test]
+fn schedule_form_supports_in_and_once_with_server_timezone() {
+    use canter_protocol::{OnceTime, ScheduleInput};
+    use canter_tui::schedules::resolve_schedule_input;
+
+    let now_ms = NY_EVENING_MS;
+    let mut ui = form_ui();
+
+    // New form: Repeat Once, At In 30 minutes, live preview in server time.
+    open_ny_form(&mut ui, "Ping CI", now_ms);
+    let shown = text(&ui);
+    for expected in [
+        "Repeat:",
+        "Once",
+        "In 30 minutes",
+        "Runs once at Wed 12-09 18:30 (in 30 min)",
+        "server time America/New_York",
+    ] {
+        assert!(shown.contains(expected), "missing '{expected}':\n{shown}");
+    }
     let action = key(&mut ui, KeyCode::Enter);
     assert_eq!(
         action,
@@ -449,23 +478,33 @@ fn schedule_form_supports_in_and_once_with_server_timezone() {
         }))
     );
 
-    // `once 18:30` at 18:00 NY -> same day 18:30 NY (now_ms + 30m).
-    ui.app_mut().open_schedule_form_with_timezone(
-        "Evening check",
-        "America/New_York".into(),
-        Some(-5 * 3600),
+    // Custom… `18:30` at 18:00 NY -> same day 18:30 NY.
+    open_ny_form(&mut ui, "Evening check", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> At
+    assert_eq!(key(&mut ui, KeyCode::Left), None); // In 30 minutes -> Custom…
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> custom text
+    type_str(&mut ui, "18:30");
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: now_ms + 30 * 60_000
+        }
     );
-    ui.app_mut().set_schedule_form_clock(now_ms);
-    ui.draw(1000).unwrap();
-    type_str(&mut ui, "once 18:30");
-    let action = key(&mut ui, KeyCode::Enter);
-    assert!(matches!(
-        action,
-        Some(Action::CreateSchedule(ref params))
-            if params.schedule == ScheduleSpec::Once { at: now_ms + 30 * 60_000 }
-    ));
 
-    // `once 17:30` at 18:00 NY -> rolls to next day 17:30 NY (+23h30m).
+    // Custom… also takes `in 1h30m`.
+    open_ny_form(&mut ui, "Later", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Left), None);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    type_str(&mut ui, "in 1h30m");
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: now_ms + 90 * 60_000
+        }
+    );
+
+    // `17:30` at 18:00 NY -> rolls to next day 17:30 NY (+23h30m).
     let next_day_1730 = resolve_schedule_input(
         &ScheduleInput::Once(OnceTime::Time {
             hour: 17,
@@ -483,7 +522,7 @@ fn schedule_form_supports_in_and_once_with_server_timezone() {
         }
     );
 
-    // `once 2026-12-10 09:00` in Asia/Shanghai (+08:00) -> 2026-12-10 01:00:00Z.
+    // Custom… `2026-12-10 09:00` in Asia/Shanghai (+08:00) -> 2026-12-10 01:00:00Z.
     ui.app_mut().open_schedule_form_with_timezone(
         "Morning deploy",
         "Asia/Shanghai".into(),
@@ -491,13 +530,317 @@ fn schedule_form_supports_in_and_once_with_server_timezone() {
     );
     ui.app_mut().set_schedule_form_clock(now_ms);
     ui.draw(1000).unwrap();
-    type_str(&mut ui, "once 2026-12-10 09:00");
-    let action = key(&mut ui, KeyCode::Enter);
-    assert!(matches!(
-        action,
-        Some(Action::CreateSchedule(ref params))
-            if params.schedule == ScheduleSpec::Once { at: 1_796_864_400_000 }
-    ));
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Left), None);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    type_str(&mut ui, "2026-12-10 09:00");
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: 1_796_864_400_000
+        }
+    );
+}
+
+#[test]
+fn schedule_form_once_presets_hide_tonight_after_22_and_flag_past_times() {
+    let now_ms = NY_EVENING_MS;
+    let mut ui = form_ui();
+
+    // In 1 hour.
+    open_ny_form(&mut ui, "p", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Right), None);
+    assert!(text(&ui).contains("In 1 hour"), "{}", text(&ui));
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: now_ms + 60 * 60_000
+        }
+    );
+
+    // Tonight 22:00 at 18:00 NY -> +4h.
+    open_ny_form(&mut ui, "p", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Right), None);
+    assert_eq!(key(&mut ui, KeyCode::Right), None);
+    assert!(text(&ui).contains("Tonight 22:00"), "{}", text(&ui));
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: now_ms + 4 * 3_600_000
+        }
+    );
+
+    // Tomorrow 09:00 NY = 2026-12-10 14:00Z = +15h.
+    open_ny_form(&mut ui, "p", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    for _ in 0..3 {
+        assert_eq!(key(&mut ui, KeyCode::Right), None);
+    }
+    assert!(text(&ui).contains("Tomorrow 09:00"), "{}", text(&ui));
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Once {
+            at: now_ms + 15 * 3_600_000
+        }
+    );
+
+    // At 22:30 NY, Tonight 22:00 is not offered: In 1 hour -> Tomorrow 09:00.
+    let late_ms = now_ms + 4 * 3_600_000 + 30 * 60_000;
+    open_ny_form(&mut ui, "p", late_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Right), None);
+    assert_eq!(key(&mut ui, KeyCode::Right), None);
+    let shown = text(&ui);
+    assert!(shown.contains("Tomorrow 09:00"), "{shown}");
+    assert!(!shown.contains("Tonight"), "{shown}");
+
+    // A past custom date is flagged live and blocks saving.
+    open_ny_form(&mut ui, "p", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    assert_eq!(key(&mut ui, KeyCode::Left), None);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    type_str(&mut ui, "2026-12-01 09:00");
+    assert!(
+        text(&ui).contains("That time has already passed."),
+        "{}",
+        text(&ui)
+    );
+    assert_eq!(key(&mut ui, KeyCode::Enter), None);
+}
+
+#[test]
+fn schedule_form_builds_daily_weekly_and_cron_with_live_preview() {
+    let now_ms = NY_EVENING_MS;
+    let mut ui = form_ui();
+
+    // Daily: empty time is flagged live, then 07:15.
+    open_ny_form(&mut ui, "p", now_ms);
+    assert_eq!(key(&mut ui, KeyCode::Right), None); // -> Daily
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Time
+    assert!(
+        text(&ui).contains("Enter a time like 09:00."),
+        "{}",
+        text(&ui)
+    );
+    type_str(&mut ui, "07:15");
+    assert!(
+        text(&ui).contains("Runs daily at 07:15 · next Thu 12-10 07:15 (in 13h 15m)"),
+        "{}",
+        text(&ui)
+    );
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Daily {
+            hour: 7,
+            minute: 15
+        }
+    );
+
+    // Weekly starts from Mon–Fri; Space turns Mon off, Sat on -> Tue–Sat at 08:00.
+    open_ny_form(&mut ui, "p", now_ms);
+    for _ in 0..3 {
+        assert_eq!(key(&mut ui, KeyCode::Right), None); // -> Weekly
+    }
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Days
+    assert_eq!(key(&mut ui, KeyCode::Char(' ')), None); // Mon off
+    for _ in 0..5 {
+        assert_eq!(key(&mut ui, KeyCode::Right), None);
+    }
+    assert_eq!(key(&mut ui, KeyCode::Char(' ')), None); // Sat on
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Time
+    type_str(&mut ui, "08:00");
+    assert!(
+        text(&ui).contains("Runs on Tue, Wed, Thu, Fri, Sat at 08:00"),
+        "{}",
+        text(&ui)
+    );
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Weekly {
+            days: vec![
+                Weekday::Tue,
+                Weekday::Wed,
+                Weekday::Thu,
+                Weekday::Fri,
+                Weekday::Sat
+            ],
+            hour: 8,
+            minute: 0,
+        }
+    );
+
+    // Weekly with no day picked is flagged and blocks saving.
+    open_ny_form(&mut ui, "p", now_ms);
+    for _ in 0..3 {
+        assert_eq!(key(&mut ui, KeyCode::Right), None);
+    }
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Days
+    for step in 0..5 {
+        assert_eq!(key(&mut ui, KeyCode::Char(' ')), None);
+        if step < 4 {
+            assert_eq!(key(&mut ui, KeyCode::Right), None);
+        }
+    }
+    assert!(
+        text(&ui).contains("Pick at least one day."),
+        "{}",
+        text(&ui)
+    );
+    assert_eq!(key(&mut ui, KeyCode::Enter), None);
+
+    // Cron: a bad expression is flagged live, a good one previews the next run.
+    open_ny_form(&mut ui, "p", now_ms);
+    for _ in 0..4 {
+        assert_eq!(key(&mut ui, KeyCode::Right), None); // -> Cron
+    }
+    assert_eq!(key(&mut ui, KeyCode::Tab), None);
+    type_str(&mut ui, "99 * * * *");
+    assert!(
+        text(&ui).contains("Invalid cron expression"),
+        "{}",
+        text(&ui)
+    );
+    for _ in 0.."99 * * * *".len() {
+        assert_eq!(key(&mut ui, KeyCode::Backspace), None);
+    }
+    type_str(&mut ui, "0 9 * * 1-5");
+    assert!(
+        text(&ui).contains("Cron · next Thu 12-10 09:00 (in 15h)"),
+        "{}",
+        text(&ui)
+    );
+    assert_eq!(
+        created_spec(key(&mut ui, KeyCode::Enter)),
+        ScheduleSpec::Cron {
+            expression: "0 9 * * 1-5".into()
+        }
+    );
+}
+
+#[test]
+fn schedule_edit_form_backfills_each_kind_and_keeps_time_when_untouched() {
+    let base = sample_schedules().data.remove(0);
+    let with = |id: &str, spec: ScheduleSpec| Schedule {
+        id: id.into(),
+        name: format!("task {id}"),
+        schedule: spec,
+        ..base.clone()
+    };
+    let schedules = ScheduleListResponse {
+        timezone: "Asia/Shanghai".into(),
+        data: vec![
+            with("daily", ScheduleSpec::Daily { hour: 9, minute: 0 }),
+            with(
+                "weekdays",
+                ScheduleSpec::Weekly {
+                    days: vec![
+                        Weekday::Mon,
+                        Weekday::Tue,
+                        Weekday::Wed,
+                        Weekday::Thu,
+                        Weekday::Fri,
+                    ],
+                    hour: 8,
+                    minute: 30,
+                },
+            ),
+            with(
+                "weekly",
+                ScheduleSpec::Weekly {
+                    days: vec![Weekday::Mon, Weekday::Fri],
+                    hour: 10,
+                    minute: 30,
+                },
+            ),
+            with(
+                "cron",
+                ScheduleSpec::Cron {
+                    expression: "0 9 * * 1-5".into(),
+                },
+            ),
+            // 2026-12-10 09:00 Asia/Shanghai.
+            with(
+                "once",
+                ScheduleSpec::Once {
+                    at: 1_796_864_400_000,
+                },
+            ),
+        ],
+    };
+    let runs = ScheduleRunListResponse {
+        timezone: "Asia/Shanghai".into(),
+        data: Vec::new(),
+    };
+    let expected: [(&str, &[&str]); 5] = [
+        ("daily", &["Repeat: < Daily >", "Time:   09:00"]),
+        ("weekdays", &["Repeat: < Weekdays >", "Time:   08:30"]),
+        (
+            "weekly",
+            &[
+                "Repeat: < Weekly >",
+                "[Mon]",
+                "[Fri]",
+                " Tue ",
+                "Time:   10:30",
+            ],
+        ),
+        ("cron", &["Repeat: < Cron >", "0 9 * * 1-5"]),
+        ("once", &["Repeat: < Once >", "Custom…", "2026-12-10 09:00"]),
+    ];
+
+    let mut ui = form_ui();
+    for (idx, (id, lines)) in expected.iter().enumerate() {
+        ui.app_mut()
+            .show_schedules(Ok((schedules.clone(), runs.clone())), None);
+        ui.draw(1000).unwrap();
+        // The list keeps its selection across refreshes: one row down from the last edited task.
+        if idx > 0 {
+            assert_eq!(key(&mut ui, KeyCode::Down), None);
+        }
+        assert_eq!(key(&mut ui, KeyCode::Char('e')), None);
+        let shown = text(&ui);
+        assert!(shown.contains("Edit schedule"), "{shown}");
+        for line in *lines {
+            assert!(shown.contains(line), "{id}: missing '{line}':\n{shown}");
+        }
+        // Only the name changes: the schedule is left out of the update.
+        assert_eq!(key(&mut ui, KeyCode::Up), None); // Repeat -> Mode (wraps)
+        assert_eq!(key(&mut ui, KeyCode::Up), None); // -> Name
+        type_str(&mut ui, "!");
+        match key(&mut ui, KeyCode::Enter) {
+            Some(Action::UpdateSchedule {
+                id: got, params, ..
+            }) => {
+                assert_eq!(&got, id);
+                assert_eq!(params.name.as_deref(), Some(format!("task {id}!").as_str()));
+                assert_eq!(params.schedule, None, "{id}");
+            }
+            other => panic!("{id}: expected UpdateSchedule, got {other:?}"),
+        }
+    }
+
+    // Changing the time does send the new schedule (back up to the daily task first).
+    ui.app_mut()
+        .show_schedules(Ok((schedules.clone(), runs.clone())), None);
+    ui.draw(1000).unwrap();
+    for _ in 0..4 {
+        assert_eq!(key(&mut ui, KeyCode::Up), None);
+    }
+    assert_eq!(key(&mut ui, KeyCode::Char('e')), None);
+    assert_eq!(key(&mut ui, KeyCode::Tab), None); // -> Time
+    assert_eq!(key(&mut ui, KeyCode::Backspace), None);
+    type_str(&mut ui, "5");
+    match key(&mut ui, KeyCode::Enter) {
+        Some(Action::UpdateSchedule { params, .. }) => {
+            assert_eq!(
+                params.schedule,
+                Some(ScheduleSpec::Daily { hour: 9, minute: 5 })
+            );
+        }
+        other => panic!("expected UpdateSchedule, got {other:?}"),
+    }
 }
 
 #[test]

@@ -2908,6 +2908,8 @@ impl App {
     pub fn set_schedule_form_clock(&mut self, now_ms: i64) {
         if let Some((_, form)) = self.schedule_form.as_mut() {
             form.clock_override_ms = Some(now_ms);
+            let report = form.report(self.home.as_deref());
+            self.report = Some(report);
         }
     }
 
