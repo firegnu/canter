@@ -78,6 +78,7 @@ impl ClientError {
 #[derive(Debug, Clone)]
 pub struct Client {
     http: reqwest::Client,
+    upload_http: reqwest::Client,
     origin: Url,
     remote: Option<(String, String)>,
     pub remote_cwd: Option<String>,
@@ -98,13 +99,22 @@ impl Client {
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .default_headers(headers)
+            .default_headers(headers.clone())
             .connect_timeout(std::time::Duration::from_secs(10))
             // Server heartbeats arrive every 15s, even without session events.
             .read_timeout(std::time::Duration::from_secs(45))
             .build()?;
+        // Uploads have no total duration cap while bytes keep flowing; the
+        // server enforces its own 60s idle timeout.
+        let upload_http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .default_headers(headers)
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()?;
         Ok(Self {
             http,
+            upload_http,
             origin,
             remote: Some((name.into(), "unknown".into())),
             remote_cwd: None,
@@ -746,6 +756,7 @@ impl Client {
             .unix_socket(socket.to_path_buf())
             .build()?;
         Ok(Self {
+            upload_http: http.clone(),
             http,
             origin: Url::parse(ORIGIN).expect("static origin"),
             remote: None,
@@ -971,6 +982,95 @@ impl Client {
             .http
             .post(self.url(routes::INPUT, &[session]))
             .json(params.as_ref())
+            .send()
+            .await?;
+        decode(response).await
+    }
+
+    /// POST /v1/sessions/{id}/files?name=<name>: stream a local file to the
+    /// server's upload directory and return its server-side path.
+    pub async fn upload_session_file(
+        &self,
+        session: &str,
+        path: &Path,
+        name: &str,
+        on_progress: impl FnMut(u64) + Send + 'static,
+    ) -> Result<canter_protocol::SessionFile, ClientError> {
+        use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+        let file_path = path.to_path_buf();
+        let (file, size) =
+            tokio::task::spawn_blocking(move || -> Result<(std::fs::File, u64), String> {
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(nix::libc::O_NONBLOCK)
+                    .open(&file_path)
+                    .map_err(|error| format!("cannot read file: {error}"))?;
+                let metadata = file
+                    .metadata()
+                    .map_err(|error| format!("cannot read file: {error}"))?;
+                if !metadata.is_file() {
+                    return Err("path is not a regular file".into());
+                }
+                Ok((file, metadata.len()))
+            })
+            .await
+            .map_err(|_| ClientError::Protocol("cannot read file".into()))?
+            .map_err(ClientError::Protocol)?;
+
+        let mut url = self.url(routes::SESSION_FILES, &[session]);
+        url.query_pairs_mut().append_pair("name", name);
+
+        let body = if size == 0 {
+            reqwest::Body::from(Vec::new())
+        } else {
+            let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(4);
+            tokio::task::spawn_blocking(move || {
+                let mut file = file;
+                let mut remaining = size;
+                let mut buf = vec![0u8; 64 * 1024];
+                while remaining > 0 {
+                    let want = (remaining as usize).min(buf.len());
+                    match file.read(&mut buf[..want]) {
+                        Ok(0) => {
+                            let _ = tx.blocking_send(Err(std::io::Error::new(
+                                std::io::ErrorKind::UnexpectedEof,
+                                "file changed while uploading",
+                            )));
+                            return;
+                        }
+                        Ok(n) => {
+                            remaining -= n as u64;
+                            if tx.blocking_send(Ok(buf[..n].to_vec())).is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(error) => {
+                            let _ = tx.blocking_send(Err(error));
+                            return;
+                        }
+                    }
+                }
+            });
+            let stream = futures_util::stream::unfold(
+                (rx, on_progress),
+                |(mut rx, mut on_progress)| async move {
+                    let item = rx.recv().await?;
+                    if let Ok(chunk) = &item {
+                        on_progress(chunk.len() as u64);
+                    }
+                    Some((item, (rx, on_progress)))
+                },
+            );
+            reqwest::Body::wrap_stream(stream)
+        };
+
+        let response = self
+            .upload_http
+            .post(url)
+            .header(reqwest::header::CONTENT_LENGTH, size)
+            .body(body)
             .send()
             .await?;
         decode(response).await
