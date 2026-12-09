@@ -2592,3 +2592,121 @@ async fn unknown_schedule_kind_reads_safely_and_rejects_create_or_edit() {
 
     fixture.close().await;
 }
+
+#[tokio::test]
+async fn patch_with_unchanged_future_once_keeps_manual_pause() {
+    let start = local_ms(2026, 12, 10, 10, 0, 0);
+    let target = start + 30 * 60_000;
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+
+    let created: ScheduleResponse = fixture
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "cwd": fixture.project(),
+            "prompt": "Check release",
+            "name": "Before rename",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = created.schedule.id.clone();
+
+    // Manually pause before the scheduled time.
+    let paused: ScheduleResponse = fixture
+        .client
+        .post(format!("http://localhost/v1/schedules/{id}/pause"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(paused.schedule.paused);
+
+    // PATCH renaming the task while resending the exact same `once` schedule must stay paused.
+    let renamed: ScheduleResponse = fixture
+        .client
+        .patch(format!("http://localhost/v1/schedules/{id}"))
+        .json(&json!({
+            "name": "After rename",
+            "schedule": { "kind": "once", "at": target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(renamed.schedule.name, "After rename");
+    assert!(
+        renamed.schedule.paused,
+        "resending unchanged once schedule must not unpause"
+    );
+    assert_eq!(renamed.schedule.next_run_at, None);
+
+    // Passing the scheduled time while still paused must NOT fire it.
+    fixture.clock.set(target);
+    fixture.app.schedules.tick_at(&fixture.app, target).await;
+    let runs: ScheduleRunListResponse = fixture
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(runs.data.is_empty());
+
+    // Changing to a *different* future once time still auto-resumes.
+    let new_target = target + 15 * 60_000;
+    let rescheduled: ScheduleResponse = fixture
+        .client
+        .patch(format!("http://localhost/v1/schedules/{id}"))
+        .json(&json!({
+            "schedule": { "kind": "once", "at": new_target }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!rescheduled.schedule.paused);
+    assert_eq!(rescheduled.schedule.next_run_at, Some(new_target));
+
+    // Explicit `paused: true` alongside a new future once time is respected.
+    let newer_target = new_target + 15 * 60_000;
+    let kept_paused: ScheduleResponse = fixture
+        .client
+        .patch(format!("http://localhost/v1/schedules/{id}"))
+        .json(&json!({
+            "schedule": { "kind": "once", "at": newer_target },
+            "paused": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(kept_paused.schedule.paused);
+    assert_eq!(kept_paused.schedule.next_run_at, None);
+
+    fixture.close().await;
+}

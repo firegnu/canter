@@ -1617,16 +1617,8 @@ pub(super) async fn create(
         .schedule
         .normalize()
         .map_err(|error| ApiError::new(ErrorCode::InvalidRequest, &error))?;
-    let now = app.schedules.now_ms();
     match spec {
-        ScheduleSpec::Once { at } => {
-            if at <= now {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidRequest,
-                    "scheduled time is in the past",
-                ));
-            }
-        }
+        ScheduleSpec::Once { .. } => {}
         ScheduleSpec::Unknown => {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
@@ -1651,6 +1643,15 @@ pub(super) async fn create(
     validate_model_and_effort(&app, model.as_deref(), params.reasoning_effort).await?;
     validate_schedule_cwd(&app.home, &params.cwd).await?;
 
+    let now = app.schedules.now_ms();
+    if let ScheduleSpec::Once { at } = spec
+        && at <= now
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "scheduled time is in the past",
+        ));
+    }
     let tz = app.schedules.timezone();
     let stored = StoredSchedule {
         id: new_schedule_id(),
@@ -1715,22 +1716,15 @@ pub(super) async fn update(
         validate_schedule_cwd(&app.home, &cwd).await?;
         next.cwd = cwd;
     }
-    let now = app.schedules.now_ms();
     let mut schedule_changed = false;
-    let mut updated_to_future_once = false;
+    let mut submitted_once_at = None;
     if let Some(spec) = params.schedule {
         let normalized = spec
             .normalize()
             .map_err(|error| ApiError::new(ErrorCode::InvalidRequest, &error))?;
         match normalized {
             ScheduleSpec::Once { at } => {
-                if at <= now {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidRequest,
-                        "scheduled time is in the past",
-                    ));
-                }
-                updated_to_future_once = true;
+                submitted_once_at = Some(at);
             }
             ScheduleSpec::Unknown => {
                 return Err(ApiError::new(
@@ -1768,6 +1762,16 @@ pub(super) async fn update(
         }
         next.approval_policy = policy;
     }
+
+    let now = app.schedules.now_ms();
+    if let Some(at) = submitted_once_at
+        && at <= now
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "scheduled time is in the past",
+        ));
+    }
     let mut resumed = false;
     if let Some(paused) = params.paused {
         if existing.paused && !paused {
@@ -1780,7 +1784,8 @@ pub(super) async fn update(
             resumed = true;
         }
         next.paused = paused;
-    } else if updated_to_future_once && next.paused {
+    } else if schedule_changed && matches!(next.schedule, ScheduleSpec::Once { .. }) && next.paused
+    {
         next.paused = false;
         resumed = true;
     }

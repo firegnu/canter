@@ -975,7 +975,7 @@ async fn schedule_server_with_new_york_tz_handles_cross_season_dst() {
 #[tokio::test]
 async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
     use canter_tui::client::Client;
-    use chrono::{DateTime, Timelike};
+    use chrono::{DateTime, Datelike, Timelike};
 
     let model = FakeModel::start().await;
     let server = TestServer::start_with_tz(&model.url, Some("America/New_York")).await;
@@ -1021,7 +1021,10 @@ async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
         "expected ~30m from {before_ms}, got {in_at}"
     );
 
-    // `--once "2027-07-15 09:00"` from a UTC client converts in the server's America/New_York tz (EDT -04:00 => 13:00Z).
+    // `--once "<next_year>-07-15 09:00"` from a UTC client converts in the server's America/New_York tz (EDT -04:00 => 13:00Z).
+    let next_year = chrono::Utc::now().year() + 1;
+    let once_arg = format!("{next_year}-07-15 09:00");
+    let expected_next = format!("{next_year}-07-15 09:00 (America/New_York)");
     let add_once = server
         .run_cli_with_tz(
             &[
@@ -1030,7 +1033,7 @@ async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
                 "--cwd",
                 &project_str,
                 "--once",
-                "2027-07-15 09:00",
+                &once_arg,
                 "--prompt",
                 "Summer one-shot",
                 "--name",
@@ -1053,8 +1056,8 @@ async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
         "{add_once_out}"
     );
     assert!(
-        add_once_out.contains("2027-07-15 09:00 (America/New_York)"),
-        "{add_once_out}"
+        add_once_out.contains(&expected_next),
+        "expected '{expected_next}' in output:\n{add_once_out}"
     );
     let once_id = extract_schedule_id(&add_once_out);
 
@@ -1067,7 +1070,7 @@ async fn schedule_cli_in_and_once_use_server_timezone_and_check_feature() {
     assert_eq!(
         (utc.hour(), utc.minute()),
         (13, 0),
-        "2027-07-15 09:00 America/New_York must be 13:00 UTC, got {utc}"
+        "{once_arg} America/New_York must be 13:00 UTC, got {utc}"
     );
     assert_eq!(once_sched.next_run_utc_offset_seconds, Some(-4 * 3600));
 
