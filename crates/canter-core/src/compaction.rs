@@ -656,7 +656,7 @@ async fn summarize(
                         response.apply(&event);
                     }
                     Some(Ok(ModelEvent::Usage(usage))) => {
-                        runner::record_usage(
+                        let _ = runner::record_usage(
                             shared,
                             usage,
                             None,
@@ -666,7 +666,7 @@ async fn summarize(
                             goal_id.as_deref(),
                             request_id.as_deref(),
                         )
-                        .await?
+                        .await?;
                     }
                     Some(Ok(ModelEvent::Finished(FinishReason::Stop))) => {
                         response.apply(&ModelEvent::Finished(FinishReason::Stop));

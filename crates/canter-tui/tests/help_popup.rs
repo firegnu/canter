@@ -12,7 +12,7 @@ const SESSION: &str = "s1";
 const NOW: i64 = 0;
 
 /// Every command, in the command list's order, with its line.
-const COMMANDS: [(&str, &str); 38] = [
+const COMMANDS: [(&str, &str); 40] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -65,6 +65,14 @@ const COMMANDS: [(&str, &str); 38] = [
     (
         "/sandbox",
         "Show sandbox scope, or switch on/off for the next turn",
+    ),
+    (
+        "/schedule",
+        "Create a scheduled task for this directory and model",
+    ),
+    (
+        "/schedules",
+        "List and manage scheduled tasks and recent runs",
     ),
     ("/skills", "List this session's skills"),
     ("/statusline", "Choose and order what the status line shows"),

@@ -1060,3 +1060,28 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 - **子 agent**：实时继承父会话的 `autoReview` 档位；子会话审查使用最上层根会话的用户原话，子会话收到的任务文字标明由主 agent 编写、仅作参考；审查用量记在子会话上；仅转给人的请求照旧转发为父会话的 `agent.request.opened`（保留 `reviewReason`）。
 - **钩子**：`autoReview` 档位下钩子 stdin 的 `permission_mode` 为 `"autoReview"`。
 - **兼容性**：旧客户端读到 `approvalPolicy: "autoReview"` 会按 `PermissionMode::Unknown`（未知档，客户端通常按最严处理）解析；`item.autoReview`、`ApprovalRequest.reviewReason` 与 `RequestPurpose::AutoReview` 均为可选或可落入 `Unknown`，旧客户端照常解析、忽略，旧事件与旧快照无这些字段时保持原样读取。
+
+### 定时任务（P2-325，`schedules`）
+
+`/v1/info.features` 增加 `"schedules"`，协议版本仍为 1。本机 Unix socket 和远程 TCP Bearer 认证共用同一套接口。
+
+| 方法与路径 | 请求 | 响应 |
+| --- | --- | --- |
+| `GET /v1/schedules` | 无 | `ScheduleListResponse { timezone, data: Schedule[] }` |
+| `POST /v1/schedules` | `ScheduleCreateParams` | `ScheduleResponse { timezone, schedule }` |
+| `GET /v1/schedules/{id}` | 无 | `ScheduleResponse { timezone, schedule }` |
+| `PATCH /v1/schedules/{id}` | `ScheduleUpdateParams` | `ScheduleResponse { timezone, schedule }` |
+| `DELETE /v1/schedules/{id}` | 无 | `ScheduleDeleteResponse { id }` |
+| `POST /v1/schedules/{id}/pause` | 无 | `ScheduleResponse { timezone, schedule }` |
+| `POST /v1/schedules/{id}/resume` | 无 | `ScheduleResponse { timezone, schedule }` |
+| `POST /v1/schedules/{id}/run` | 无 | `ScheduleRunResponse { run }` |
+| `GET /v1/scheduleRuns?scheduleId=...&limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[] }` |
+| `GET /v1/schedules/{id}/runs?limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[] }` |
+
+- **任务结构（`Schedule`）**：`id`、`name`（创建时省略或留空由服务端从提示词首行截取）、`cwd`（服务端机器上的绝对路径）、`prompt`（非空）、`schedule`（`ScheduleSpec`：`daily { hour, minute }`、`weekly { days, hour, minute }`、`cron { expression }`，其中 `cron` 为标准 5 段表达式，按服务端系统时区库计算）、可选 `model`（省略时运行时取服务端默认；`PATCH` 传空串清空回默认）、可选 `reasoningEffort`（省略时取模型默认；`PATCH` 传 `clearReasoningEffort: true` 清空）、`approvalPolicy`（默认 `autoReview`，`allowAll` 须显式指定）、`paused`、`nextRunAt`（Unix 毫秒，暂停时为 null）、可选 `nextRunUtcOffsetSeconds`（服务端系统时区在 `nextRunAt` 该时刻相对 UTC 的秒偏移，客户端直接按该偏移显示而不重算时区规则）、`createdAt`、`updatedAt`。响应同时给出 `timezone`（服务端机器的 IANA 时区名，未知时回退为目标时刻的固定偏移）。
+- **目录与信任**：创建、修改目录及每次开跑前都检查 `cwd` 为绝对路径、存在、是目录且已被 `trusted_folders.json` 信任；不满足时拒绝创建/修改，也不会在未信任目录中运行。持久化在 `<CANTER_HOME>/schedules.json`（权限 0600，同目录临时文件同步后原子替换）。
+- **到点开轮与会话来源**：服务端常驻墙上时间计时器定期核对（抗睡眠与改钟），到点新建普通顶层会话（名取任务名、目录/模型/思考档位/权限档按任务设置、环境用服务端默认会话环境、按服务端配置套沙箱），以 `session.scheduled { schedule: { scheduleId, scheduleName, runId, trigger } }` 写入会话来源并体现在 `SessionSnapshot.schedule` 与 `SessionSummary.schedule`（均为可选，旧客户端忽略并视为普通会话），再以普通交互轮（`nonInteractive: false`）把提示词作为第一条用户消息发出。客户端未连接也照跑；手动触发 `POST /v1/schedules/{id}/run` 立即开一轮（暂停中的任务也可手动触发），`trigger` 记为 `manual`。
+- **批准与升级**：定时开的轮按会话权限档走，不新增自动放行路径。`autoReview` 照 P2-323 审查并把任务提示词当作用户原话；转人或强制要人批的请求照常打开批准框，停着等任意客户端批，运行记录状态更新为 `waitingApproval`。定时开的轮照普通轮进入 `GET /v1/runningTurns`，`canter upgrade` 照现有规则等待。
+- **重叠、错过与中断**：同一任务上一轮仍在 `running` 或 `waitingApproval` 时又到点，本次不启动，记 `skipped`；服务端未运行或机器睡眠期间错过的触发不补跑，按任务合并为一条 `missed`（含首个错过时间 `scheduledAt`、末次错过时间 `missedUntil`、合并次数 `missedCount` 和英文说明 `reason`），重启后从当前时间计算下一次；服务端停机或崩溃时仍在跑的记录标为 `interrupted`（不自动续跑）。
+- **运行记录（`ScheduleRun`）与删除策略**：`id`、`scheduleId`、`scheduleName`、`trigger`（`scheduled` / `manual`）、`status`（`running` / `waitingApproval` / `completed` / `failed` / `interrupted` / `skipped` / `missed`）、`scheduledAt`、可选 `startedAt` / `utcOffsetSeconds`（服务端系统时区在 `startedAt ?? scheduledAt` 该时刻相对 UTC 的秒偏移）/ `completedAt` / `missedUntil` / `missedCount` / `sessionId` / `reason` / `cost`（`UsageCost`，取自本轮及本轮引起的附加请求如自动审查、提示建议的用量，未定价标 `unknown: true`）。`DELETE /v1/schedules/{id}` 仅删除任务定义、**保留既有运行记录**（每条记录保留 `scheduleName` 快照，已结束记录在文件中滚动保留最近 500 条，`running`/`waitingApproval` 活跃记录一直保留到结束），以便后续查看历史结果、花费并打开对应会话。找不到任务时返回 HTTP 404、`ErrorCode::ScheduleNotFound`（`"schedule_not_found"`）。
+- **模型工具**：不向模型提供增、改、删定时任务的工具；任务仅由用户在 CLI、TUI 或其他客户端显式创建和管理。

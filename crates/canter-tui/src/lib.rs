@@ -65,6 +65,7 @@ mod retract;
 pub mod review;
 mod rewind;
 mod run;
+pub mod schedules;
 mod search;
 mod select;
 mod shimmer;

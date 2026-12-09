@@ -121,6 +121,9 @@ pub struct SessionSnapshot {
     pub parent: Option<SessionParent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub schedule: Option<crate::SessionSchedule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub agent: Option<AgentState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional = nullable)]
@@ -166,6 +169,7 @@ impl SessionSnapshot {
         Self {
             sandbox_pending: None,
             parent: None,
+            schedule: None,
             agent: None,
             language_servers: Vec::new(),
             id: id.into(),
@@ -203,6 +207,7 @@ impl SessionSnapshot {
     pub fn summary(&self) -> SessionSummary {
         SessionSummary {
             parent: self.parent.clone(),
+            schedule: self.schedule.clone(),
             agent_status: self.agent.as_ref().map(|agent| agent.status),
             id: self.id.clone(),
             cwd: self.settings.cwd.clone(),
@@ -281,6 +286,9 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub parent: Option<SessionParent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub schedule: Option<crate::SessionSchedule>,
     pub id: String,
     #[serde(default)]
     pub cwd: String,

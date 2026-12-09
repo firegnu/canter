@@ -1234,6 +1234,138 @@ impl Client {
             last_seq: after,
         })
     }
+
+    pub async fn ensure_schedules_feature(&self) -> Result<(), ClientError> {
+        let info = self.info().await?;
+        if !info
+            .features
+            .unwrap_or_default()
+            .iter()
+            .any(|feature| feature == "schedules")
+        {
+            return Err(ClientError::Protocol(self.upgrade_hint(
+                "This server does not support schedules; run canter serve --replace and retry",
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn list_schedules(
+        &self,
+    ) -> Result<canter_protocol::ScheduleListResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .get(self.url(routes::SCHEDULES, &[]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn create_schedule(
+        &self,
+        params: &canter_protocol::ScheduleCreateParams,
+    ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .post(self.url(routes::SCHEDULES, &[]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn update_schedule(
+        &self,
+        id: &str,
+        params: &canter_protocol::ScheduleUpdateParams,
+    ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .patch(self.url(routes::SCHEDULE, &[id]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn delete_schedule(
+        &self,
+        id: &str,
+    ) -> Result<canter_protocol::ScheduleDeleteResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .delete(self.url(routes::SCHEDULE, &[id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn pause_schedule(
+        &self,
+        id: &str,
+    ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .post(self.url(routes::SCHEDULE_PAUSE, &[id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn resume_schedule(
+        &self,
+        id: &str,
+    ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .post(self.url(routes::SCHEDULE_RESUME, &[id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn run_schedule(
+        &self,
+        id: &str,
+    ) -> Result<canter_protocol::ScheduleRunResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        decode(
+            self.http
+                .post(self.url(routes::SCHEDULE_RUN, &[id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn schedule_runs(
+        &self,
+        schedule_id: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<canter_protocol::ScheduleRunListResponse, ClientError> {
+        self.ensure_schedules_feature().await?;
+        let mut url = match schedule_id {
+            Some(id) => self.url(routes::SCHEDULE_TASK_RUNS, &[id]),
+            None => self.url(routes::SCHEDULE_RUNS, &[]),
+        };
+        if let Some(limit) = limit {
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
+        decode(self.http.get(url).send().await?).await
+    }
 }
 
 /// Private, non-replayable answer. Drop it to cancel the server request.

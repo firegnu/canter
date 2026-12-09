@@ -102,6 +102,12 @@ async fn run(arguments: Vec<std::ffi::OsString>, parsed: Result<Command, String>
                 .map(|output| print!("{output}")),
             Err(error) => Err(error.to_string()),
         },
+        Ok(Command::Schedule(command)) => match context() {
+            Ok(context) => canter::schedule::run(command, context)
+                .await
+                .map(|output| print!("{output}")),
+            Err(error) => Err(error),
+        },
         Ok(Command::Usage) => match context() {
             Ok(context) => canter::usage(context)
                 .await
@@ -137,7 +143,10 @@ async fn run(arguments: Vec<std::ffi::OsString>, parsed: Result<Command, String>
             Ok(())
         }
         Err(message) => {
-            if arguments.first().is_some_and(|arg| arg == "auth") {
+            if arguments
+                .first()
+                .is_some_and(|arg| arg == "auth" || arg == "schedule")
+            {
                 eprintln!("canter: {message}");
                 return ExitCode::FAILURE;
             }

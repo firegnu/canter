@@ -16,6 +16,7 @@ pub mod exec;
 pub mod mcp;
 pub mod remote;
 pub mod remotes;
+pub mod schedule;
 pub mod service;
 pub mod skills;
 pub mod stats;
@@ -66,9 +67,10 @@ Usage:
   canter remote add <name> <url>     save a server; read its token from stdin
   canter remote list                 list server names and URLs (no tokens)
   canter remote remove <name>        remove a saved server
+  canter schedule <subcommand>       manage scheduled tasks (add, list, edit, pause, resume, rm, run, runs)
 
 Options:
-  --server <name>       connect to a saved remote (chat, exec, usage, stats, doctor)
+  --server <name>       connect to a saved remote (chat, exec, usage, stats, doctor, schedule)
   --cwd <path>          absolute server directory; required for new remote sessions
   -m, --model <model>  use this model (default: the server's config)
   --add-dir <path>      add a directory to the session (repeatable)
@@ -95,6 +97,7 @@ pub enum Command {
     Exec(exec::Args),
     Mcp(mcp::Command),
     Remote(remote::Command),
+    Schedule(schedule::Command),
     Service(service::Command),
     Skills { force: bool },
     Deployment(deployment::Command),
@@ -207,6 +210,9 @@ fn parse_words(args: Vec<String>) -> Result<Command, String> {
     }
     if args.first().map(String::as_str) == Some("remote") {
         return remote::parse(&args[1..]).map(Command::Remote);
+    }
+    if args.first().map(String::as_str) == Some("schedule") {
+        return schedule::parse(&args[1..]).map(Command::Schedule);
     }
     if args.first().map(String::as_str) == Some("skills") {
         return match args[1..]

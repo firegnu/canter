@@ -836,7 +836,7 @@ pub(crate) async fn record_usage(
     in_turn: bool,
     goal_id: Option<&str>,
     request_id: Option<&str>,
-) -> Result<(), CoreError> {
+) -> Result<UsageCost, CoreError> {
     // Charges and cancellation share the ancestor-first state lock order.
     let parent = shared.parent_agent();
     let mut parent_state = match &parent {
@@ -971,7 +971,7 @@ pub(crate) async fn record_usage(
         parent.save_goal(Some(goal)).await?;
         parent.limit_goal().await?;
     }
-    Ok(())
+    Ok(charge)
 }
 fn add_usage(total: &mut TokenUsageBreakdown, last: &TokenUsageBreakdown) {
     total.input_tokens = total.input_tokens.saturating_add(last.input_tokens);

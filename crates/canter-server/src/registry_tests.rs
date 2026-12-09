@@ -12,7 +12,7 @@ struct Pause {
     release: CancellationToken,
 }
 
-pub(super) struct Block(Arc<Pause>);
+pub(crate) struct Block(Arc<Pause>);
 
 impl Drop for Block {
     fn drop(&mut self) {
@@ -21,7 +21,7 @@ impl Drop for Block {
 }
 
 impl Block {
-    pub(super) async fn reached(&self) {
+    pub(crate) async fn reached(&self) {
         tokio::time::timeout(Duration::from_secs(5), self.0.reached.notified())
             .await
             .expect("operation did not reach the I/O boundary");
@@ -29,7 +29,7 @@ impl Block {
 }
 
 impl Pauses {
-    pub(super) fn block(&self, id: &str, point: &'static str) -> Block {
+    pub(crate) fn block(&self, id: &str, point: &'static str) -> Block {
         let pause = Arc::new(Pause {
             id: id.into(),
             point,

@@ -106,6 +106,13 @@ pub mod routes {
     pub const REWIND: &str = "/v1/sessions/{id}/rewind";
     pub const REWIND_PREVIEW: &str = "/v1/sessions/{id}/rewind/preview";
     pub const EVENTS: &str = "/v1/events";
+    pub const SCHEDULES: &str = "/v1/schedules";
+    pub const SCHEDULE: &str = "/v1/schedules/{id}";
+    pub const SCHEDULE_PAUSE: &str = "/v1/schedules/{id}/pause";
+    pub const SCHEDULE_RESUME: &str = "/v1/schedules/{id}/resume";
+    pub const SCHEDULE_RUN: &str = "/v1/schedules/{id}/run";
+    pub const SCHEDULE_TASK_RUNS: &str = "/v1/schedules/{id}/runs";
+    pub const SCHEDULE_RUNS: &str = "/v1/scheduleRuns";
 }
 
 /// GET query or POST body. POST records trust; restricted opens make no write.
@@ -805,6 +812,7 @@ pub enum ErrorCode {
     Unauthorized,
     InvalidRequest,
     SessionNotFound,
+    ScheduleNotFound,
     TurnMismatch,
     RequestNotFound,
     InvalidDecision,

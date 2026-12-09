@@ -36,6 +36,8 @@ pub enum EventPayload {
     SessionPromptSuggestionsReduced,
     #[serde(rename = "session.parent")]
     SessionParent { parent: crate::SessionParent },
+    #[serde(rename = "session.scheduled")]
+    SessionScheduled { schedule: crate::SessionSchedule },
     #[serde(rename = "telemetry.compaction")]
     TelemetryCompaction {
         turn_id: String,

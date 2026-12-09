@@ -279,6 +279,7 @@ async fn failed_close_can_be_resumed_through_http() {
         session_locks: Default::default(),
         registry_changed: Default::default(),
         managed: Default::default(),
+        schedules: Default::default(),
         #[cfg(test)]
         pauses: Default::default(),
         draining: Default::default(),
@@ -456,6 +457,7 @@ async fn context_report_is_read_only_and_describes_the_next_request() {
         session_locks: Default::default(),
         registry_changed: Default::default(),
         managed: Default::default(),
+        schedules: Default::default(),
         #[cfg(test)]
         pauses: Default::default(),
         draining: Default::default(),
@@ -1029,6 +1031,7 @@ impl BtwTest {
             session_locks: Default::default(),
             registry_changed: Default::default(),
             managed: Default::default(),
+            schedules: Default::default(),
             #[cfg(test)]
             pauses: Default::default(),
             draining: Default::default(),
@@ -1511,6 +1514,7 @@ async fn sandbox_route_reports_the_session_switch_and_current_scope() {
             session_locks: Default::default(),
             registry_changed: Default::default(),
             managed: Default::default(),
+            schedules: Default::default(),
             #[cfg(test)]
             pauses: Default::default(),
             draining: Default::default(),

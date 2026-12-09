@@ -106,7 +106,7 @@ impl ModelReasoning {
         ))
     }
 
-    pub(crate) fn validate(
+    pub fn validate(
         &self,
         model: &str,
         effort: canter_protocol::ReasoningEffort,

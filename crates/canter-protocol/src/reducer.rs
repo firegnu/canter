@@ -156,6 +156,9 @@ pub fn apply_event_mut(snapshot: &mut SessionSnapshot, event: &Event) -> Result<
                 stopped_by_user: false,
             });
         }
+        EventPayload::SessionScheduled { schedule } => {
+            snapshot.schedule = Some(schedule.clone());
+        }
         EventPayload::TurnRetracted { turn_id } => {
             snapshot.turns.retain(|turn| turn.id != *turn_id);
         }

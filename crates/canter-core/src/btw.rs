@@ -1,5 +1,5 @@
 use canter_model::{AssistantContent, Message, ModelEvent, Request};
-use canter_protocol::{BtwEvent, ErrorCode, RequestPurpose};
+use canter_protocol::{BtwEvent, ErrorCode, RequestPurpose, UsageCost};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -135,7 +135,7 @@ Task for the new session:
             } else {
                 RequestPurpose::Btw
             };
-            let result = answer(&shared, request, purpose, &run_cancel, &sender).await;
+            let result = answer(&shared, request, purpose, &run_cancel, &sender, None).await;
             let mut state = shared.state.lock().await;
             state.btw = None;
             let event = match result {
@@ -163,6 +163,7 @@ pub(crate) async fn answer(
     purpose: RequestPurpose,
     cancel: &CancellationToken,
     sender: &mpsc::UnboundedSender<BtwEvent>,
+    mut recorded_cost: Option<&mut Option<UsageCost>>,
 ) -> Result<(), CoreError> {
     let (mut request, _) = crate::images::prepare_request(shared, request).await?;
     let model = request.model.clone();
@@ -226,7 +227,7 @@ pub(crate) async fn answer(
                         ),
                     });
                     if let Some(usage) = usage.take() {
-                        runner::record_usage(
+                        let charge = runner::record_usage(
                             shared,
                             usage,
                             None,
@@ -237,6 +238,12 @@ pub(crate) async fn answer(
                             request_id.as_deref(),
                         )
                         .await?;
+                        if let Some(total) = recorded_cost.as_deref_mut() {
+                            match total {
+                                Some(existing) => existing.add(&charge),
+                                None => *total = Some(charge),
+                            }
+                        }
                     }
                     if shared.state.lock().await.goal_summary.is_some() {
                         break Ok(false);
@@ -271,7 +278,7 @@ pub(crate) async fn answer(
         };
         drop(stream);
         if let Some(usage) = usage {
-            runner::record_usage(
+            let charge = runner::record_usage(
                 shared,
                 usage,
                 None,
@@ -282,6 +289,12 @@ pub(crate) async fn answer(
                 request_id.as_deref(),
             )
             .await?;
+            if let Some(total) = recorded_cost.as_deref_mut() {
+                match total {
+                    Some(existing) => existing.add(&charge),
+                    None => *total = Some(charge),
+                }
+            }
         }
         if !result? || shared.state.lock().await.goal_summary.is_some() {
             return Ok(());

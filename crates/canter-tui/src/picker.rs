@@ -475,6 +475,7 @@ mod tests {
             vec![SessionSummary {
                 agent_status: None,
                 parent: None,
+                schedule: None,
                 id: "s1".into(),
                 cwd: "/work".into(),
                 name: Some("Original session".into()),
@@ -516,6 +517,7 @@ mod tests {
             vec![SessionSummary {
                 agent_status: None,
                 parent: None,
+                schedule: None,
                 id: "s1".into(),
                 cwd: "/project".into(),
                 name: Some("my session".into()),
@@ -579,6 +581,7 @@ mod tests {
         let session = |id: &str, cwd: &str| SessionSummary {
             agent_status: None,
             parent: None,
+            schedule: None,
             id: id.into(),
             cwd: cwd.into(),
             name: Some(format!("session {id}")),
@@ -627,6 +630,7 @@ mod remote_tests {
                 last_event_seq: 0,
                 agent_status: None,
                 parent: None,
+                schedule: None,
                 status: SessionStatus::Idle,
             })
             .to_vec();

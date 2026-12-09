@@ -152,7 +152,20 @@ impl Store {
         parent: canter_protocol::SessionParent,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, Some(parent), timestamp, |path| {
+        self.create_inner(id, settings, Some(parent), None, timestamp, |path| {
+            File::open(path)?.sync_all()
+        })
+    }
+
+    /// Publish the schedule origin marker together with initial settings.
+    pub fn create_scheduled(
+        &self,
+        id: &str,
+        settings: SessionSettings,
+        schedule: canter_protocol::SessionSchedule,
+        timestamp: i64,
+    ) -> Result<SessionWriter, StoreError> {
+        self.create_inner(id, settings, None, Some(schedule), timestamp, |path| {
             File::open(path)?.sync_all()
         })
     }
@@ -164,7 +177,7 @@ impl Store {
         timestamp: i64,
         sync: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, None, timestamp, sync)
+        self.create_inner(id, settings, None, None, timestamp, sync)
     }
 
     fn create_inner(
@@ -172,6 +185,7 @@ impl Store {
         id: &str,
         settings: SessionSettings,
         parent: Option<canter_protocol::SessionParent>,
+        schedule: Option<canter_protocol::SessionSchedule>,
         timestamp: i64,
         mut sync: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> Result<SessionWriter, StoreError> {
@@ -211,6 +225,9 @@ impl Store {
         writer.append(EventPayload::SessionUpdated { settings }, timestamp)?;
         if let Some(parent) = parent {
             writer.append(EventPayload::SessionParent { parent }, timestamp)?;
+        }
+        if let Some(schedule) = schedule {
+            writer.append(EventPayload::SessionScheduled { schedule }, timestamp)?;
         }
         sync(dir)?;
         // Published session directories are nonempty: a competing create's

@@ -171,6 +171,7 @@ async fn serve_with_lsp(
         session_locks: Default::default(),
         registry_changed: Default::default(),
         managed: Default::default(),
+        schedules: Default::default(),
         #[cfg(test)]
         pauses: Default::default(),
         draining: Default::default(),
@@ -199,7 +200,14 @@ async fn serve_with_lsp(
         "canter server ready · {version} · pid {}",
         std::process::id()
     );
+    if let Err(error) = app.schedules.reconcile_startup(&app).await {
+        eprintln!(
+            "Warning: could not reconcile schedules on startup: {}",
+            error.0.message
+        );
+    }
     http::cleanup::start(Arc::downgrade(&app));
+    http::schedules::start(Arc::downgrade(&app));
     let shutdown = app.clone();
     let watcher = reload.watch(Arc::downgrade(&app));
     let home = lease.home.clone();
@@ -273,6 +281,7 @@ async fn serve_with_lsp(
                 let _ = session.close_for_shutdown().await;
             }
         })).await;
+        shutdown.schedules.shutdown(&shutdown).await;
         if let Some(reload) = &shutdown.reload { reload.shutdown().await; }
         shutdown_deadline.set(tokio::time::Instant::now() + Duration::from_secs(5))
             .expect("HTTP shutdown deadline is set once");
