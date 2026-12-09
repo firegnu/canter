@@ -708,25 +708,24 @@ async fn tui_schedule_form_and_manager_end_to_end() {
     tokio::time::sleep(Duration::from_millis(ANSWER_GUARD_MS as u64 + 50)).await;
     send_key(KeyCode::Char('r'));
     wait_for(&backend_buf, "Started \"Summarize commits\"").await;
-    // Poll the server with a timeout until the run reaches a terminal state, then reopen
-    // `/schedules` and verify cost, completed status, and opening the scheduled session.
+    // Wrap the entire polling loop (including HTTP queries) in a single timeout until
+    // the run reaches a terminal state, then reopen `/schedules` and verify all assertions.
     let api_client = Client::new(&socket).unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let runs = api_client.schedule_runs(None, None).await.unwrap();
-        if runs
-            .data
-            .iter()
-            .any(|run| run.status == canter_protocol::ScheduleRunStatus::Completed)
-        {
-            break;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let runs = api_client.schedule_runs(None, None).await.unwrap();
+            if runs
+                .data
+                .iter()
+                .any(|run| run.status == canter_protocol::ScheduleRunStatus::Completed)
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for scheduled run to reach completed state: {runs:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    })
+    .await
+    .expect("timed out waiting for scheduled run to reach completed state");
     send_key(KeyCode::Esc);
     tokio::time::sleep(Duration::from_millis(50)).await;
     type_text("/schedules");
@@ -864,19 +863,21 @@ async fn schedule_server_with_tz_env_computes_and_displays_target_timezone() {
         )
         .await;
     assert!(run.status.success(), "stderr: {}", stderr_str(&run));
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    let completed_run = loop {
-        let runs = api.schedule_runs(Some(&id), None).await.unwrap();
-        if let Some(done) = runs
-            .data
-            .into_iter()
-            .find(|r| r.status == canter_protocol::ScheduleRunStatus::Completed)
-        {
-            break done;
+    let completed_run = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let runs = api.schedule_runs(Some(&id), None).await.unwrap();
+            if let Some(done) = runs
+                .data
+                .into_iter()
+                .find(|r| r.status == canter_protocol::ScheduleRunStatus::Completed)
+            {
+                return done;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        assert!(tokio::time::Instant::now() < deadline);
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    };
+    })
+    .await
+    .expect("timed out waiting for manual run to complete");
     let run_ms = completed_run
         .started_at
         .unwrap_or(completed_run.scheduled_at);
@@ -907,6 +908,65 @@ async fn schedule_server_with_tz_env_computes_and_displays_target_timezone() {
             && runs_out.contains(&expected_run_str),
         "expected Vancouver local run time '{expected_run_str}' in:\n{runs_out}"
     );
+
+    server.stop().await;
+    model.stop().await;
+}
+
+// Re-review round 2 item 1 (end-to-end with real TZ=America/New_York process):
+// scheduling July 15 09:00 across DST evaluates against system zoneinfo rules (EDT, -04:00 => 13:00 UTC)
+// and displays `09:00 (America/New_York)` from a client running in TZ=UTC.
+#[tokio::test]
+async fn schedule_server_with_new_york_tz_handles_cross_season_dst() {
+    use canter_tui::client::Client;
+    use chrono::{DateTime, Timelike};
+
+    let model = FakeModel::start().await;
+    let server = TestServer::start_with_tz(&model.url, Some("America/New_York")).await;
+    let state = server.root.path().join("state");
+    let project = server.root.path().join("project");
+    let project_str = project.to_string_lossy().into_owned();
+
+    let add = server
+        .run_cli_with_tz(
+            &[
+                "schedule",
+                "add",
+                "--cwd",
+                &project_str,
+                "--cron",
+                "0 9 15 7 *",
+                "--prompt",
+                "Check July metrics",
+                "--name",
+                "July check",
+            ],
+            &state,
+            &project,
+            None,
+            Some("UTC"),
+        )
+        .await;
+    assert!(add.status.success(), "stderr: {}", stderr_str(&add));
+    let add_out = stdout_str(&add);
+    assert!(
+        add_out.contains("07-15 09:00 (America/New_York)"),
+        "expected 07-15 09:00 (America/New_York) in CLI output, got:\n{add_out}"
+    );
+    let id = extract_schedule_id(&add_out);
+
+    let api = Client::new(&state.join("server.sock")).unwrap();
+    let listed = api.list_schedules().await.unwrap();
+    assert_eq!(listed.timezone, "America/New_York");
+    let sched = listed.data.iter().find(|s| s.id == id).unwrap();
+    let next_ms = sched.next_run_at.expect("next_run_at");
+    let utc = DateTime::from_timestamp_millis(next_ms).unwrap();
+    assert_eq!(
+        (utc.hour(), utc.minute()),
+        (13, 0),
+        "July 15 09:00 America/New_York must be 13:00 UTC (EDT), got {utc}"
+    );
+    assert_eq!(sched.next_run_utc_offset_seconds, Some(-4 * 3600));
 
     server.stop().await;
     model.stop().await;

@@ -1634,3 +1634,174 @@ async fn server_timezone_matches_calculation_and_reported_name() {
     ny.close().await;
     vancouver.close().await;
 }
+
+// Re-review round 2 item 1:
+// (a) Scheduling across a DST boundary (December in America/New_York for July 15 09:00)
+//     uses the target date's full timezone rule (EDT = UTC-4 => 13:00 UTC), not the
+//     starting instant's offset (EST = UTC-5 => 14:00 UTC).
+// (b) On a DST fall-back day (America/New_York 2027-11-07), a fixed daily 01:30 task
+//     fires once (05:30 UTC, EDT) and does not fire again at 06:30 UTC (EST), and
+//     `missed_window` agrees with `next_occurrence_ms`.
+#[tokio::test]
+async fn dst_cross_season_and_fall_back_fixed_time_fires_once() {
+    let ny_tz = schedules::resolve_server_timezone(Some("America/New_York"));
+    assert_eq!(ny_tz.name_at(0), "America/New_York");
+
+    // Part A: December 2026 in America/New_York -> annual July 15 09:00 must be 2027-07-15T13:00:00Z.
+    let dec_2026 = chrono::DateTime::parse_from_rfc3339("2026-12-10T12:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let expected_july_15_utc = chrono::DateTime::parse_from_rfc3339("2027-07-15T13:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let cross = ScheduleFixture::new_with_tz(json!({}), dec_2026, ny_tz.clone()).await;
+    let annual: ScheduleResponse = cross
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Midsummer check",
+            "cwd": cross.project(),
+            "prompt": "Check summer metrics",
+            "schedule": { "kind": "cron", "expression": "0 9 15 7 *" }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(annual.timezone, "America/New_York");
+    assert_eq!(
+        annual.schedule.next_run_at,
+        Some(expected_july_15_utc),
+        "July 15 09:00 America/New_York must be 13:00 UTC (EDT), not 14:00 UTC (EST)"
+    );
+    assert_eq!(annual.schedule.next_run_utc_offset_seconds, Some(-4 * 3600));
+    // `missed_window` uses the exact same ZonedDateTime path and finds the same 13:00 UTC instant.
+    let july_window_end = chrono::DateTime::parse_from_rfc3339("2027-07-15T15:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        ny_tz.missed_window(
+            &ScheduleSpec::Cron {
+                expression: "0 9 15 7 *".into()
+            },
+            dec_2026,
+            july_window_end
+        ),
+        Some((expected_july_15_utc, expected_july_15_utc, 1))
+    );
+    cross.close().await;
+
+    // Part B: Fall-back day 2027-11-07 in America/New_York (02:00 EDT -> 01:00 EST).
+    // Daily 01:30 must fire once at 05:30 UTC (first 01:30, EDT) and NOT at 06:30 UTC (EST).
+    let fall_back_start = chrono::DateTime::parse_from_rfc3339("2027-11-07T05:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let first_0130_utc = chrono::DateTime::parse_from_rfc3339("2027-11-07T05:30:00Z")
+        .unwrap()
+        .timestamp_millis();
+    let next_day_0130_utc = chrono::DateTime::parse_from_rfc3339("2027-11-08T06:30:00Z")
+        .unwrap()
+        .timestamp_millis();
+
+    let fallback = ScheduleFixture::new_with_tz(json!({}), fall_back_start, ny_tz.clone()).await;
+    let daily: ScheduleResponse = fallback
+        .client
+        .post("http://localhost/v1/schedules")
+        .json(&json!({
+            "name": "Early morning job",
+            "cwd": fallback.project(),
+            "prompt": "Run early job",
+            "schedule": { "kind": "daily", "hour": 1, "minute": 30 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = daily.schedule.id.clone();
+    assert_eq!(daily.schedule.next_run_at, Some(first_0130_utc));
+    assert_eq!(daily.schedule.next_run_utc_offset_seconds, Some(-4 * 3600));
+
+    // Provide two replies so a buggy duplicate fire would actually succeed and show up in runs.
+    fallback.respond(vec![
+        reply("First 01:30 run.", 100, 50),
+        reply("Unexpected duplicate run.", 100, 50),
+    ]);
+
+    // First 01:30 (EDT, 05:30:05Z) fires.
+    fallback.clock.set(first_0130_utc + 5_000);
+    fallback.app.schedules.tick(&fallback.app).await;
+    let first_run = fallback
+        .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Completed)
+        .await;
+    assert_eq!(first_run.scheduled_at, first_0130_utc);
+    assert_eq!(first_run.utc_offset_seconds, Some(-4 * 3600));
+
+    // Walk across the fall-back repeat hour (06:00Z, 06:30Z = second 01:30 EST, 07:00Z = 02:00 EST).
+    for ts in [
+        "2027-11-07T06:00:05Z",
+        "2027-11-07T06:30:05Z",
+        "2027-11-07T07:00:05Z",
+    ] {
+        let ms = chrono::DateTime::parse_from_rfc3339(ts)
+            .unwrap()
+            .timestamp_millis();
+        fallback.clock.set(ms);
+        fallback.app.schedules.tick(&fallback.app).await;
+    }
+
+    let runs: ScheduleRunListResponse = fallback
+        .client
+        .get(format!("http://localhost/v1/schedules/{id}/runs"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        runs.data.len(),
+        1,
+        "daily 01:30 must fire only once on fall-back day, got: {:?}",
+        runs.data
+    );
+    assert_eq!(runs.data[0].id, first_run.id);
+
+    // Next occurrence after 07:00Z is the next day at 01:30 EST (06:30 UTC, -5h).
+    let listed: ScheduleListResponse = fallback
+        .client
+        .get("http://localhost/v1/schedules")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed.data[0].next_run_at, Some(next_day_0130_utc));
+    assert_eq!(listed.data[0].next_run_utc_offset_seconds, Some(-5 * 3600));
+
+    // `missed_window` over the entire fall-back day (05:00Z..08:00Z) also counts exactly 1 run.
+    let fall_back_end = chrono::DateTime::parse_from_rfc3339("2027-11-07T08:00:00Z")
+        .unwrap()
+        .timestamp_millis();
+    assert_eq!(
+        ny_tz.missed_window(
+            &ScheduleSpec::Daily {
+                hour: 1,
+                minute: 30
+            },
+            fall_back_start,
+            fall_back_end
+        ),
+        Some((first_0130_utc, first_0130_utc, 1))
+    );
+
+    fallback.close().await;
+}

@@ -21,9 +21,7 @@ use axum::{
 };
 use canter_core::Session;
 use canter_protocol::*;
-use chrono::{
-    DateTime, Datelike, FixedOffset, MappedLocalTime, NaiveDate, NaiveDateTime, Timelike,
-};
+use chrono::FixedOffset;
 use croner::{
     Cron,
     parser::{CronParser, Seconds, Year},
@@ -132,8 +130,9 @@ struct Inner {
 }
 
 /// Server timezone backed by the host system's timezone database via `jiff`
-/// (no bundled timezone rules). Implements `chrono::TimeZone` so `croner`
-/// evaluates every target date against the host's live zoneinfo/TZ rules.
+/// (no bundled timezone rules). Evaluates cron occurrences directly on
+/// `jiff::ZonedDateTime` via `croner`'s `jiff` backend so cross-DST searches
+/// and fall-back repeats always retain full host timezone transition rules.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ServerTimezone(jiff::tz::TimeZone);
 
@@ -151,6 +150,10 @@ impl ServerTimezone {
         )
     }
 
+    fn zoned_at(&self, ms: i64) -> jiff::ZonedDateTime {
+        ms_to_jiff_timestamp(ms).to_zoned_datetime(self.0.clone())
+    }
+
     pub(crate) fn offset_seconds_at(&self, ms: i64) -> i32 {
         self.0.to_offset(ms_to_jiff_timestamp(ms)).seconds()
     }
@@ -166,13 +169,15 @@ impl ServerTimezone {
 
     pub(crate) fn next_occurrence_ms(&self, spec: &ScheduleSpec, after_ms: i64) -> Option<i64> {
         let cron = parse_cron(spec).ok()?;
-        let dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(self);
-        cron.find_next_occurrence(&dt, false)
+        let start = self.zoned_at(after_ms);
+        cron.find_next_occurrence(&start, false)
             .ok()
-            .map(|next| next.timestamp_millis())
+            .map(|next| next.timestamp().as_millisecond())
     }
 
-    fn missed_window(
+    /// Find `(first_ms, last_ms, count)` of occurrences strictly in `(after_ms, up_to_ms]`,
+    /// sharing the exact same `jiff::ZonedDateTime` cron evaluation path as `next_occurrence_ms`.
+    pub(crate) fn missed_window(
         &self,
         spec: &ScheduleSpec,
         after_ms: i64,
@@ -182,56 +187,43 @@ impl ServerTimezone {
             return None;
         }
         let cron = parse_cron(spec).ok()?;
-        let after_dt = DateTime::from_timestamp_millis(after_ms)?.with_timezone(self);
-        let up_to_dt = DateTime::from_timestamp_millis(up_to_ms)?.with_timezone(self);
-        missed_window_in_tz(&cron, after_dt, up_to_dt, up_to_ms)
+        let after_dt = self.zoned_at(after_ms);
+        let up_to_dt = self.zoned_at(up_to_ms);
+        let first = cron.find_next_occurrence(&after_dt, false).ok()?;
+        let first_ms = first.timestamp().as_millisecond();
+        if first_ms > up_to_ms {
+            return None;
+        }
+        let last_ms = cron
+            .find_previous_occurrence(&up_to_dt, true)
+            .ok()
+            .map(|dt| dt.timestamp().as_millisecond())
+            .filter(|&ms| ms >= first_ms)
+            .unwrap_or(first_ms);
+        let mut count: u32 = 1;
+        let mut cursor = first;
+        while count < MAX_MISSED_COUNT_STEPS {
+            match cron.find_next_occurrence(&cursor, false) {
+                Ok(next) if next.timestamp().as_millisecond() <= up_to_ms => {
+                    count += 1;
+                    cursor = next;
+                }
+                _ => break,
+            }
+        }
+        Some((first_ms, last_ms, count))
     }
 
     fn format_minute(&self, ms: i64) -> String {
-        DateTime::from_timestamp_millis(ms)
-            .map(|utc| utc.with_timezone(self).format("%Y-%m-%d %H:%M").to_string())
-            .unwrap_or_else(|| ms.to_string())
-    }
-}
-
-impl chrono::TimeZone for ServerTimezone {
-    type Offset = FixedOffset;
-
-    fn from_offset(offset: &Self::Offset) -> Self {
-        let jiff_offset = jiff::tz::Offset::from_seconds(offset.local_minus_utc())
-            .expect("chrono FixedOffset within jiff range");
-        Self(jiff::tz::TimeZone::fixed(jiff_offset))
-    }
-
-    fn offset_from_local_date(&self, local: &NaiveDate) -> MappedLocalTime<Self::Offset> {
-        self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).expect("valid midnight"))
-    }
-
-    fn offset_from_local_datetime(&self, local: &NaiveDateTime) -> MappedLocalTime<Self::Offset> {
-        let Some(dt) = naive_to_jiff_datetime(local) else {
-            return MappedLocalTime::None;
-        };
-        match self.0.to_ambiguous_timestamp(dt).offset() {
-            jiff::tz::AmbiguousOffset::Unambiguous { offset } => {
-                MappedLocalTime::Single(jiff_to_chrono_offset(offset))
-            }
-            jiff::tz::AmbiguousOffset::Fold { before, after } => MappedLocalTime::Ambiguous(
-                jiff_to_chrono_offset(before),
-                jiff_to_chrono_offset(after),
-            ),
-            jiff::tz::AmbiguousOffset::Gap { .. } => MappedLocalTime::None,
-        }
-    }
-
-    fn offset_from_utc_date(&self, utc: &NaiveDate) -> Self::Offset {
-        self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).expect("valid midnight"))
-    }
-
-    fn offset_from_utc_datetime(&self, utc: &NaiveDateTime) -> Self::Offset {
-        let utc = utc.and_utc();
-        let ts = jiff::Timestamp::new(utc.timestamp(), utc.timestamp_subsec_nanos() as i32)
-            .unwrap_or(jiff::Timestamp::UNIX_EPOCH);
-        jiff_to_chrono_offset(self.0.to_offset(ts))
+        let dt = self.zoned_at(ms).datetime();
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}",
+            dt.year(),
+            dt.month(),
+            dt.day(),
+            dt.hour(),
+            dt.minute()
+        )
     }
 }
 
@@ -239,24 +231,6 @@ fn ms_to_jiff_timestamp(ms: i64) -> jiff::Timestamp {
     let secs = ms.div_euclid(1_000);
     let nanos = (ms.rem_euclid(1_000) * 1_000_000) as i32;
     jiff::Timestamp::new(secs, nanos).unwrap_or(jiff::Timestamp::UNIX_EPOCH)
-}
-
-fn naive_to_jiff_datetime(local: &NaiveDateTime) -> Option<jiff::civil::DateTime> {
-    let year = i16::try_from(local.year()).ok()?;
-    jiff::civil::DateTime::new(
-        year,
-        local.month() as i8,
-        local.day() as i8,
-        local.hour() as i8,
-        local.minute() as i8,
-        local.second().min(59) as i8,
-        local.nanosecond().min(999_999_999) as i32,
-    )
-    .ok()
-}
-
-fn jiff_to_chrono_offset(offset: jiff::tz::Offset) -> FixedOffset {
-    FixedOffset::east_opt(offset.seconds()).expect("jiff offset within chrono FixedOffset range")
 }
 
 fn format_utc_offset_seconds(secs: i32) -> String {
@@ -1226,38 +1200,6 @@ pub(crate) fn parse_cron(spec: &ScheduleSpec) -> Result<Cron, ApiError> {
             &format!("Invalid cron expression: {error}"),
         )
     })
-}
-
-/// Find `(first_ms, last_ms, count)` of occurrences strictly in `(after_ms, up_to_ms]`.
-fn missed_window_in_tz<Tz: chrono::TimeZone>(
-    cron: &Cron,
-    after_dt: DateTime<Tz>,
-    up_to_dt: DateTime<Tz>,
-    up_to_ms: i64,
-) -> Option<(i64, i64, u32)> {
-    let first = cron.find_next_occurrence(&after_dt, false).ok()?;
-    let first_ms = first.timestamp_millis();
-    if first_ms > up_to_ms {
-        return None;
-    }
-    let last_ms = cron
-        .find_previous_occurrence(&up_to_dt, true)
-        .ok()
-        .map(|dt| dt.timestamp_millis())
-        .filter(|&ms| ms >= first_ms)
-        .unwrap_or(first_ms);
-    let mut count: u32 = 1;
-    let mut cursor = first;
-    while count < MAX_MISSED_COUNT_STEPS {
-        match cron.find_next_occurrence(&cursor, false) {
-            Ok(next) if next.timestamp_millis() <= up_to_ms => {
-                count += 1;
-                cursor = next;
-            }
-            _ => break,
-        }
-    }
-    Some((first_ms, last_ms, count))
 }
 
 fn new_schedule_id() -> String {
