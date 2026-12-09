@@ -74,6 +74,9 @@ fn plan_approval_modes_choices_feedback_and_full_markdown_scroll() {
         );
         screen.key(KeyCode::BackTab);
         screen.draw();
+        assert!(screen.screen().contains("Mode: Auto review"));
+        screen.key(KeyCode::BackTab);
+        screen.draw();
         assert!(screen.screen().contains("Mode: Allow all"));
         screen.key(KeyCode::BackTab);
         screen.draw();
@@ -1313,4 +1316,40 @@ fn waiting_is_said_once_and_counted_from_when_the_box_appeared() {
     assert!(text.contains("? Pick storage\n"), "{text}");
     assert_eq!(text.matches("Waiting for your answer").count(), 1, "{text}");
     assert_eq!(screen.status(), " ⏸ Waiting for your answer · 3s");
+}
+
+#[test]
+fn approval_box_shows_reviewer_reason_when_present() {
+    let mut screen = Screen::new(90, 20);
+    screen.start_turn("t1");
+    screen.event(json!({
+        "type": "item.started", "turnId": "t1",
+        "item": {
+            "type": "commandExecution", "id": "cmd-1",
+            "command": "git push origin main", "cwd": "/work",
+            "status": "inProgress", "aggregatedOutput": "",
+            "exitCode": null, "durationMs": null
+        }
+    }));
+    screen.event(json!({
+        "type": "request.opened",
+        "request": {
+            "id": "req-1", "turnId": "t1", "createdAt": NOW,
+            "kind": {
+                "type": "approval",
+                "itemId": "cmd-1",
+                "tool": "shell",
+                "arguments": {"command": "git push origin main"},
+                "availableDecisions": ["accept", "decline", "cancel"],
+                "reviewReason": "Pushes commits to a remote repository."
+            }
+        }
+    }));
+    screen.event(json!({"type": "session.status", "status": "waiting_approval"}));
+    screen.draw();
+    let text = screen.screen();
+    assert!(
+        text.contains("Reviewer: Pushes commits to a remote repository."),
+        "{text}"
+    );
 }

@@ -270,6 +270,7 @@ pub(super) fn write_round(out: &mut impl Write, id: &str, seq: &mut u64, number:
             aggregated_output: String::new(),
             exit_code: None,
             duration_ms: None,
+            auto_review: None,
         };
         emit(EventPayload::ItemStarted {
             turn_id: turn.id.clone(),

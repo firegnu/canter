@@ -3096,6 +3096,8 @@ async fn ordinary_terminal_new_keeps_configured_sandbox_even_after_allow_all() {
     terminal.press(KeyCode::BackTab).await;
     terminal.wait_for("Ask for execution").await;
     terminal.press(KeyCode::BackTab).await;
+    terminal.wait_for("Auto review").await;
+    terminal.press(KeyCode::BackTab).await;
     terminal.wait_for("Allow all").await;
     assert!(terminal.info().contains("Sandbox on"));
     terminal.type_line("/new").await;
@@ -3353,6 +3355,7 @@ async fn slash_mode_changes_the_permission_mode() {
     a.wait_for("(current)").await;
     a.press(KeyCode::Up).await;
     a.press(KeyCode::Up).await;
+    a.press(KeyCode::Up).await;
     a.press(KeyCode::Enter).await;
     a.wait_until("Always ask", |a| {
         a.info()
@@ -3436,6 +3439,7 @@ async fn shift_tab_cycles_the_permission_mode() {
         (PermissionMode::AllowAll, "Plan (then Allow all)"),
         (PermissionMode::AlwaysAsk, "Always ask"),
         (PermissionMode::AskForExecution, "Ask for execution"),
+        (PermissionMode::AutoReview, "Auto review"),
         (PermissionMode::AllowAll, "▲ Allow all"),
         (PermissionMode::AllowAll, "Plan (then Allow all)"),
         (PermissionMode::AlwaysAsk, "Always ask"),

@@ -1180,3 +1180,70 @@ fn one_patch_changing_several_files_has_a_card_for_each() {
     assert_eq!(cells_of(buffer, "Edit src/b.rs")[0].fg, Color::Yellow);
     assert_eq!(cells_of(buffer, "✗ Edit src/c.rs")[0].fg, Color::Red);
 }
+
+#[test]
+fn auto_approved_tool_cards_mark_row_and_expand_reviewer_reason() {
+    let mut screen = Screen::new(30);
+    screen.completed(json!({
+        "type": "commandExecution", "id": "c1", "command": "cargo test", "cwd": "/work",
+        "status": "completed", "aggregatedOutput": "ok\n", "exitCode": 0, "durationMs": 500,
+        "autoReview": {"reason": "Runs local unit tests."}
+    }));
+    screen.completed(json!({
+        "type": "mcpToolCall", "id": "m1", "server": "docs", "tool": "search",
+        "arguments": {"q": "tokio"}, "result": "found", "status": "completed",
+        "autoReview": {"reason": "Read-only documentation lookup."}
+    }));
+    screen.completed(json!({
+        "type": "webFetch", "id": "f1", "url": "https://example.com/guide",
+        "result": "Guide body", "status": "completed",
+        "autoReview": {"reason": "Fetches requested reference page."}
+    }));
+    screen.completed(json!({
+        "type": "webSearch", "id": "s1", "query": "rust book",
+        "results": [{"title": "The Book", "url": "https://doc.rust-lang.org", "summary": "book"}],
+        "status": "completed",
+        "autoReview": {"reason": "Benign documentation search."}
+    }));
+
+    let folded = screen.conversation().join("\n");
+    assert!(
+        folded.contains("✓ Ran cargo test · auto-approved"),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("✓ Call docs/search  {\"q\":\"tokio\"} · auto-approved"),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("✓ Fetch https://example.com/guide · 10 B · auto-approved"),
+        "{folded}"
+    );
+    assert!(
+        folded.contains("✓ Search rust book · 1 result · auto-approved"),
+        "{folded}"
+    );
+    assert!(
+        !folded.contains("Reviewer:"),
+        "reason stays folded until Ctrl+O:\n{folded}"
+    );
+
+    screen.ctrl_o();
+    let expanded = screen.conversation().join("\n");
+    assert!(
+        expanded.contains("Reviewer: Runs local unit tests."),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains("Reviewer: Read-only documentation lookup."),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains("Reviewer: Fetches requested reference page."),
+        "{expanded}"
+    );
+    assert!(
+        expanded.contains("Reviewer: Benign documentation search."),
+        "{expanded}"
+    );
+}

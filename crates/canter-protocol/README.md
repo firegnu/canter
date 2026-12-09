@@ -296,7 +296,7 @@ reason 为 `steered`（插话消费）、`merged`（合并消费）、`interrupt
 压缩轮进行中的 `steer` 按 `queue` 处理，输入回复 `turnId` 为空，之后另开一轮。
 批准和提问先到先得：后到的回答由服务端返回 `alreadyResolved: true` 和原处理事件序号，
 不再产生一个处理事件。取消、超时的 `clientName` 可为空。
-权限模式为 `alwaysAsk`、`askForExecution`、`allowAll`；批准回答为
+权限模式为 `alwaysAsk`、`askForExecution`、`autoReview`、`allowAll`；批准回答为
 `accept`、`acceptForSession`、`acceptWithExecpolicyAmendment`、`decline`、`declineWithFeedback`、`cancel`。
 shell 请求可带 `sessionPrefixes` 和 `proposedExecpolicyAmendment`，均为词前缀数组的列表，
 客户端应逐条原样显示。永久批准回答带 `execpolicyAmendment`，必须与提议完全相同且决定为
@@ -1040,3 +1040,23 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | 没有权限 | 400 | `invalid_request` | `permission denied` |
 | 创建超时（5 秒） | 500 | `internal` | `creating directory timed out` |
 | 其他创建失败 | 500 | `internal` | `server operation failed` |
+
+### 自动审查（P2-323，`autoReview`）
+
+`/v1/info.features` 增加 `"autoReview"`，`PermissionMode`（`approvalPolicy`）增加 `"autoReview"`。协议版本不变，新建会话默认档位仍为 `alwaysAsk`。
+
+- **底子同 `askForExecution`**：凡是 `askForExecution` 下直接放行（如工作目录及追加目录内的文件编辑、沙箱开启时的普通 shell 命令、只读 shell、允许规则和本会话已放行的调用）或直接禁止（`forbidden`）的，在 `autoReview` 下行为完全相同；区别只在「本来要弹批准框」的时刻。
+- **哪些交给审查**：`askForExecution` 下本来要问的以下四类（且尚未点过「本会话都允许」）：
+  - 普通 shell 命令（不在只读白名单、未命中允许规则或本会话前缀，沙箱关闭时最常见）；
+  - MCP 工具调用（直调 `mcp__<server>__<tool>` 或 `mcp_call`）；
+  - `web_fetch`、`web_search`。
+- **哪些照旧直接问人（不交审查）**：危险命令、沙箱申请（联网或写到沙箱外）、`rules.json` 里写了 `prompt` 的命令、规则文件读不了时的兜底询问、`fileRules` 的 `prompt`、写到工作目录和追加目录之外、`ask_user` 和计划批准。
+- **整轮不审查**：计划模式、审查轮（`review`）、只读角色子 agent（含 `explorer`）、非交互轮（`nonInteractive: true`，含 `canter exec`）整轮不发审查请求，行为保持不变（非交互照旧回「没人批」）。`canter exec` 不新增参数。
+- **审查请求与模型**：用本会话当前的模型和服务商发一次独立的无工具、无历史请求，思考强度取该模型支持的最低档，不按服务商写特例。输入仅含工作目录、追加目录、沙箱状态、用户自己的输入（从新到旧，总长有上限，超限丢最早的；目标续跑轮计入目标原文；历史 `/review` 轮只保留一行标题不含 diff）和本次待审动作（shell 命令；MCP 服务名、工具名、工具说明与参数；`web_fetch` 完整网址含查询参数；`web_search` 查询词与参数），**绝不包含工具输出、文件内容、网页、模型回答或思考**。
+- **结果、超时与出错**：审查只允许返回固定 JSON 格式的「批这一次（`approve`）」或「转给人（`ask`）」及一句理由；不能拒绝、不能「本会话都允许」、不能写 `rules.json`。格式不对、30 秒超时、请求出错、动作超长一律当「转给人」并附上原因。审查期间不持有会话锁，支持取消；审查返回后按最新档位和规则重新判定，已离开 `autoReview` 或规则变更时按新结果走、不使用审查结论。`PreToolUse` 钩子照旧在审查之前运行，被拦下则不发审查请求。
+- **自动批的留痕**：不发 `request.opened` / `request.resolved`，会话不进入 `waiting_approval`，不触发 `PermissionRequest` 钩子。对应的 `commandExecution`、`mcpToolCall`、`webFetch`、`webSearch` 项目新增可选字段 `autoReview: { reason: string }`，随 `item.started` / `item.completed`、会话快照、重开与其它客户端同步。
+- **转给人的理由**：照旧打开普通批准请求，可选项不变；`ApprovalRequest` 新增可选字段 `reviewReason?: string` 携带审查理由或超时/出错原因。
+- **用量与遥测**：审查请求通过 `session.btwUsage` 记入会调用量与花费（不改动上下文占用或当前轮用量），私有遥测 `RequestPurpose` 新增 `autoReview`。
+- **子 agent**：实时继承父会话的 `autoReview` 档位；子会话审查使用最上层根会话的用户原话，子会话收到的任务文字标明由主 agent 编写、仅作参考；审查用量记在子会话上；仅转给人的请求照旧转发为父会话的 `agent.request.opened`（保留 `reviewReason`）。
+- **钩子**：`autoReview` 档位下钩子 stdin 的 `permission_mode` 为 `"autoReview"`。
+- **兼容性**：旧客户端读到 `approvalPolicy: "autoReview"` 会按 `PermissionMode::Unknown`（未知档，客户端通常按最严处理）解析；`item.autoReview`、`ApprovalRequest.reviewReason` 与 `RequestPurpose::AutoReview` 均为可选或可落入 `Unknown`，旧客户端照常解析、忽略，旧事件与旧快照无这些字段时保持原样读取。

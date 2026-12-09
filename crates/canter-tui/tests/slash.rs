@@ -1281,9 +1281,10 @@ fn mode_alone_offers_the_three_modes() {
         choices[1].starts_with(" › ask-for-execution (current)"),
         "{shown}"
     );
-    assert!(choices[2].contains("allow-all"), "{shown}");
+    assert!(choices[2].contains("auto-review"), "{shown}");
+    assert!(choices[3].contains("allow-all"), "{shown}");
     assert_eq!(
-        choices[3], " ↑↓ select · Enter choose · Esc cancel",
+        choices[4], " ↑↓ select · Enter choose · Esc cancel",
         "the keys last:\n{shown}"
     );
     assert_eq!(shown.matches("(current)").count(), 1, "{shown}");
@@ -1291,10 +1292,10 @@ fn mode_alone_offers_the_three_modes() {
     assert_eq!(screen.key(KeyCode::Down), None);
     assert_eq!(
         screen.key(KeyCode::Enter),
-        set_mode(PermissionMode::AllowAll)
+        set_mode(PermissionMode::AutoReview)
     );
     screen.draw();
-    assert!(!screen.text().contains("allow-all"), "the choice closed");
+    assert!(!screen.text().contains("auto-review"), "the choice closed");
 
     assert_eq!(screen.enter("/mode"), None);
     screen.draw();
@@ -1384,6 +1385,7 @@ fn keys_queued_before_the_mode_choice_shows_do_not_choose() {
         "the Downs were dropped:\n{shown}"
     );
     // On screen now: keys choose.
+    assert_eq!(screen.key(KeyCode::Down), None);
     assert_eq!(screen.key(KeyCode::Down), None);
     assert_eq!(screen.key(KeyCode::Down), None);
     assert_eq!(
@@ -1507,7 +1509,8 @@ fn the_modes_say_read_only_commands_do_not_ask() {
             choices[1].ends_with("Edit freely; ask before non-read-only commands"),
             "{mode}:\n{shown}"
         );
-        assert!(choices[2].ends_with("Never ask"), "{mode}:\n{shown}");
+        assert!(choices[2].contains("auto-review"), "{mode}:\n{shown}");
+        assert!(choices[3].ends_with("Never ask"), "{mode}:\n{shown}");
     }
 }
 
@@ -1548,7 +1551,19 @@ fn shift_tab_on_an_unchanged_screen_moves_one_mode() {
         shown.contains("◆ test-model · ◐ think high · Ask for execution"),
         "{shown}"
     );
+    assert_eq!(screen.shift_tab(), set_mode(PermissionMode::AutoReview));
+    screen.settings("autoReview");
+    screen.draw();
+    let shown = screen.text();
+    assert!(
+        shown.contains("◆ test-model · ◐ think high · Auto review"),
+        "{shown}"
+    );
     assert_eq!(screen.shift_tab(), set_mode(PermissionMode::AllowAll));
+    assert_eq!(
+        screen.enter("/mode auto-review"),
+        set_mode(PermissionMode::AutoReview)
+    );
 }
 
 /// Something that happens on a screen, such as a box opening.

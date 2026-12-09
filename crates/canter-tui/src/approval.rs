@@ -168,6 +168,20 @@ pub(crate) fn layout(
             )),
         );
     }
+    if let Some(reason) = approval
+        .review_reason
+        .as_deref()
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty())
+    {
+        body.extend(wrap(
+            &LogicalLine::new(
+                vec![Span::styled("Reviewer: ", theme::warning())],
+                vec![Span::raw(visible(reason))],
+            ),
+            inner,
+        ));
+    }
     let options = options(approval);
     let selected = selected.min(options.len().saturating_sub(1));
     let mut tail = vec![Line::default()];

@@ -1678,7 +1678,9 @@ async fn stats_http_reads_saved_work_without_loading_or_blocking_sessions() {
         .json()
         .await
         .unwrap();
-    assert!(info.features.unwrap().contains(&"stats".into()));
+    let features = info.features.unwrap();
+    assert!(features.contains(&"stats".into()));
+    assert!(features.contains(&"autoReview".into()));
     assert_eq!(test.wait_status(&id, SessionStatus::Idle).await, before);
     assert_eq!(test.app.store.events_after(&id, 0).unwrap(), events);
     let again: StatsListResponse = test

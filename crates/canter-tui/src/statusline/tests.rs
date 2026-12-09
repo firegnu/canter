@@ -319,7 +319,7 @@ async fn custom_output_allows_shift_tab_from_its_frame_without_a_visible_mode() 
     );
     assert_eq!(
         screen.ui.app_mut().handle_key(shift_tab(), 100),
-        set_mode(PermissionMode::AllowAll)
+        set_mode(PermissionMode::AutoReview)
     );
     // A command list keeps P2-20's existing guard.
     screen
@@ -334,7 +334,7 @@ async fn custom_output_allows_shift_tab_from_its_frame_without_a_visible_mode() 
 async fn only_custom_output_shift_tab_briefly_reports_the_new_mode_above_the_input() {
     let mut screen = Screen::new("cat >/dev/null; printf custom");
     // Even before a command succeeds, the default row's fully visible mode works.
-    screen.mode(PermissionMode::AskForExecution);
+    screen.mode(PermissionMode::AutoReview);
     screen.ui.draw(0).unwrap();
     let before = screen.row(6);
     assert_eq!(

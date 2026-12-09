@@ -6803,6 +6803,7 @@ fn speed(rate: f64) -> String {
 pub(crate) fn mode_label(mode: PermissionMode) -> (&'static str, Style) {
     match mode {
         PermissionMode::AskForExecution => ("Ask for execution", theme::secondary()),
+        PermissionMode::AutoReview => ("Auto review", theme::secondary()),
         PermissionMode::AllowAll => ("Allow all", theme::failure()),
         // Unknown modes are treated as the strictest one.
         PermissionMode::AlwaysAsk | PermissionMode::Unknown => ("Always ask", theme::secondary()),

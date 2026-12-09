@@ -572,6 +572,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             upload_max_bytes: session_files::MAX_BYTES,
         }),
         features: Some(vec![
+            "autoReview".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),

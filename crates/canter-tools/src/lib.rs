@@ -585,6 +585,27 @@ pub struct PreparedCall {
     action: Action,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReviewAction<'a> {
+    Shell {
+        command: &'a str,
+    },
+    Mcp {
+        server: &'a str,
+        tool: &'a str,
+        description: &'a str,
+        arguments: &'a Value,
+    },
+    WebFetch {
+        url: &'a str,
+    },
+    WebSearch {
+        query: &'a str,
+        count: u32,
+        content: bool,
+    },
+}
+
 pub struct FileCheckpoint<'a> {
     pub path: &'a std::path::Path,
     pub original: Option<&'a [u8]>,
@@ -657,6 +678,7 @@ impl PreparedCall {
                 results: Vec::new(),
                 status,
                 error: None,
+                auto_review: None,
             },
             Action::WebFetch(_) => Item::WebFetch {
                 id: self.id.clone(),
@@ -664,6 +686,7 @@ impl PreparedCall {
                 resolved_url: self.arguments["resolvedUrl"].as_str().map(str::to_owned),
                 result: String::new(),
                 status,
+                auto_review: None,
             },
             Action::McpSearch { query, .. } => Item::McpToolSearch {
                 id: self.id.clone(),
@@ -679,6 +702,7 @@ impl PreparedCall {
                 arguments: self.arguments.clone(),
                 result: String::new(),
                 status,
+                auto_review: None,
             },
             Action::AskUser(args) => Item::UserInput {
                 id: self.id.clone(),
@@ -721,6 +745,7 @@ impl PreparedCall {
                 exit_code: None,
                 duration_ms: None,
                 status,
+                auto_review: None,
             },
         }
     }
@@ -792,6 +817,26 @@ impl PreparedCall {
     }
     pub fn approval_arguments(&self) -> &Value {
         &self.arguments
+    }
+    pub fn review_action(&self) -> Option<ReviewAction<'_>> {
+        match &self.action {
+            Action::Shell(args) => Some(ReviewAction::Shell {
+                command: &args.command,
+            }),
+            Action::Mcp(tool) => Some(ReviewAction::Mcp {
+                server: tool.server(),
+                tool: &tool.tool,
+                description: &tool.description,
+                arguments: &self.arguments,
+            }),
+            Action::WebFetch(url) => Some(ReviewAction::WebFetch { url: url.as_str() }),
+            Action::WebSearch(args) => Some(ReviewAction::WebSearch {
+                query: &args.query,
+                count: args.count,
+                content: args.content,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -1715,6 +1760,7 @@ impl Tools {
                         } else {
                             ItemStatus::Failed
                         },
+                        auto_review: None,
                     },
                 }
             }
@@ -1737,6 +1783,7 @@ impl Tools {
                         } else {
                             ItemStatus::Failed
                         },
+                        auto_review: None,
                     },
                 }
             }
@@ -1774,6 +1821,7 @@ impl Tools {
                         } else {
                             ItemStatus::Failed
                         },
+                        auto_review: None,
                     },
                 }
             }
@@ -2403,6 +2451,7 @@ fn tool_error(
             results: Vec::new(),
             status: ItemStatus::Failed,
             error: Some(text.clone()),
+            auto_review: None,
         },
         Tool::WebFetch => Item::WebFetch {
             id,
@@ -2410,6 +2459,7 @@ fn tool_error(
             resolved_url: None,
             result: text.clone(),
             status: ItemStatus::Failed,
+            auto_review: None,
         },
         Tool::McpSearch => Item::McpToolSearch {
             id,
@@ -2437,6 +2487,7 @@ fn tool_error(
                 String::new()
             },
             status: ItemStatus::Failed,
+            auto_review: None,
         },
         Tool::AskUser => Item::UserInput {
             id,
@@ -2486,6 +2537,7 @@ fn tool_error(
             aggregated_output: String::new(),
             exit_code: None,
             duration_ms: None,
+            auto_review: None,
         },
     };
     ToolOutput {

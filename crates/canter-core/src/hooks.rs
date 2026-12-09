@@ -152,6 +152,7 @@ pub(crate) fn input(state: &State, event: Event, mut fields: Value) -> Value {
         match state.approval_policy() {
             PermissionMode::AlwaysAsk => "alwaysAsk",
             PermissionMode::AskForExecution => "askForExecution",
+            PermissionMode::AutoReview => "autoReview",
             PermissionMode::AllowAll => "allowAll",
             PermissionMode::Unknown => "unknown",
         }

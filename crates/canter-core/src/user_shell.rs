@@ -92,6 +92,7 @@ pub(crate) async fn run(
             aggregated_output: String::new(),
             exit_code: None,
             duration_ms: None,
+            auto_review: None,
         };
         state
             .journal

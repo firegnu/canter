@@ -557,3 +557,75 @@ fn plan_billing_fields_are_optional_and_legacy_readers_keep_dollar_semantics() {
     assert!(!cost.chatgpt_plan);
     assert_eq!(serde_json::to_value(cost).unwrap(), old);
 }
+
+#[test]
+fn auto_review_fields_are_optional_and_legacy_payloads_remain_readable() {
+    use canter_protocol::*;
+
+    let mode: PermissionMode = serde_json::from_value(json!("autoReview")).unwrap();
+    assert_eq!(mode, PermissionMode::AutoReview);
+    assert_eq!(serde_json::to_value(mode).unwrap(), json!("autoReview"));
+
+    let purpose: RequestPurpose = serde_json::from_value(json!("autoReview")).unwrap();
+    assert_eq!(purpose, RequestPurpose::AutoReview);
+    assert_eq!(serde_json::to_value(purpose).unwrap(), json!("autoReview"));
+
+    let old_approval = json!({
+        "itemId": "c1",
+        "tool": "shell",
+        "arguments": {"command": "echo hi"},
+        "availableDecisions": ["accept", "decline", "cancel"]
+    });
+    let decoded: ApprovalRequest = serde_json::from_value(old_approval.clone()).unwrap();
+    assert_eq!(decoded.review_reason, None);
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), old_approval);
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LegacyApprovalRequest {
+        item_id: String,
+        tool: String,
+    }
+    let with_reason = ApprovalRequest {
+        review_reason: Some("Touches remote repository.".into()),
+        ..decoded
+    };
+    let encoded = serde_json::to_value(&with_reason).unwrap();
+    assert_eq!(encoded["reviewReason"], "Touches remote repository.");
+    let legacy: LegacyApprovalRequest = serde_json::from_value(encoded).unwrap();
+    assert_eq!(legacy.item_id, "c1");
+    assert_eq!(legacy.tool, "shell");
+
+    for old_item in [
+        json!({
+            "type": "commandExecution", "id": "c1", "command": "cargo test", "cwd": "/work",
+            "status": "completed", "aggregatedOutput": "ok", "exitCode": 0, "durationMs": 5
+        }),
+        json!({
+            "type": "mcpToolCall", "id": "m1", "server": "docs", "tool": "search",
+            "arguments": {"q": "a"}, "result": "ok", "status": "completed"
+        }),
+        json!({
+            "type": "webFetch", "id": "f1", "url": "https://example.com",
+            "result": "ok", "status": "completed"
+        }),
+        json!({
+            "type": "webSearch", "id": "s1", "query": "rust",
+            "results": [], "status": "completed"
+        }),
+    ] {
+        let mut item: Item = serde_json::from_value(old_item.clone()).unwrap();
+        assert_eq!(item.auto_review(), None);
+        assert_eq!(serde_json::to_value(&item).unwrap(), old_item);
+        item.set_auto_review(Some(AutoReview {
+            reason: "Safe local check.".into(),
+        }));
+        let value = serde_json::to_value(&item).unwrap();
+        assert_eq!(value["autoReview"]["reason"], "Safe local check.");
+        let roundtrip: Item = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            roundtrip.auto_review().map(|review| review.reason.as_str()),
+            Some("Safe local check.")
+        );
+    }
+}

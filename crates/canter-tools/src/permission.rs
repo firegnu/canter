@@ -126,6 +126,7 @@ impl PermissionGate {
         PermissionCheck::Ask(ApprovalRequest {
             proposed_execpolicy_amendment: None,
             session_prefixes: None,
+            review_reason: None,
             item_id: call.id.clone(),
             tool: match &call.action {
                 Action::Mcp(tool) => tool.name.clone(),
@@ -424,16 +425,39 @@ impl PermissionGate {
         }
     }
 
+    /// Issue a single-use permit only if the call is still an auto-reviewable ask
+    /// under `mode` and the current rules. Never modifies grants or saved rules.
+    pub fn approve_auto_review<'a>(
+        &self,
+        call: &'a PreparedCall,
+        mode: PermissionMode,
+    ) -> PermissionCheck<'a> {
+        match self.evaluate_detailed(call, mode) {
+            (PermissionCheck::Ask(_), true) => PermissionCheck::Execute(ExecutionPermit { call }),
+            (other, _) => other,
+        }
+    }
+
     pub fn evaluate<'a>(
         &self,
         call: &'a PreparedCall,
         mode: PermissionMode,
     ) -> PermissionCheck<'a> {
+        self.evaluate_detailed(call, mode).0
+    }
+
+    /// Evaluate a tool call and report whether an `Ask` result is eligible for
+    /// `autoReview` (ordinary shell commands, MCP, `web_fetch`, `web_search`).
+    pub fn evaluate_detailed<'a>(
+        &self,
+        call: &'a PreparedCall,
+        mode: PermissionMode,
+    ) -> (PermissionCheck<'a>, bool) {
         if let Some(check) = self.file_rules(call, mode) {
-            return check;
+            return (check, false);
         }
         if self.scratch_write(call) || self.memory_write(call) {
-            return PermissionCheck::Execute(ExecutionPermit { call });
+            return (PermissionCheck::Execute(ExecutionPermit { call }), false);
         }
         if let Action::Shell(args) = &call.action {
             let rules = self.read_rules(false, Ok);
@@ -446,9 +470,12 @@ impl PermissionGate {
                     rules.decision(&command.words) == Some(crate::rules::Decision::Forbidden)
                 })
             }) {
-                return PermissionCheck::Forbidden {
-                    reason: "Command forbidden by rules.json".into(),
-                };
+                return (
+                    PermissionCheck::Forbidden {
+                        reason: "Command forbidden by rules.json".into(),
+                    },
+                    false,
+                );
             }
             let dangerous = call
                 .executor
@@ -456,41 +483,54 @@ impl PermissionGate {
             if let Some(reason) = &dangerous
                 && mode == PermissionMode::AllowAll
             {
-                return PermissionCheck::Forbidden {
-                    reason: format!(
-                        "Blocked: {reason}. canter refuses this in allowAll mode. If the user really wants it, they can run it themselves with !."
-                    ),
-                };
+                return (
+                    PermissionCheck::Forbidden {
+                        reason: format!(
+                            "Blocked: {reason}. canter refuses this in allowAll mode. If the user really wants it, they can run it themselves with !."
+                        ),
+                    },
+                    false,
+                );
             }
             if let Some(request) = &args.sandbox_request {
                 if let Err(error) = call.executor.check_sandbox_request(request) {
-                    return PermissionCheck::Forbidden {
-                        reason: error.to_string(),
-                    };
+                    return (
+                        PermissionCheck::Forbidden {
+                            reason: error.to_string(),
+                        },
+                        false,
+                    );
                 }
                 if mode == PermissionMode::AllowAll && !request.write_paths.is_empty() {
-                    return PermissionCheck::Forbidden { reason: "Blocked: writing outside the sandbox needs approval, and Allow all mode never asks. If the user really wants it, they can run it themselves with !.".into() };
+                    return (
+                        PermissionCheck::Forbidden { reason: "Blocked: writing outside the sandbox needs approval, and Allow all mode never asks. If the user really wants it, they can run it themselves with !.".into() },
+                        false,
+                    );
                 }
                 if mode != PermissionMode::AllowAll {
-                    return self.ask(call, false);
+                    return (self.ask(call, false), false);
                 }
             }
             if dangerous.is_some() {
-                return self.ask(call, false);
+                return (self.ask(call, false), false);
             }
             let Ok(rules) = rules else {
-                return self.ask(call, false);
+                return (self.ask(call, false), false);
             };
             if mode == PermissionMode::AllowAll {
-                return PermissionCheck::Execute(ExecutionPermit { call });
+                return (PermissionCheck::Execute(ExecutionPermit { call }), false);
             }
             if commands.iter().any(|command| {
                 rules.decision(&command.words) == Some(crate::rules::Decision::Prompt)
             }) {
-                return self.ask(call, false);
+                return (self.ask(call, false), false);
             }
-            if mode == PermissionMode::AskForExecution && call.executor.sandbox_enabled() {
-                return PermissionCheck::Execute(ExecutionPermit { call });
+            if matches!(
+                mode,
+                PermissionMode::AskForExecution | PermissionMode::AutoReview
+            ) && call.executor.sandbox_enabled()
+            {
+                return (PermissionCheck::Execute(ExecutionPermit { call }), false);
             }
             let allowed = |words: &[String]| {
                 rules.decision(words) == Some(crate::rules::Decision::Allow)
@@ -502,7 +542,7 @@ impl PermissionGate {
             if call.executor.is_readonly_shell(&args.command)
                 || parsed.is_ok() && call.executor.is_allowed_shell(&args.command, &allowed)
             {
-                return PermissionCheck::Execute(ExecutionPermit { call });
+                return (PermissionCheck::Execute(ExecutionPermit { call }), false);
             }
             let mut request = match self.ask(call, false) {
                 PermissionCheck::Ask(request) => request,
@@ -540,29 +580,45 @@ impl PermissionGate {
                     }
                 }
             }
-            return PermissionCheck::Ask(request);
+            return (
+                PermissionCheck::Ask(request),
+                mode == PermissionMode::AutoReview,
+            );
         }
         if call.executor.sandbox_enabled() && self.outside_directories(call) {
-            return if mode == PermissionMode::AllowAll {
-                PermissionCheck::Forbidden { reason: "Blocked: writing outside the working directory and added directories needs approval, and Allow all mode never asks. If the user really wants it, they can add the directory with /add-dir or make the change themselves.".into() }
-            } else {
-                self.ask(call, false)
-            };
+            return (
+                if mode == PermissionMode::AllowAll {
+                    PermissionCheck::Forbidden { reason: "Blocked: writing outside the working directory and added directories needs approval, and Allow all mode never asks. If the user really wants it, they can add the directory with /add-dir or make the change themselves.".into() }
+                } else {
+                    self.ask(call, false)
+                },
+                false,
+            );
         }
         if call.tool == Tool::UpdatePlan || self.grants.contains(&call.permission_key()) {
-            return PermissionCheck::Execute(ExecutionPermit { call });
+            return (PermissionCheck::Execute(ExecutionPermit { call }), false);
         }
-        let ask = match mode {
-            PermissionMode::AlwaysAsk | PermissionMode::Unknown => call.tool.risk() != Risk::Read,
-            PermissionMode::AskForExecution => {
-                call.tool.risk() == Risk::Execute || self.outside_directories(call)
+        let (ask, reviewable) = match mode {
+            PermissionMode::AlwaysAsk | PermissionMode::Unknown => {
+                (call.tool.risk() != Risk::Read, false)
             }
-            PermissionMode::AllowAll => false,
+            PermissionMode::AskForExecution => (
+                call.tool.risk() == Risk::Execute || self.outside_directories(call),
+                false,
+            ),
+            PermissionMode::AutoReview => {
+                if call.tool.risk() == Risk::Execute {
+                    (true, true)
+                } else {
+                    (self.outside_directories(call), false)
+                }
+            }
+            PermissionMode::AllowAll => (false, false),
         };
         if ask {
-            self.ask(call, true)
+            (self.ask(call, true), reviewable)
         } else {
-            PermissionCheck::Execute(ExecutionPermit { call })
+            (PermissionCheck::Execute(ExecutionPermit { call }), false)
         }
     }
 }

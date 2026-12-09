@@ -7,6 +7,7 @@ use ts_rs::TS;
 pub enum PermissionMode {
     AlwaysAsk,
     AskForExecution,
+    AutoReview,
     AllowAll,
     #[serde(other)]
     Unknown,
@@ -791,6 +792,9 @@ pub enum Item {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        auto_review: Option<AutoReview>,
     },
     WebFetch {
         id: String,
@@ -800,6 +804,9 @@ pub enum Item {
         resolved_url: Option<String>,
         result: String,
         status: ItemStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        auto_review: Option<AutoReview>,
     },
     McpToolSearch {
         id: String,
@@ -817,6 +824,9 @@ pub enum Item {
         #[ts(optional = nullable)]
         content_items: Vec<ToolContentItem>,
         status: ItemStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        auto_review: Option<AutoReview>,
     },
     CommandExecution {
         id: String,
@@ -830,6 +840,9 @@ pub enum Item {
         exit_code: Option<i32>,
         #[ts(type = "number | null")]
         duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        auto_review: Option<AutoReview>,
     },
     FileChange {
         id: String,
@@ -873,6 +886,13 @@ pub enum Item {
     },
     #[serde(other)]
     Unknown,
+}
+
+/// Recorded on a tool item when `autoReview` approved it without prompting the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoReview {
+    pub reason: String,
 }
 
 /// A file automatically restored after compaction; absent lines means reference only.
@@ -972,6 +992,26 @@ impl Item {
             char_count.to_string()
         };
         Some(format!("{event} hook added context ({count} chars)"))
+    }
+
+    pub fn auto_review(&self) -> Option<&AutoReview> {
+        match self {
+            Self::CommandExecution { auto_review, .. }
+            | Self::McpToolCall { auto_review, .. }
+            | Self::WebFetch { auto_review, .. }
+            | Self::WebSearch { auto_review, .. } => auto_review.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub fn set_auto_review(&mut self, review: Option<AutoReview>) {
+        match self {
+            Self::CommandExecution { auto_review, .. }
+            | Self::McpToolCall { auto_review, .. }
+            | Self::WebFetch { auto_review, .. }
+            | Self::WebSearch { auto_review, .. } => *auto_review = review,
+            _ => {}
+        }
     }
 
     pub fn id(&self) -> Option<&str> {
@@ -1137,6 +1177,10 @@ pub struct ApprovalRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub session_prefixes: Option<Vec<Vec<String>>>,
+    /// Why `autoReview` escalated this call to the user, when applicable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub review_reason: Option<String>,
 }
 
 /// Extra scope for one model command; it never disables the sandbox.

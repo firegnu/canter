@@ -844,6 +844,7 @@ mod tests {
                     aggregated_output: output,
                     exit_code: Some(0),
                     duration_ms: Some(1200),
+                    auto_review: None,
                 },
                 Item::FileChange {
                     id: "f1".into(),
@@ -860,6 +861,7 @@ mod tests {
                     resolved_url: None,
                     result: "Example Domain".into(),
                     status: ItemStatus::Failed,
+                    auto_review: None,
                 },
                 Item::CommandExecution {
                     id: "c2".into(),
@@ -870,6 +872,7 @@ mod tests {
                     aggregated_output: String::new(),
                     exit_code: None,
                     duration_ms: None,
+                    auto_review: None,
                 },
                 answer("a1", "测试都过了。\n\n```rust\nfn main() {}\n```"),
             ],
@@ -978,6 +981,7 @@ _Failed: model unreachable_
                     aggregated_output: "```\ninside\n```\n".into(),
                     exit_code: Some(0),
                     duration_ms: None,
+                    auto_review: None,
                 }],
             )],
         );
@@ -1010,6 +1014,7 @@ _Failed: model unreachable_
                         aggregated_output: String::new(),
                         exit_code: Some(1),
                         duration_ms: None,
+                        auto_review: None,
                     },
                     Item::CommandExecution {
                         id: "c2".into(),
@@ -1020,6 +1025,7 @@ _Failed: model unreachable_
                         aggregated_output: "< a\n> b\n".into(),
                         exit_code: Some(1),
                         duration_ms: None,
+                        auto_review: None,
                     },
                 ],
             )],
@@ -1149,6 +1155,7 @@ _Failed: model unreachable_
                     aggregated_output: "ready".into(),
                     exit_code: None,
                     duration_ms: Some(1000),
+                    auto_review: None,
                 }],
             )],
         );

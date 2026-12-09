@@ -1052,9 +1052,20 @@ fn a_narrow_window_leaves_the_sandbox_state_out_rather_than_cut_it() {
             .app_mut()
             .handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT), NOW),
         Some(Action::Update(SessionUpdateParams {
-            approval_policy: Some(PermissionMode::AllowAll),
+            approval_policy: Some(PermissionMode::AutoReview),
             ..Default::default()
         }))
+    );
+    screen.event(sandbox_settings(&dir, "autoReview", false, true));
+    screen.resize(100);
+    assert_eq!(
+        screen.bar()[0],
+        " ◆ deepseek-flash · ◐ think high · Auto review · Sandbox on"
+    );
+    screen.event(sandbox_settings(&dir, "autoReview", true, true));
+    assert_eq!(
+        screen.bar()[0],
+        " ◆ deepseek-flash · ◐ think high · Plan (then Auto review) · Sandbox on"
     );
 }
 

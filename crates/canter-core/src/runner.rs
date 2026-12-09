@@ -1154,10 +1154,13 @@ async fn execute(
                         outcome: ToolOutcome::Cancelled,
                     }
                 }
-                Some(PermissionCheck::Deny {
-                    cancel_turn,
-                    feedback,
-                }) => {
+                Some((
+                    PermissionCheck::Deny {
+                        cancel_turn,
+                        feedback,
+                    },
+                    _,
+                )) => {
                     if cancel_turn {
                         cancel.cancel();
                     }
@@ -1185,29 +1188,43 @@ async fn execute(
                     }
                     output
                 }
-                Some(PermissionCheck::Forbidden { reason }) => {
+                Some((PermissionCheck::Forbidden { reason }, _)) => {
                     let mut output = prepared.declined_output(None);
                     output.text = reason;
                     output
                 }
-                Some(PermissionCheck::Ask(_)) => unreachable!("approval resolved"),
-                Some(PermissionCheck::Execute(_)) if prepared.tool() == Tool::AskUser => {
+                Some((PermissionCheck::Ask(_), _)) => unreachable!("approval resolved"),
+                Some((PermissionCheck::Execute(_), _)) if prepared.tool() == Tool::AskUser => {
                     executed = true;
                     ask_user(shared, turn_id, &prepared, cancel).await?
                 }
-                Some(PermissionCheck::Execute(_)) if prepared.tool() == Tool::SubmitPlan => {
+                Some((PermissionCheck::Execute(_), _)) if prepared.tool() == Tool::SubmitPlan => {
                     executed = true;
                     crate::plan_mode::submit(shared, turn_id, &prepared, cancel).await?
                 }
-                Some(PermissionCheck::Execute(_))
+                Some((PermissionCheck::Execute(_), _))
                     if shared.state.lock().await.goal_summary.is_some() =>
                 {
                     let mut output = prepared.declined_output(None);
                     output.text = "Not run: the goal budget requires a final summary".into();
                     output
                 }
-                Some(PermissionCheck::Execute(permit)) => {
+                Some((PermissionCheck::Execute(permit), auto_review)) => {
                     executed = true;
+                    if let Some(review) = &auto_review {
+                        let mut started = prepared.started_item();
+                        started.set_auto_review(Some(review.clone()));
+                        shared
+                            .state
+                            .lock()
+                            .await
+                            .journal
+                            .append(vec![EventPayload::ItemStarted {
+                                turn_id: turn_id.into(),
+                                item: started,
+                            }])
+                            .await?;
+                    }
                     let checkpoints = shared
                         .state
                         .lock()
@@ -1233,7 +1250,7 @@ async fn execute(
                     let mut pending = Vec::new();
                     let mut timer = tokio::time::interval(Duration::from_millis(20));
                     let mut write_error = None;
-                    let output = loop {
+                    let mut output = loop {
                         tokio::select! {
                             output = &mut execute => break output,
                             Some(delta) = receiver.recv() => pending.push(EventPayload::ItemDelta { turn_id: turn_id.into(), item_id: prepared.started_item().id().unwrap().into(), delta: ItemDelta::CommandExecution { delta } }),
@@ -1276,6 +1293,9 @@ async fn execute(
                         written_paths.iter().any(|path| path == file.path)
                             && (file.deleted || file.original != Some(file.content))
                     });
+                    if let Some(review) = auto_review {
+                        output.item.set_auto_review(Some(review));
+                    }
                     output
                 }
             }
@@ -1428,8 +1448,9 @@ async fn permission<'a>(
     call: &'a PreparedCall,
     model_call: &ToolCall,
     cancel: &CancellationToken,
-) -> Result<Option<PermissionCheck<'a>>, CoreError> {
+) -> Result<Option<(PermissionCheck<'a>, Option<AutoReview>)>, CoreError> {
     let mut checked_hook = false;
+    let mut reviewed: Option<crate::auto_review::Outcome> = None;
     let (mut receiver, session_prefixes) = loop {
         let mut state = shared.state.lock().await;
         shared.runtime().tools.configure_shell(
@@ -1439,7 +1460,10 @@ async fn permission<'a>(
         if cancel.is_cancelled() {
             return Ok(None);
         }
-        if !checked_hook && !matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
+        if !checked_hook
+            && reviewed.is_none()
+            && !matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan)
+        {
             state
                 .journal
                 .append(vec![EventPayload::ItemStarted {
@@ -1458,23 +1482,35 @@ async fn permission<'a>(
             );
         // These tools open their own question/plan dialogs, including in review
         // turns; they never required a separate ordinary tool approval.
-        let permission =
+        let (permission, reviewable) =
             if call.tool() == Tool::UpdatePlan && state.journal.snapshot.parent.is_some() {
-                state.gate.evaluate(call, state.approval_policy())
+                state.gate.evaluate_detailed(call, state.approval_policy())
             } else if matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
-                state.gate.evaluate_plan(call, state.approval_policy())
+                (
+                    state.gate.evaluate_plan(call, state.approval_policy()),
+                    false,
+                )
             } else if review_denied {
-                state.gate.evaluate_review(call, state.approval_policy())
+                (
+                    state.gate.evaluate_review(call, state.approval_policy()),
+                    false,
+                )
             } else if state.journal.snapshot.settings.plan_mode || state.agent_requires_readonly() {
-                state.gate.evaluate_plan(call, state.approval_policy())
+                (
+                    state.gate.evaluate_plan(call, state.approval_policy()),
+                    false,
+                )
             } else if state
                 .active
                 .as_ref()
                 .is_some_and(|active| active.turn.review.is_some())
             {
-                state.gate.evaluate_review(call, state.approval_policy())
+                (
+                    state.gate.evaluate_review(call, state.approval_policy()),
+                    false,
+                )
             } else {
-                state.gate.evaluate(call, state.approval_policy())
+                state.gate.evaluate_detailed(call, state.approval_policy())
             };
         // First enforce the hard plan/review restriction, then command policy.
         let restricted = state.journal.snapshot.settings.plan_mode
@@ -1483,13 +1519,13 @@ async fn permission<'a>(
                 .active
                 .as_ref()
                 .is_some_and(|active| active.turn.review.is_some());
-        let permission = if restricted
+        let (permission, reviewable) = if restricted
             && call.tool() == Tool::Shell
             && matches!(permission, PermissionCheck::Execute(_))
         {
-            state.gate.evaluate(call, state.approval_policy())
+            (state.gate.evaluate(call, state.approval_policy()), false)
         } else {
-            permission
+            (permission, reviewable && !restricted)
         };
         if let Some(message) = state.gate.take_rules_warning() {
             state
@@ -1518,15 +1554,54 @@ async fn permission<'a>(
             )
             .await?
             {
-                return Ok(Some(PermissionCheck::Forbidden {
-                    reason: format!("PreToolUse hook blocked: {reason}"),
-                }));
+                return Ok(Some((
+                    PermissionCheck::Forbidden {
+                        reason: format!("PreToolUse hook blocked: {reason}"),
+                    },
+                    None,
+                )));
             }
             checked_hook = true;
             continue;
         }
         match permission {
-            PermissionCheck::Ask(approval) => {
+            PermissionCheck::Ask(mut approval) => {
+                let policy = state.approval_policy();
+                let should_review = reviewable
+                    && !restricted
+                    && !state.non_interactive()
+                    && policy == PermissionMode::AutoReview;
+                if should_review {
+                    match &reviewed {
+                        None => {
+                            let Some(action) = call.review_action() else {
+                                unreachable!("reviewable tool call has review_action");
+                            };
+                            let prepared_review =
+                                crate::auto_review::prepare(shared, &state, action);
+                            drop(state);
+                            let outcome =
+                                crate::auto_review::review(shared, prepared_review, cancel).await?;
+                            if outcome == crate::auto_review::Outcome::Cancelled {
+                                return Ok(None);
+                            }
+                            reviewed = Some(outcome);
+                            continue;
+                        }
+                        Some(crate::auto_review::Outcome::Approve(reason)) => {
+                            let check = state.gate.approve_auto_review(call, policy);
+                            let auto_review =
+                                matches!(check, PermissionCheck::Execute(_)).then(|| AutoReview {
+                                    reason: reason.clone(),
+                                });
+                            return Ok(Some((check, auto_review)));
+                        }
+                        Some(crate::auto_review::Outcome::Escalate(reason)) => {
+                            approval.review_reason = Some(reason.clone());
+                        }
+                        Some(crate::auto_review::Outcome::Cancelled) => return Ok(None),
+                    }
+                }
                 let session_prefixes = approval.session_prefixes.clone();
                 let request = PendingRequest {
                     id: id("approval"),
@@ -1551,10 +1626,13 @@ async fn permission<'a>(
                             },
                         )
                         .await?;
-                    return Ok(Some(PermissionCheck::Deny {
-                        cancel_turn: false,
-                        feedback: Some(feedback),
-                    }));
+                    return Ok(Some((
+                        PermissionCheck::Deny {
+                            cancel_turn: false,
+                            feedback: Some(feedback),
+                        },
+                        None,
+                    )));
                 }
                 crate::hooks::notify(
                     shared,
@@ -1579,7 +1657,7 @@ async fn permission<'a>(
                 state.requests.insert(request.id, sender);
                 break (receiver, session_prefixes);
             }
-            permission => return Ok(Some(permission)),
+            permission => return Ok(Some((permission, None))),
         }
     };
     let resolution = tokio::select! {
@@ -1605,10 +1683,13 @@ async fn permission<'a>(
             PermissionCheck::Deny { .. }
         )
     {
-        return Ok(Some(PermissionCheck::Deny {
-            cancel_turn: false,
-            feedback: None,
-        }));
+        return Ok(Some((
+            PermissionCheck::Deny {
+                cancel_turn: false,
+                feedback: None,
+            },
+            None,
+        )));
     }
     let permission = state
         .gate
@@ -1620,7 +1701,7 @@ async fn permission<'a>(
             .append(vec![EventPayload::Warning { message }])
             .await?;
     }
-    Ok(Some(permission))
+    Ok(Some((permission, None)))
 }
 async fn ask_user(
     shared: &Shared,
