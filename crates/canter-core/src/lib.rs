@@ -1,6 +1,7 @@
 //! Conversation sessions independent of HTTP and terminal clients.
 mod agent_tools;
 mod agents;
+mod auto_review;
 mod background;
 mod btw;
 mod clients;
@@ -38,6 +39,7 @@ mod user_shell;
 pub use agent_tools::{AgentCommand, AgentHost, AgentToolOutput};
 pub use agents::SessionMaintenance;
 pub use agents::recover_agent_sessions;
+pub use auto_review::REVIEW_TIMEOUT;
 pub use btw::BtwStream;
 use canter_protocol::ErrorCode;
 pub use canter_tools::mcp;
@@ -165,6 +167,8 @@ pub struct CoreOptions {
     pub request_time: fn() -> i64,
     /// Total time for one web_fetch (30 seconds); replaceable so tests need not wait.
     pub web_fetch_timeout: std::time::Duration,
+    /// Total time for one automatic review request (30 seconds); replaceable so tests need not wait.
+    pub auto_review_timeout: std::time::Duration,
     /// Optional search service, fixed for the duration of a turn; contains no public credentials.
     pub web_search: Option<canter_tools::web_search::WebSearch>,
     /// Wait after a file change for language-server diagnostics (500 ms); replaceable for tests.
@@ -198,6 +202,7 @@ impl Default for CoreOptions {
             chatgpt_plan_providers: Default::default(),
             request_time: journal::now,
             web_fetch_timeout: std::time::Duration::from_secs(30),
+            auto_review_timeout: auto_review::REVIEW_TIMEOUT,
             web_search: None,
             lsp_inline_wait: std::time::Duration::from_millis(500),
             lsp_delivery_window: std::time::Duration::from_secs(60),

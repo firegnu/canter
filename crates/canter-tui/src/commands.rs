@@ -872,7 +872,7 @@ pub(crate) fn choose_provider_model(app: &mut App, provider: Option<String>) {
 }
 
 /// The permission modes as `/mode` takes them, with what each means.
-const MODES: [(&str, PermissionMode, &str); 3] = [
+const MODES: [(&str, PermissionMode, &str); 4] = [
     (
         "always-ask",
         PermissionMode::AlwaysAsk,
@@ -882,6 +882,11 @@ const MODES: [(&str, PermissionMode, &str); 3] = [
         "ask-for-execution",
         PermissionMode::AskForExecution,
         "Edit freely; ask before non-read-only commands",
+    ),
+    (
+        "auto-review",
+        PermissionMode::AutoReview,
+        "Ask a reviewer model first; ask me when it is unsure",
     ),
     ("allow-all", PermissionMode::AllowAll, "Never ask"),
 ];
@@ -954,7 +959,7 @@ fn mode(app: &mut App, args: &str) -> Result<Option<Action>, String> {
     match MODES.iter().find(|&&(name, ..)| name == args) {
         Some(&(_, mode, _)) => Ok(Some(set_mode(mode))),
         None => Err(format!(
-            "Unknown mode: {args} (use always-ask, ask-for-execution or allow-all)"
+            "Unknown mode: {args} (use always-ask, ask-for-execution, auto-review or allow-all)"
         )),
     }
 }

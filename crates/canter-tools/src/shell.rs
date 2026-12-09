@@ -197,6 +197,7 @@ async fn run_command(
             aggregated_output: output.client.render(true),
             exit_code,
             duration_ms: Some(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64),
+            auto_review: None,
         },
         outcome,
     }
@@ -224,6 +225,7 @@ fn failed_start(
             aggregated_output: message,
             exit_code: None,
             duration_ms: Some(0),
+            auto_review: None,
         },
     }
 }
@@ -253,6 +255,7 @@ fn background_output(
             aggregated_output: output.output,
             exit_code: None,
             duration_ms: Some(start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64),
+            auto_review: None,
         },
     }
 }

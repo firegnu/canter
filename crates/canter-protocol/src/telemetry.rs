@@ -11,6 +11,7 @@ pub enum RequestPurpose {
     Btw,
     Handoff,
     Suggestion,
+    AutoReview,
     #[default]
     #[serde(other)]
     Unknown,

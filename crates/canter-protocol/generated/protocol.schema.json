@@ -2010,6 +2010,7 @@
         "btw",
         "handoff",
         "suggestion",
+        "autoReview",
         "unknown"
       ]
     },
@@ -2062,6 +2063,7 @@
       "enum": [
         "alwaysAsk",
         "askForExecution",
+        "autoReview",
         "allowAll",
         "unknown"
       ]
@@ -2829,6 +2831,16 @@
                 "string",
                 "null"
               ]
+            },
+            "autoReview": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutoReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -2864,6 +2876,16 @@
             },
             "status": {
               "$ref": "#/$defs/ItemStatus"
+            },
+            "autoReview": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutoReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -2933,6 +2955,16 @@
             },
             "status": {
               "$ref": "#/$defs/ItemStatus"
+            },
+            "autoReview": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutoReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -2984,6 +3016,16 @@
               ],
               "format": "uint64",
               "minimum": 0
+            },
+            "autoReview": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/AutoReview"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -3458,6 +3500,18 @@
         "summary"
       ],
       "description": "A search result shared by all search providers. Dates are RFC 3339 when known."
+    },
+    "AutoReview": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "description": "Recorded on a tool item when `autoReview` approved it without prompting the user."
     },
     "ToolContentItem": {
       "oneOf": [
@@ -4224,6 +4278,13 @@
               "type": "string"
             }
           }
+        },
+        "reviewReason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why `autoReview` escalated this call to the user, when applicable."
         }
       },
       "required": [

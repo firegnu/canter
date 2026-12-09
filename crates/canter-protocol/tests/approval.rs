@@ -3,6 +3,7 @@ use serde_json::json;
 
 #[test]
 fn sandbox_approval_round_trips_but_legacy_clients_see_an_unknown_request() {
+    #[allow(clippy::large_enum_variant)]
     #[derive(serde::Deserialize)]
     #[serde(tag = "type", rename_all = "camelCase")]
     enum LegacyRequestKind {
@@ -138,6 +139,7 @@ fn resolving_an_already_processed_approval_is_idempotent() {
         kind: RequestKind::Approval(ApprovalRequest {
             proposed_execpolicy_amendment: None,
             session_prefixes: None,
+            review_reason: None,
             item_id: "i1".into(),
             tool: "shell".into(),
             arguments: json!({"command": "pwd"}),

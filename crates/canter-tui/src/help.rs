@@ -86,7 +86,7 @@ pub(crate) const SHORTCUTS: &[(&str, &[(&str, &str)])] = &[
             ("Ctrl+F", "Find in the conversation"),
             (
                 "Shift+Tab",
-                "Next mode: Always ask → Ask for execution → Allow all → Plan",
+                "Next mode: Always ask → Ask for execution → Auto review → Allow all → Plan",
             ),
             ("Drag", "Select text; letting go copies it"),
             ("Double / triple click", "Copy a word / a row"),

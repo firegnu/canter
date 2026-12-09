@@ -279,6 +279,7 @@ pub(crate) fn item(
             &serde_json::Value::Null,
             *status,
             result,
+            None,
             (details, false),
             width,
         ),
@@ -393,18 +394,29 @@ pub(crate) fn item(
             results,
             status,
             error,
+            auto_review,
             ..
-        } => web_search(query, results, *status, error.as_deref(), details, width),
+        } => web_search(
+            query,
+            results,
+            *status,
+            error.as_deref(),
+            auto_review.as_ref(),
+            details,
+            width,
+        ),
         Item::WebFetch {
             url,
             resolved_url,
             result,
             status,
+            auto_review,
             ..
         } => web_fetch(
             resolved_url.as_deref().unwrap_or(url),
             result,
             *status,
+            auto_review.as_ref(),
             (details, sandbox),
             width,
         ),
@@ -415,6 +427,7 @@ pub(crate) fn item(
             status,
             result,
             content_items,
+            auto_review,
             ..
         } => {
             let mut rows = mcp_call(
@@ -422,6 +435,7 @@ pub(crate) fn item(
                 arguments,
                 *status,
                 result,
+                auto_review.as_ref(),
                 (details, sandbox),
                 width,
             );
@@ -435,6 +449,7 @@ pub(crate) fn item(
             aggregated_output,
             exit_code,
             duration_ms,
+            auto_review,
             ..
         } => command_card(
             (command, *source),
@@ -442,6 +457,7 @@ pub(crate) fn item(
             *exit_code,
             *duration_ms,
             aggregated_output,
+            auto_review.as_ref(),
             (details, sandbox),
             width,
         ),
@@ -1587,12 +1603,14 @@ fn single_program(command: &str) -> Option<String> {
     Some(name.strip_suffix(".exe").unwrap_or(name).to_owned())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn command_card(
     command: (&str, canter_protocol::ExecCommandSource),
     status: ItemStatus,
     exit_code: Option<i32>,
     duration_ms: Option<u64>,
     output: &str,
+    auto_review: Option<&canter_protocol::AutoReview>,
     (details, sandbox): (bool, bool),
     width: u16,
 ) -> Vec<Row> {
@@ -1627,12 +1645,18 @@ fn command_card(
     if user && sandbox {
         not_sandboxed(&mut status_spans);
     }
+    if auto_review.is_some() {
+        auto_approved(&mut status_spans);
+    }
     let verb = match status {
         ItemStatus::InProgress => "Running ",
         ItemStatus::Declined | ItemStatus::Blocked => "Run ",
         _ => "Ran ",
     };
     let mut rows = command_title(command, user, (mark, verb), status_spans, details, width);
+    if details && let Some(review) = auto_review {
+        rows.extend(auto_review_reason(&review.reason, width));
+    }
     let grey = theme::output();
     let (fold, style) = if details {
         (Fold::Details, if failed { Style::new() } else { grey })
@@ -1645,6 +1669,24 @@ fn command_card(
     };
     rows.extend(lines_rows(output, fold, style, Gutter::Branch, width));
     rows
+}
+
+/// Grey `auto-approved` after a card's status: `autoReview` approved this call.
+fn auto_approved(right: &mut Vec<Span<'static>>) {
+    let dim = theme::secondary();
+    if !right.is_empty() {
+        right.push(Span::styled(" · ", dim));
+    }
+    right.push(Span::styled("auto-approved", dim));
+}
+
+fn auto_review_reason(reason: &str, width: u16) -> Vec<Row> {
+    let dim = theme::secondary();
+    let line = LogicalLine::new(
+        vec![Span::raw("    "), Span::styled("Reviewer: ", dim)],
+        vec![Span::styled(visible(reason), dim)],
+    );
+    wrap_rows(&line, width)
 }
 
 /// Grey `not sandboxed` after a card's status: it ran outside the sandbox that is on.
@@ -1685,12 +1727,16 @@ fn mcp_call(
     arguments: &serde_json::Value,
     status: ItemStatus,
     result: &str,
+    auto_review: Option<&canter_protocol::AutoReview>,
     (details, sandbox): (bool, bool),
     width: u16,
 ) -> Vec<Row> {
     let (mark, mut right) = status_marks(status, theme::success());
     if sandbox {
         not_sandboxed(&mut right);
+    }
+    if auto_review.is_some() {
+        auto_approved(&mut right);
     }
     let mut object = vec![Span::raw(first_line(name))];
     let empty = arguments.is_null() || arguments.as_object().is_some_and(|args| args.is_empty());
@@ -1701,6 +1747,9 @@ fn mcp_call(
         )));
     }
     let mut rows = vec![title(mark, "Call ", object, right, None, width)];
+    if details && let Some(review) = auto_review {
+        rows.extend(auto_review_reason(&review.reason, width));
+    }
     let fold = if details {
         Fold::Details
     } else {
@@ -1851,6 +1900,7 @@ fn web_fetch(
     url: &str,
     result: &str,
     status: ItemStatus,
+    auto_review: Option<&canter_protocol::AutoReview>,
     (details, sandbox): (bool, bool),
     width: u16,
 ) -> Vec<Row> {
@@ -1873,6 +1923,9 @@ fn web_fetch(
     if sandbox {
         not_sandboxed(&mut right);
     }
+    if auto_review.is_some() {
+        auto_approved(&mut right);
+    }
     let mut rows = vec![title(
         mark,
         "Fetch ",
@@ -1881,6 +1934,9 @@ fn web_fetch(
         links::web(url),
         width,
     )];
+    if details && let Some(review) = auto_review {
+        rows.extend(auto_review_reason(&review.reason, width));
+    }
     if page && !details {
         return rows;
     }
@@ -1900,6 +1956,7 @@ fn web_search(
     results: &[canter_protocol::WebSearchResult],
     status: ItemStatus,
     error: Option<&str>,
+    auto_review: Option<&canter_protocol::AutoReview>,
     details: bool,
     width: u16,
 ) -> Vec<Row> {
@@ -1914,6 +1971,9 @@ fn web_search(
             theme::secondary(),
         )];
     }
+    if auto_review.is_some() {
+        auto_approved(&mut right);
+    }
     let mut rows = vec![title(
         mark,
         "Search ",
@@ -1922,6 +1982,9 @@ fn web_search(
         None,
         width,
     )];
+    if details && let Some(review) = auto_review {
+        rows.extend(auto_review_reason(&review.reason, width));
+    }
     if let Some(error) = error {
         rows.extend(output_rows(
             error,

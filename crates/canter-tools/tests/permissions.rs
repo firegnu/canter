@@ -646,3 +646,196 @@ async fn approval_answers_and_grants_are_scoped_to_one_session_and_one_tool() {
         PermissionCheck::Ask(_)
     ));
 }
+
+#[tokio::test]
+async fn auto_review_distinguishes_reviewable_asks_from_mandatory_human_approvals() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let rules_dir = tempfile::tempdir().unwrap();
+    let rules_path = rules_dir.path().join("rules.json");
+    std::fs::write(
+        &rules_path,
+        r#"{
+            "rules": [
+                {"pattern": ["printf"], "decision": "prompt"},
+                {"pattern": ["uname"], "decision": "forbidden"}
+            ],
+            "fileRules": [
+                {"pattern": "*.secret", "decision": "prompt"}
+            ]
+        }"#,
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("note.secret"), "top-secret").unwrap();
+    let tools = Tools::new(Arc::new(
+        LocalExecutor::new(dir.path().to_path_buf(), BTreeMap::new(), vec![]).unwrap(),
+    ));
+    let cancel = CancellationToken::new();
+    let mut gate = PermissionGate::default().with_rules_file(rules_path.clone());
+
+    // Ordinary shell command (sandbox off) -> reviewable Ask; approve_auto_review issues one-time permit without mutating grants.
+    let ordinary = tools
+        .prepare(
+            Tool::Shell,
+            "sh-ord",
+            r#"{"command":"touch created.txt"}"#,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&ordinary, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), true)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&ordinary, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), true)
+    ));
+    assert!(matches!(
+        gate.evaluate_detailed(&ordinary, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), true)
+    ));
+    // Wrong mode refuses auto-review permit.
+    assert!(matches!(
+        gate.approve_auto_review(&ordinary, PermissionMode::AlwaysAsk),
+        (PermissionCheck::Ask(_), false)
+    ));
+    // AllowAll executes directly without an auto-review tag.
+    assert!(matches!(
+        gate.approve_auto_review(&ordinary, PermissionMode::AllowAll),
+        (PermissionCheck::Execute(_), false)
+    ));
+
+    // Read-only shell -> Execute without review (auto_approved = false).
+    let readonly = tools
+        .prepare(Tool::Shell, "sh-ro", r#"{"command":"ls"}"#, &cancel)
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&readonly, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&readonly, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), false)
+    ));
+
+    // Dangerous command -> mandatory human Ask (not reviewable).
+    let dangerous = tools
+        .prepare(
+            Tool::Shell,
+            "sh-danger",
+            r#"{"command":"rm -rf /"}"#,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&dangerous, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&dangerous, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+
+    // rules.json prompt -> mandatory human Ask (not reviewable); forbidden -> Forbidden.
+    let prompted = tools
+        .prepare(
+            Tool::Shell,
+            "sh-prompt",
+            r#"{"command":"printf hi"}"#,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&prompted, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&prompted, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+    let forbidden = tools
+        .prepare(Tool::Shell, "sh-forbid", r#"{"command":"uname"}"#, &cancel)
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&forbidden, PermissionMode::AutoReview),
+        (PermissionCheck::Forbidden { .. }, false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&forbidden, PermissionMode::AutoReview),
+        (PermissionCheck::Forbidden { .. }, false)
+    ));
+
+    // fileRules prompt -> mandatory human Ask (not reviewable).
+    let secret_read = tools
+        .prepare(Tool::Read, "r-secret", r#"{"path":"note.secret"}"#, &cancel)
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&secret_read, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+
+    // Write inside cwd -> Execute (same as askForExecution); write outside cwd -> mandatory human Ask (not reviewable).
+    let inside_write = tools
+        .prepare(
+            Tool::Write,
+            "w-in",
+            r#"{"path":"ok.txt","content":"hi"}"#,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&inside_write, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), false)
+    ));
+    let outside_path = outside.path().join("out.txt");
+    let outside_write = tools
+        .prepare(
+            Tool::Write,
+            "w-out",
+            &serde_json::json!({"path": outside_path, "content": "hi"}).to_string(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&outside_write, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+
+    // web_fetch -> reviewable Ask; after AcceptForSession -> Execute without review.
+    let fetch = tools
+        .prepare(
+            Tool::WebFetch,
+            "wf-1",
+            r#"{"url":"https://example.com/docs?v=1"}"#,
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&fetch, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), true)
+    ));
+    assert!(matches!(
+        gate.resolve(&fetch, ApprovalDecision::AcceptForSession, None),
+        Ok(PermissionCheck::Execute(_))
+    ));
+    assert!(matches!(
+        gate.evaluate_detailed(&fetch, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), false)
+    ));
+
+    // Unreadable rules.json -> fallback mandatory human Ask (not reviewable).
+    std::fs::write(&rules_path, "{broken json").unwrap();
+    assert!(matches!(
+        gate.evaluate_detailed(&ordinary, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
+}
