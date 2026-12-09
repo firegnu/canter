@@ -1472,60 +1472,68 @@ async fn permission<'a>(
                 }])
                 .await?;
         }
-        let review_denied = state
-            .active
-            .as_ref()
-            .is_some_and(|active| active.turn.review.is_some())
-            && matches!(
-                state.gate.evaluate_review(call, state.approval_policy()),
-                PermissionCheck::Deny { .. }
-            );
-        // These tools open their own question/plan dialogs, including in review
-        // turns; they never required a separate ordinary tool approval.
-        let (permission, reviewable) =
-            if call.tool() == Tool::UpdatePlan && state.journal.snapshot.parent.is_some() {
-                state.gate.evaluate_detailed(call, state.approval_policy())
-            } else if matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
-                (
-                    state.gate.evaluate_plan(call, state.approval_policy()),
-                    false,
-                )
-            } else if review_denied {
-                (
-                    state.gate.evaluate_review(call, state.approval_policy()),
-                    false,
-                )
-            } else if state.journal.snapshot.settings.plan_mode || state.agent_requires_readonly() {
-                (
-                    state.gate.evaluate_plan(call, state.approval_policy()),
-                    false,
-                )
-            } else if state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.turn.review.is_some())
-            {
-                (
-                    state.gate.evaluate_review(call, state.approval_policy()),
-                    false,
-                )
-            } else {
-                state.gate.evaluate_detailed(call, state.approval_policy())
-            };
-        // First enforce the hard plan/review restriction, then command policy.
+        let policy = state.approval_policy();
         let restricted = state.journal.snapshot.settings.plan_mode
             || state.agent_requires_readonly()
             || state
                 .active
                 .as_ref()
                 .is_some_and(|active| active.turn.review.is_some());
-        let (permission, reviewable) = if restricted
+        let approved_reason = match &reviewed {
+            Some(crate::auto_review::Outcome::Approve(reason))
+                if !restricted
+                    && !state.non_interactive()
+                    && policy == PermissionMode::AutoReview =>
+            {
+                Some(reason.as_str())
+            }
+            _ => None,
+        };
+        let review_denied = state
+            .active
+            .as_ref()
+            .is_some_and(|active| active.turn.review.is_some())
+            && matches!(
+                state.gate.evaluate_review(call, policy),
+                PermissionCheck::Deny { .. }
+            );
+        // These tools open their own question/plan dialogs, including in review
+        // turns; they never required a separate ordinary tool approval.
+        let (permission, reviewable, auto_approved) =
+            if call.tool() == Tool::UpdatePlan && state.journal.snapshot.parent.is_some() {
+                let (check, reviewable) = state.gate.evaluate_detailed(call, policy);
+                (check, reviewable, false)
+            } else if matches!(call.tool(), Tool::AskUser | Tool::SubmitPlan) {
+                (state.gate.evaluate_plan(call, policy), false, false)
+            } else if review_denied {
+                (state.gate.evaluate_review(call, policy), false, false)
+            } else if state.journal.snapshot.settings.plan_mode || state.agent_requires_readonly() {
+                (state.gate.evaluate_plan(call, policy), false, false)
+            } else if state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.turn.review.is_some())
+            {
+                (state.gate.evaluate_review(call, policy), false, false)
+            } else if approved_reason.is_some() {
+                let (check, auto_approved) = state.gate.approve_auto_review(call, policy);
+                (check, false, auto_approved)
+            } else {
+                let (check, reviewable) = state.gate.evaluate_detailed(call, policy);
+                (check, reviewable, false)
+            };
+        // First enforce the hard plan/review restriction, then command policy.
+        let (permission, reviewable, auto_approved) = if restricted
             && call.tool() == Tool::Shell
             && matches!(permission, PermissionCheck::Execute(_))
         {
-            (state.gate.evaluate(call, state.approval_policy()), false)
+            (state.gate.evaluate(call, policy), false, false)
         } else {
-            (permission, reviewable && !restricted)
+            (
+                permission,
+                reviewable && !restricted,
+                auto_approved && !restricted,
+            )
         };
         if let Some(message) = state.gate.take_rules_warning() {
             state
@@ -1566,7 +1574,6 @@ async fn permission<'a>(
         }
         match permission {
             PermissionCheck::Ask(mut approval) => {
-                let policy = state.approval_policy();
                 let should_review = reviewable
                     && !restricted
                     && !state.non_interactive()
@@ -1588,13 +1595,10 @@ async fn permission<'a>(
                             reviewed = Some(outcome);
                             continue;
                         }
-                        Some(crate::auto_review::Outcome::Approve(reason)) => {
-                            let check = state.gate.approve_auto_review(call, policy);
-                            let auto_review =
-                                matches!(check, PermissionCheck::Execute(_)).then(|| AutoReview {
-                                    reason: reason.clone(),
-                                });
-                            return Ok(Some((check, auto_review)));
+                        Some(crate::auto_review::Outcome::Approve(_)) => {
+                            // `approve_auto_review` already performed the single latest
+                            // evaluation above and cleared `reviewable`; fall through to human
+                            // approval if an Ask ever reaches here.
                         }
                         Some(crate::auto_review::Outcome::Escalate(reason)) => {
                             approval.review_reason = Some(reason.clone());
@@ -1657,7 +1661,17 @@ async fn permission<'a>(
                 state.requests.insert(request.id, sender);
                 break (receiver, session_prefixes);
             }
-            permission => return Ok(Some((permission, None))),
+            permission => {
+                let auto_review =
+                    if auto_approved && matches!(permission, PermissionCheck::Execute(_)) {
+                        approved_reason.map(|reason| AutoReview {
+                            reason: reason.to_owned(),
+                        })
+                    } else {
+                        None
+                    };
+                return Ok(Some((permission, auto_review)));
+            }
         }
     };
     let resolution = tokio::select! {

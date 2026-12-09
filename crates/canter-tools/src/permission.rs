@@ -426,15 +426,19 @@ impl PermissionGate {
     }
 
     /// Issue a single-use permit only if the call is still an auto-reviewable ask
-    /// under `mode` and the current rules. Never modifies grants or saved rules.
+    /// under `mode` and the current rules. Returns `(check, auto_approved)` where
+    /// `auto_approved` is `true` only when a reviewable `Ask` was converted into a
+    /// single-use `ExecutionPermit`. Never modifies grants or saved rules.
     pub fn approve_auto_review<'a>(
         &self,
         call: &'a PreparedCall,
         mode: PermissionMode,
-    ) -> PermissionCheck<'a> {
+    ) -> (PermissionCheck<'a>, bool) {
         match self.evaluate_detailed(call, mode) {
-            (PermissionCheck::Ask(_), true) => PermissionCheck::Execute(ExecutionPermit { call }),
-            (other, _) => other,
+            (PermissionCheck::Ask(_), true) => {
+                (PermissionCheck::Execute(ExecutionPermit { call }), true)
+            }
+            (other, _) => (other, false),
         }
     }
 

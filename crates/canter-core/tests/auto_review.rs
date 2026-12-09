@@ -1640,3 +1640,522 @@ async fn auto_review_hooks_receive_auto_review_mode_and_skip_permission_request_
         .count();
     assert_eq!(review_count, 2);
 }
+
+#[tokio::test]
+async fn auto_review_post_review_recheck_handles_broken_rules_allow_and_forbidden() {
+    let root = setup_dirs();
+    let work = root.path().join("work");
+    let rules_path = root.path().join("state/rules.json");
+    std::fs::write(&rules_path, r#"{"rules":[]}"#).unwrap();
+    let store = Arc::new(Store::new(root.path().join("state/sessions")).unwrap());
+
+    let started_broken = Arc::new(Notify::new());
+    let release_broken = Arc::new(Notify::new());
+    let started_allow = Arc::new(Notify::new());
+    let release_allow = Arc::new(Notify::new());
+    let started_forbid = Arc::new(Notify::new());
+    let release_forbid = Arc::new(Notify::new());
+
+    let model = InteractiveModel::new(vec![
+        // Turn 1: rules.json becomes unreadable mid-review while reviewer approves.
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::ToolCall(ToolCall {
+                id: "call-broken".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "touch broken-rules.txt"}).to_string(),
+            })),
+            Ok(ModelEvent::Finished(FinishReason::ToolCalls)),
+        ]),
+        ScriptStep::HoldUntilRelease {
+            started: started_broken.clone(),
+            release: release_broken.clone(),
+            cancelled: Arc::new(Mutex::new(false)),
+            events: vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "rb".into(),
+                    delta: r#"{"decision":"approve","reason":"would approve"}"#.into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ],
+        },
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::TextDelta {
+                item_id: "tb".into(),
+                delta: "done broken".into(),
+            }),
+            Ok(ModelEvent::Finished(FinishReason::Stop)),
+        ]),
+        // Turn 2: rules.json changes to allow mid-review while reviewer approves.
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::ToolCall(ToolCall {
+                id: "call-allow".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "touch allowed-mid-review.txt"}).to_string(),
+            })),
+            Ok(ModelEvent::Finished(FinishReason::ToolCalls)),
+        ]),
+        ScriptStep::HoldUntilRelease {
+            started: started_allow.clone(),
+            release: release_allow.clone(),
+            cancelled: Arc::new(Mutex::new(false)),
+            events: vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "ra".into(),
+                    delta: r#"{"decision":"approve","reason":"would approve"}"#.into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ],
+        },
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::TextDelta {
+                item_id: "ta".into(),
+                delta: "done allow".into(),
+            }),
+            Ok(ModelEvent::Finished(FinishReason::Stop)),
+        ]),
+        // Turn 3: rules.json changes to forbidden mid-review while reviewer approves.
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::ToolCall(ToolCall {
+                id: "call-forbid".into(),
+                name: "shell".into(),
+                arguments: json!({"command": "touch forbidden-mid-review.txt"}).to_string(),
+            })),
+            Ok(ModelEvent::Finished(FinishReason::ToolCalls)),
+        ]),
+        ScriptStep::HoldUntilRelease {
+            started: started_forbid.clone(),
+            release: release_forbid.clone(),
+            cancelled: Arc::new(Mutex::new(false)),
+            events: vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "rf".into(),
+                    delta: r#"{"decision":"approve","reason":"would approve"}"#.into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ],
+        },
+        ScriptStep::Immediate(vec![
+            Ok(ModelEvent::TextDelta {
+                item_id: "tf".into(),
+                delta: "done forbid".into(),
+            }),
+            Ok(ModelEvent::Finished(FinishReason::Stop)),
+        ]),
+    ]);
+
+    let (session, _) = Session::create(
+        store,
+        "s-recheck".into(),
+        auto_review_settings(&work, "fake-model"),
+        runtime_for(root.path()),
+        model,
+        CoreOptions {
+            command_rules_path: Some(rules_path.clone()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    // Case 1: unreadable rules.json -> mandatory human Ask opens approval box instead of panicking.
+    session.input(input("Run broken")).await.unwrap();
+    started_broken.notified().await;
+    std::fs::write(&rules_path, "{broken json").unwrap();
+    release_broken.notify_one();
+    let waiting = wait_status(&session, SessionStatus::WaitingApproval).await;
+    assert!(!work.join("broken-rules.txt").exists());
+    let RequestKind::Approval(approval) = &waiting.pending_requests[0].kind else {
+        panic!("expected Approval");
+    };
+    assert_eq!(approval.review_reason, None);
+    approve_once(&session, &waiting.pending_requests[0].id).await;
+    let snap1 = wait_idle(&session).await;
+    assert!(work.join("broken-rules.txt").is_file());
+    let cmd1 = snap1
+        .turns
+        .last()
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| matches!(i, Item::CommandExecution { .. }))
+        .unwrap();
+    assert_eq!(
+        cmd1.auto_review(),
+        None,
+        "human-approved call must not carry autoReview badge"
+    );
+
+    // Case 2: rules.json changes to allow mid-review -> runs directly WITHOUT autoReview badge.
+    std::fs::write(&rules_path, r#"{"rules":[]}"#).unwrap();
+    session.input(input("Run allow")).await.unwrap();
+    started_allow.notified().await;
+    std::fs::write(
+        &rules_path,
+        r#"{"rules":[{"pattern":["touch"],"decision":"allow"}]}"#,
+    )
+    .unwrap();
+    release_allow.notify_one();
+    let snap2 = wait_idle(&session).await;
+    assert!(work.join("allowed-mid-review.txt").is_file());
+    let cmd2 = snap2
+        .turns
+        .last()
+        .unwrap()
+        .items
+        .iter()
+        .find(|i| matches!(i, Item::CommandExecution { .. }))
+        .unwrap();
+    assert_eq!(
+        cmd2.auto_review(),
+        None,
+        "allow-rule permit must not carry autoReview badge"
+    );
+
+    // Case 3: rules.json changes to forbidden mid-review -> denied without running.
+    std::fs::write(&rules_path, r#"{"rules":[]}"#).unwrap();
+    session.input(input("Run forbid")).await.unwrap();
+    started_forbid.notified().await;
+    std::fs::write(
+        &rules_path,
+        r#"{"rules":[{"pattern":["touch"],"decision":"forbidden"}]}"#,
+    )
+    .unwrap();
+    release_forbid.notify_one();
+    wait_idle(&session).await;
+    assert!(!work.join("forbidden-mid-review.txt").exists());
+
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_review_excludes_review_turn_title_and_diff_but_keeps_user_interjection() {
+    let root = setup_dirs();
+    let work = root.path().join("work");
+    let store = Arc::new(Store::new(root.path().join("state/sessions")).unwrap());
+
+    let review_started = Arc::new(Notify::new());
+    let review_release = Arc::new(Notify::new());
+    let requests = Arc::new(Mutex::new(Vec::<Request>::new()));
+
+    struct RecordingModel {
+        inner: Arc<InteractiveModel>,
+        requests: Arc<Mutex<Vec<Request>>>,
+    }
+    impl Model for RecordingModel {
+        fn stream(&self, request: Request, cancel: CancellationToken) -> ModelStream<'_> {
+            self.requests.lock().unwrap().push(request.clone());
+            self.inner.stream(request, cancel)
+        }
+    }
+
+    let model = Arc::new(RecordingModel {
+        inner: InteractiveModel::new(vec![
+            // Review turn: pauses while user sends a steer, then finishes.
+            ScriptStep::HoldUntilRelease {
+                started: review_started.clone(),
+                release: review_release.clone(),
+                cancelled: Arc::new(Mutex::new(false)),
+                events: vec![
+                    Ok(ModelEvent::ToolCall(ToolCall {
+                        id: "rev-ro".into(),
+                        name: "shell".into(),
+                        arguments: json!({"command": "ls"}).to_string(),
+                    })),
+                    Ok(ModelEvent::Finished(FinishReason::ToolCalls)),
+                ],
+            },
+            ScriptStep::Immediate(vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "rev-done".into(),
+                    delta: "Review complete".into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ]),
+            // Next ordinary turn: triggers auto-review.
+            ScriptStep::Immediate(vec![
+                Ok(ModelEvent::ToolCall(ToolCall {
+                    id: "sh-after-rev".into(),
+                    name: "shell".into(),
+                    arguments: json!({"command": "touch post-review.txt"}).to_string(),
+                })),
+                Ok(ModelEvent::Finished(FinishReason::ToolCalls)),
+            ]),
+            ScriptStep::Immediate(vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "ar".into(),
+                    delta: r#"{"decision":"approve","reason":"Safe local touch."}"#.into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ]),
+            ScriptStep::Immediate(vec![
+                Ok(ModelEvent::TextDelta {
+                    item_id: "done".into(),
+                    delta: "All done".into(),
+                }),
+                Ok(ModelEvent::Finished(FinishReason::Stop)),
+            ]),
+        ]),
+        requests: requests.clone(),
+    });
+
+    let (session, _) = Session::create(
+        store,
+        "s-review-steer".into(),
+        auto_review_settings(&work, "fake-model"),
+        runtime_for(root.path()),
+        model,
+        CoreOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    // Start a /review turn with third-party PR title and diff, then interject while active.
+    session
+        .input(SessionInputParams {
+            review: Some("PR #99: UNTRUSTED_PR_TITLE_CANARY".into()),
+            ..input("UNTRUSTED_REVIEW_DIFF_CANARY")
+        })
+        .await
+        .unwrap();
+    review_started.notified().await;
+    session
+        .input(SessionInputParams {
+            mode: InputMode::Steer,
+            ..input("USER_STEER_INTERJECTION_KEEP")
+        })
+        .await
+        .unwrap();
+    review_release.notify_one();
+    wait_idle(&session).await;
+
+    // Next normal turn triggers auto-review.
+    session
+        .input(input("Create post-review.txt"))
+        .await
+        .unwrap();
+    wait_idle(&session).await;
+    assert!(work.join("post-review.txt").is_file());
+
+    let review_prompt = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|req| {
+            req.tools.is_empty()
+                && req.messages.first().is_some_and(|m| {
+                    matches!(m, canter_model::Message::System { text } if text.contains("security reviewer"))
+                })
+        })
+        .and_then(|req| match req.messages.get(1) {
+            Some(canter_model::Message::User { text }) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("review request captured");
+
+    assert!(review_prompt.contains("Create post-review.txt"));
+    assert!(
+        review_prompt.contains("USER_STEER_INTERJECTION_KEEP"),
+        "user interjection during review turn must be preserved:\n{review_prompt}"
+    );
+    assert!(
+        !review_prompt.contains("UNTRUSTED_PR_TITLE_CANARY"),
+        "review title must never enter user messages:\n{review_prompt}"
+    );
+    assert!(
+        !review_prompt.contains("UNTRUSTED_REVIEW_DIFF_CANARY"),
+        "initial review diff must never enter user messages:\n{review_prompt}"
+    );
+
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_review_subagent_excludes_review_turn_diff_from_subagent_tasks() {
+    let root = setup_dirs();
+    let work = root.path().join("work");
+    let store = Arc::new(Store::new(root.path().join("state/sessions")).unwrap());
+
+    let fake = Server::start(vec![
+        // Parent turn
+        sse_text_with_usage("Parent ready", 10, 5),
+        // Sub-agent initial spawn turn
+        sse_text_with_usage("Sub-agent initial done", 10, 5),
+        // Sub-agent /review turn
+        sse_text_with_usage("Sub-agent review done", 10, 5),
+        // Sub-agent normal turn triggering auto-review
+        sse_tool(
+            "sub-rev-sh",
+            "shell",
+            json!({"command": "touch sub-after-rev.txt"}),
+        ),
+        sse_text_with_usage(
+            r#"{"decision":"approve","reason":"Safe local touch for user."}"#,
+            20,
+            10,
+        ),
+        sse_text_with_usage("Sub-agent after review done", 10, 5),
+    ])
+    .await;
+    let model = Arc::new(ChatCompletions::new(&fake.base_url, ApiKey::new(KEY)).unwrap());
+    let (parent, _) = Session::create(
+        store,
+        "s-root-subrev".into(),
+        auto_review_settings(&work, "fake-model"),
+        runtime_for(root.path()),
+        model,
+        CoreOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    parent
+        .input(input("ROOT_USER_SUBREV_INTENT"))
+        .await
+        .unwrap();
+    wait_idle(&parent).await;
+
+    let (child, _) = parent
+        .spawn_agent_of_type(
+            "s-child-subrev".into(),
+            "MAIN_AGENT_SUBREV_TASK".into(),
+            AgentType::General,
+            Some("worker".into()),
+            Some(AgentDepth::Quick),
+        )
+        .await
+        .unwrap();
+    wait_idle(&child).await;
+
+    // Run a /review turn on the sub-session carrying local diff content.
+    child
+        .input(SessionInputParams {
+            review: Some("Review uncommitted changes".into()),
+            ..input("diff --git a/secret.rs b/secret.rs\n+SUBAGENT_LOCAL_DIFF_CANARY_98765")
+        })
+        .await
+        .unwrap();
+    wait_idle(&child).await;
+
+    // Subsequent ordinary turn triggers auto-review.
+    child
+        .input(input("Create sub-after-rev.txt"))
+        .await
+        .unwrap();
+    wait_idle(&child).await;
+    assert!(work.join("sub-after-rev.txt").is_file());
+
+    let review_prompt = recorded_requests(&fake)
+        .into_iter()
+        .find(is_review_request)
+        .expect("sub-agent review request recorded")["messages"][1]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(review_prompt.contains("ROOT_USER_SUBREV_INTENT"));
+    assert!(review_prompt.contains("MAIN_AGENT_SUBREV_TASK"));
+    assert!(
+        !review_prompt.contains("SUBAGENT_LOCAL_DIFF_CANARY_98765"),
+        "sub-agent /review diff must never be sent to reviewer:\n{review_prompt}"
+    );
+
+    child.close().await.unwrap();
+    parent.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn auto_review_subagent_escalates_without_model_call_when_root_history_unreadable() {
+    let root = setup_dirs();
+    let work = root.path().join("work");
+    let sessions_dir = root.path().join("state/sessions");
+    let store = Arc::new(Store::new(sessions_dir.clone()).unwrap());
+
+    let fake = Server::start(vec![
+        // Initial parent + child setup turns
+        sse_text_with_usage("Parent ready", 10, 5),
+        sse_text_with_usage("Child ready", 10, 5),
+        // Reopened child turn: tool call should escalate directly WITHOUT a review model call!
+        sse_tool(
+            "c-fail-root",
+            "shell",
+            json!({"command": "touch root-missing.txt"}),
+        ),
+        sse_text_with_usage("Child done after human approval", 10, 5),
+    ])
+    .await;
+    let model = Arc::new(ChatCompletions::new(&fake.base_url, ApiKey::new(KEY)).unwrap());
+    let (parent, _) = Session::create(
+        store.clone(),
+        "s-root-broken".into(),
+        auto_review_settings(&work, "fake-model"),
+        runtime_for(root.path()),
+        model.clone(),
+        CoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    parent.input(input("Root intent")).await.unwrap();
+    wait_idle(&parent).await;
+
+    let (child, _) = parent
+        .spawn_agent_of_type(
+            "s-child-broken".into(),
+            "Worker task".into(),
+            AgentType::General,
+            Some("worker".into()),
+            Some(AgentDepth::Quick),
+        )
+        .await
+        .unwrap();
+    wait_idle(&child).await;
+    child.close().await.unwrap();
+    parent.close().await.unwrap();
+
+    // Corrupt root session's events.jsonl on disk so load_root_user_messages fails.
+    std::fs::write(
+        sessions_dir.join("s-root-broken/events.jsonl"),
+        "{corrupt root history\n",
+    )
+    .unwrap();
+
+    // Reopen child standalone (no live parent pointer) and run a reviewable command.
+    let (reopened_child, _) = Session::open(
+        store,
+        "s-child-broken".into(),
+        runtime_for(root.path()),
+        model,
+        CoreOptions::default(),
+    )
+    .await
+    .unwrap();
+    reopened_child
+        .input(input("Create root-missing.txt"))
+        .await
+        .unwrap();
+
+    let waiting = wait_status(&reopened_child, SessionStatus::WaitingApproval).await;
+    assert!(!work.join("root-missing.txt").exists());
+    let RequestKind::Approval(approval) = &waiting.pending_requests[0].kind else {
+        panic!("expected Approval");
+    };
+    let reason = approval
+        .review_reason
+        .as_deref()
+        .expect("must explain why root context could not be read");
+    assert!(
+        reason.contains("could not read user context"),
+        "unexpected review_reason: {reason}"
+    );
+    assert_eq!(
+        recorded_requests(&fake)
+            .into_iter()
+            .filter(is_review_request)
+            .count(),
+        0,
+        "must not send a review request when root user context cannot be read"
+    );
+
+    approve_once(&reopened_child, &waiting.pending_requests[0].id).await;
+    wait_idle(&reopened_child).await;
+    assert!(work.join("root-missing.txt").is_file());
+    reopened_child.close().await.unwrap();
+}

@@ -28,6 +28,8 @@ pub const MAX_AGENT_TASK_CHARS: usize = 2_000;
 pub const MAX_ACTION_CHARS: usize = 16_000;
 const MAX_REASON_CHARS: usize = 300;
 const MAX_ANCESTOR_DEPTH: usize = 8;
+const ROOT_CONTEXT_ERROR: &str =
+    "Automatic review could not read user context from the root session.";
 
 const SYSTEM_PROMPT: &str = r#"You are a security reviewer deciding whether a single pending tool call may run automatically ("approve") or must be escalated to the human user for approval ("ask").
 
@@ -165,7 +167,11 @@ pub(crate) async fn review(
     };
     let user_messages = match prepared.user_messages {
         Some(messages) => messages,
-        None => root_user_messages(shared, prepared.subagent_parent_id, prepared.store).await,
+        None => match root_user_messages(shared, prepared.subagent_parent_id, prepared.store).await
+        {
+            Ok(messages) => messages,
+            Err(reason) => return Ok(Outcome::Escalate(reason.into())),
+        },
     };
     if cancel.is_cancelled() {
         return Ok(Outcome::Cancelled);
@@ -289,7 +295,7 @@ async fn root_user_messages(
     shared: &Shared,
     parent_id: Option<String>,
     store: Arc<Store>,
-) -> Vec<String> {
+) -> Result<Vec<String>, &'static str> {
     // Walk live parent pointers first (never holding a child lock while locking a parent).
     let mut current = shared.parent_agent();
     let mut live_root = None;
@@ -297,7 +303,7 @@ async fn root_user_messages(
     while let Some(ancestor) = current {
         depth += 1;
         if depth > MAX_ANCESTOR_DEPTH {
-            break;
+            return Err(ROOT_CONTEXT_ERROR);
         }
         let next = ancestor.parent_agent();
         if next.is_none() {
@@ -313,7 +319,10 @@ async fn root_user_messages(
                 .active
                 .as_ref()
                 .is_some_and(|active| active.goal_continuation);
-            return collect_user_messages(&state.journal.snapshot, goal_continuation);
+            return Ok(collect_user_messages(
+                &state.journal.snapshot,
+                goal_continuation,
+            ));
         }
         let fallback_parent = state
             .journal
@@ -327,20 +336,22 @@ async fn root_user_messages(
     load_root_user_messages(store, parent_id).await
 }
 
-async fn load_root_user_messages(store: Arc<Store>, start_id: Option<String>) -> Vec<String> {
+async fn load_root_user_messages(
+    store: Arc<Store>,
+    start_id: Option<String>,
+) -> Result<Vec<String>, &'static str> {
     let Some(mut id) = start_id else {
-        return Vec::new();
+        return Err(ROOT_CONTEXT_ERROR);
     };
     tokio::task::spawn_blocking(move || {
         for _ in 0..MAX_ANCESTOR_DEPTH {
-            let Ok(events) = store.events_after(&id, 0) else {
-                return Vec::new();
-            };
+            let events = store.events_after(&id, 0).map_err(|_| ROOT_CONTEXT_ERROR)?;
+            if events.is_empty() {
+                return Err(ROOT_CONTEXT_ERROR);
+            }
             let mut snapshot = SessionSnapshot::empty(&id);
             for event in &events {
-                if apply_event_mut(&mut snapshot, event).is_err() {
-                    return Vec::new();
-                }
+                apply_event_mut(&mut snapshot, event).map_err(|_| ROOT_CONTEXT_ERROR)?;
             }
             if let Some(parent) = &snapshot.parent {
                 id = parent.session_id.clone();
@@ -350,16 +361,16 @@ async fn load_root_user_messages(store: Arc<Store>, start_id: Option<String>) ->
                 .goal
                 .as_ref()
                 .is_some_and(|goal| goal.status == GoalStatus::Active);
-            return collect_user_messages(&snapshot, goal_active);
+            return Ok(collect_user_messages(&snapshot, goal_active));
         }
-        Vec::new()
+        Err(ROOT_CONTEXT_ERROR)
     })
     .await
-    .unwrap_or_default()
+    .map_err(|_| ROOT_CONTEXT_ERROR)?
 }
 
 /// Collect the user's own words from newest to oldest, never including tool
-/// outputs, file contents, review diffs, or assistant responses.
+/// outputs, file contents, review titles/diffs, or assistant responses.
 fn collect_user_messages(snapshot: &SessionSnapshot, goal_continuation: bool) -> Vec<String> {
     let mut messages = Vec::new();
     if goal_continuation
@@ -375,20 +386,20 @@ fn collect_user_messages(snapshot: &SessionSnapshot, goal_continuation: bool) ->
         ) {
             continue;
         }
-        // Review turns carry git/PR diffs in UserMessage; keep only the review title.
-        if let Some(title) = &turn.review {
-            let title = title.trim();
-            if !title.is_empty() {
-                messages.push(format!("Review: {title}"));
-            }
-            continue;
+        // Review turns carry generated review prompts/diffs in their initial
+        // UserMessage and may carry remote PR titles in `turn.review`. Exclude
+        // both, while keeping any later user-typed interjections in the turn.
+        let mut user_items = turn.items.iter().filter_map(|item| match item {
+            Item::UserMessage { content, .. } => Some(content.as_slice()),
+            _ => None,
+        });
+        if turn.review.is_some() {
+            let _ = user_items.next();
         }
-        for item in turn.items.iter().rev() {
-            if let Item::UserMessage { content, .. } = item {
-                let text = user_input_text(content);
-                if !text.is_empty() {
-                    messages.push(text);
-                }
+        for content in user_items.rev() {
+            let text = user_input_text(content);
+            if !text.is_empty() {
+                messages.push(text);
             }
         }
     }
@@ -401,7 +412,8 @@ fn collect_subagent_tasks(snapshot: &SessionSnapshot) -> Vec<String> {
         if matches!(
             turn.client_name.as_str(),
             "compact" | "userShell" | "rewind"
-        ) {
+        ) || turn.review.is_some()
+        {
             continue;
         }
         for item in turn.items.iter().rev() {
@@ -663,5 +675,154 @@ mod tests {
         let big = "a".repeat(MAX_ACTION_CHARS + 1);
         let err = format_action(&ReviewAction::Shell { command: &big }).unwrap_err();
         assert!(err.contains("too large"), "{err}");
+    }
+
+    #[test]
+    fn collect_user_messages_excludes_review_title_and_initial_prompt_but_keeps_steers() {
+        use canter_protocol::{Turn, TurnStatus};
+
+        let mut snapshot = SessionSnapshot::empty("s1");
+        snapshot.turns.push(Turn {
+            id: "t1".into(),
+            items: vec![Item::UserMessage {
+                id: "u1".into(),
+                content: vec![UserInput::Text {
+                    text: "earlier user message".into(),
+                }],
+            }],
+            status: TurnStatus::Completed,
+            error: None,
+            input: Vec::new(),
+            client_name: "test".into(),
+            review: None,
+            usage: None,
+            started_at: None,
+            completed_at: None,
+            duration_ms: None,
+        });
+        snapshot.turns.push(Turn {
+            id: "t2".into(),
+            items: vec![
+                Item::UserMessage {
+                    id: "u2".into(),
+                    content: vec![UserInput::Text {
+                        text: "GENERATED_REVIEW_DIFF_BODY".into(),
+                    }],
+                },
+                Item::UserMessage {
+                    id: "u3".into(),
+                    content: vec![UserInput::Text {
+                        text: "first steer in review".into(),
+                    }],
+                },
+                Item::UserMessage {
+                    id: "u4".into(),
+                    content: vec![UserInput::Text {
+                        text: "second steer in review".into(),
+                    }],
+                },
+            ],
+            status: TurnStatus::Completed,
+            error: None,
+            input: Vec::new(),
+            client_name: "test".into(),
+            review: Some("PR #123: third-party PR title".into()),
+            usage: None,
+            started_at: None,
+            completed_at: None,
+            duration_ms: None,
+        });
+
+        let messages = collect_user_messages(&snapshot, false);
+        assert_eq!(
+            messages,
+            vec![
+                "second steer in review".to_owned(),
+                "first steer in review".to_owned(),
+                "earlier user message".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn collect_subagent_tasks_excludes_review_turns() {
+        use canter_protocol::{AgentType, SessionParent, Turn, TurnStatus};
+
+        let mut snapshot = SessionSnapshot::empty("child");
+        snapshot.parent = Some(SessionParent {
+            agent_type: AgentType::General,
+            session_id: "root".into(),
+            turn_id: "pt1".into(),
+            task: "primary dispatched task".into(),
+            depth: None,
+        });
+        snapshot.turns.push(Turn {
+            id: "t1".into(),
+            items: vec![Item::UserMessage {
+                id: "u1".into(),
+                content: vec![UserInput::Text {
+                    text: "SUBAGENT_REVIEW_DIFF_BODY".into(),
+                }],
+            }],
+            status: TurnStatus::Completed,
+            error: None,
+            input: Vec::new(),
+            client_name: "test".into(),
+            review: Some("Review uncommitted changes".into()),
+            usage: None,
+            started_at: None,
+            completed_at: None,
+            duration_ms: None,
+        });
+
+        let tasks = collect_subagent_tasks(&snapshot);
+        assert_eq!(tasks, vec!["primary dispatched task".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn load_root_user_messages_errors_on_missing_or_unreplayable_history() {
+        use canter_protocol::{Event, EventPayload};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::new(dir.path().join("sessions")).unwrap());
+
+        assert_eq!(
+            load_root_user_messages(store.clone(), None).await,
+            Err(ROOT_CONTEXT_ERROR)
+        );
+        assert_eq!(
+            load_root_user_messages(store.clone(), Some("missing-parent".into())).await,
+            Err(ROOT_CONTEXT_ERROR)
+        );
+
+        // Corrupt JSONL -> events_after fails.
+        let corrupt_dir = dir.path().join("sessions/corrupt-parent");
+        std::fs::create_dir_all(&corrupt_dir).unwrap();
+        std::fs::write(corrupt_dir.join("events.jsonl"), "{not json\n").unwrap();
+        assert_eq!(
+            load_root_user_messages(store.clone(), Some("corrupt-parent".into())).await,
+            Err(ROOT_CONTEXT_ERROR)
+        );
+
+        // Valid JSONL event with wrong seq -> apply_event_mut fails.
+        let replay_dir = dir.path().join("sessions/bad-replay");
+        std::fs::create_dir_all(&replay_dir).unwrap();
+        let bad_event = Event {
+            seq: 2,
+            session_id: "bad-replay".into(),
+            timestamp: 1,
+            payload: EventPayload::Warning {
+                message: "out of order".into(),
+            },
+        };
+        std::fs::write(
+            replay_dir.join("events.jsonl"),
+            format!("{}\n", serde_json::to_string(&bad_event).unwrap()),
+        )
+        .unwrap();
+        assert_eq!(
+            load_root_user_messages(store, Some("bad-replay".into())).await,
+            Err(ROOT_CONTEXT_ERROR)
+        );
     }
 }

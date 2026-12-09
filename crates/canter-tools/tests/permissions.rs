@@ -689,7 +689,7 @@ async fn auto_review_distinguishes_reviewable_asks_from_mandatory_human_approval
     ));
     assert!(matches!(
         gate.approve_auto_review(&ordinary, PermissionMode::AutoReview),
-        PermissionCheck::Execute(_)
+        (PermissionCheck::Execute(_), true)
     ));
     assert!(matches!(
         gate.evaluate_detailed(&ordinary, PermissionMode::AutoReview),
@@ -698,16 +698,25 @@ async fn auto_review_distinguishes_reviewable_asks_from_mandatory_human_approval
     // Wrong mode refuses auto-review permit.
     assert!(matches!(
         gate.approve_auto_review(&ordinary, PermissionMode::AlwaysAsk),
-        PermissionCheck::Ask(_)
+        (PermissionCheck::Ask(_), false)
+    ));
+    // AllowAll executes directly without an auto-review tag.
+    assert!(matches!(
+        gate.approve_auto_review(&ordinary, PermissionMode::AllowAll),
+        (PermissionCheck::Execute(_), false)
     ));
 
-    // Read-only shell -> Execute without review.
+    // Read-only shell -> Execute without review (auto_approved = false).
     let readonly = tools
         .prepare(Tool::Shell, "sh-ro", r#"{"command":"ls"}"#, &cancel)
         .await
         .unwrap();
     assert!(matches!(
         gate.evaluate_detailed(&readonly, PermissionMode::AutoReview),
+        (PermissionCheck::Execute(_), false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&readonly, PermissionMode::AutoReview),
         (PermissionCheck::Execute(_), false)
     ));
 
@@ -727,7 +736,7 @@ async fn auto_review_distinguishes_reviewable_asks_from_mandatory_human_approval
     ));
     assert!(matches!(
         gate.approve_auto_review(&dangerous, PermissionMode::AutoReview),
-        PermissionCheck::Ask(_)
+        (PermissionCheck::Ask(_), false)
     ));
 
     // rules.json prompt -> mandatory human Ask (not reviewable); forbidden -> Forbidden.
@@ -744,12 +753,20 @@ async fn auto_review_distinguishes_reviewable_asks_from_mandatory_human_approval
         gate.evaluate_detailed(&prompted, PermissionMode::AutoReview),
         (PermissionCheck::Ask(_), false)
     ));
+    assert!(matches!(
+        gate.approve_auto_review(&prompted, PermissionMode::AutoReview),
+        (PermissionCheck::Ask(_), false)
+    ));
     let forbidden = tools
         .prepare(Tool::Shell, "sh-forbid", r#"{"command":"uname"}"#, &cancel)
         .await
         .unwrap();
     assert!(matches!(
         gate.evaluate_detailed(&forbidden, PermissionMode::AutoReview),
+        (PermissionCheck::Forbidden { .. }, false)
+    ));
+    assert!(matches!(
+        gate.approve_auto_review(&forbidden, PermissionMode::AutoReview),
         (PermissionCheck::Forbidden { .. }, false)
     ));
 
