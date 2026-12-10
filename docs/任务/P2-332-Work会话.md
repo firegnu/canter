@@ -83,3 +83,10 @@
 - 六个受影响包的全目标 nextest 共 2,022 项通过，28 项跳过。另跑 plancompare 示例测试 1 项通过，六个包的文档测试命令成功（0 项）。`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 和 `git diff --check` 通过。
 - 踩过的坑是终端测试原有的空闲等待函数只认空白状态栏，Work 空闲时仍显示 work。新增的测试直接等待 work 标记，保留了原有测试的断言和预期。
 - 真实模型调用 0 次。本次未做逐轮文件变更、终端下载或撤回，未改 rein。没有待主控决定的事项。
+
+## 主控审查
+
+- 看了 diff：写代码会话建会话仍必须给 `approvalPolicy`；提示和技能发现只在 `work_skills` 有值时改变，写代码会话技能仍从 git 根发现；`SkillSource` 新值 `bundled` 旧客户端按 Unknown 读。
+- 交叉审查（Claude opus xhigh）：可以合并，必须改 0、建议改 3、可以不改 2。建议 1（`canter exec --last` 不分种类，会接上同文件夹里的 Work 会话，属于写代码入口的行为变化）和建议 3（Work 提示补被拒不绕、不复述密钥、压缩摘要）合并后由主控在 main 上直接补，exec 先加测试确认失败再改；建议 2（子会话不记种类）和退回旧版的影响记 HANDOFF。
+- 合并并补两条后 main 全套：2390 过、0 失败、50 跳过；文档测试过。
+结果：一次过
