@@ -38,6 +38,7 @@ struct ScheduleFixture {
     clock: Arc<TestClock>,
     app: Arc<App>,
     client: reqwest::Client,
+    socket: PathBuf,
     requests: Arc<SyncMutex<Vec<Value>>>,
     replies: Arc<SyncMutex<VecDeque<Value>>>,
     ready: Arc<Notify>,
@@ -220,7 +221,7 @@ impl ScheduleFixture {
         });
         let client = reqwest::Client::builder()
             .no_proxy()
-            .unix_socket(socket)
+            .unix_socket(socket.clone())
             .timeout(Duration::from_secs(10))
             .build()
             .unwrap();
@@ -229,6 +230,7 @@ impl ScheduleFixture {
             clock,
             app,
             client,
+            socket,
             requests,
             replies,
             ready,
@@ -805,6 +807,7 @@ async fn overlap_skips_shutdown_interrupts_and_downtime_records_single_missed() 
     let skipped = fixture
         .wait_for_run(&id, |r| r.status == ScheduleRunStatus::Skipped)
         .await;
+    assert!(first_run.read && skipped.read);
     assert_eq!(skipped.scheduled_at, local_ms(2026, 12, 10, 9, 1, 0));
     assert!(skipped.session_id.is_none());
     assert!(
@@ -837,6 +840,7 @@ async fn overlap_skips_shutdown_interrupts_and_downtime_records_single_missed() 
         .expect("first run retained");
     assert_eq!(interrupted.status, ScheduleRunStatus::Interrupted);
     assert!(interrupted.completed_at.is_some());
+    assert!(!interrupted.read);
 
     let missed: Vec<_> = runs
         .data
@@ -855,6 +859,7 @@ async fn overlap_skips_shutdown_interrupts_and_downtime_records_single_missed() 
     );
     assert_eq!(missed[0].missed_count, Some(5));
     assert!(missed[0].session_id.is_none());
+    assert!(missed[0].read);
 
     // After restart, next_run_at is strictly after current time (09:07:00), no catch-up ran.
     let listed: ScheduleListResponse = fixture
@@ -1006,6 +1011,7 @@ async fn history_cap_preserves_active_waiting_run_and_prevents_overlap() {
                 schedule_name: "Minute Guard".into(),
                 trigger: ScheduleTrigger::Scheduled,
                 status: ScheduleRunStatus::Skipped,
+                read: true,
                 scheduled_at: ts,
                 started_at: None,
                 utc_offset_seconds: None,
@@ -1018,7 +1024,30 @@ async fn history_cap_preserves_active_waiting_run_and_prevents_overlap() {
             }
         })
         .collect();
-    fixture.app.schedules.push_test_runs(skipped_runs).await;
+
+    let mut oldest = skipped_runs[0].clone();
+    oldest.status = ScheduleRunStatus::Completed;
+    oldest.read = false;
+    oldest.id = "oldest-result".into();
+    // Seed the unread result as the oldest of the 500 retained terminal records.
+    let mut seeded = skipped_runs;
+    seeded[0] = oldest;
+    fixture.app.schedules.push_test_runs(seeded).await;
+    let counts = async || {
+        fixture
+            .client
+            .get("http://localhost/v1/scheduleRuns?limit=0")
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<ScheduleRunListResponse>()
+            .await
+            .unwrap()
+            .counts
+    };
+    assert_eq!(counts().await.unread_count, 1);
 
     // One more due tick must STILL see the active WaitingApproval run and record Skipped
     // instead of launching a second session.
@@ -1042,6 +1071,7 @@ async fn history_cap_preserves_active_waiting_run_and_prevents_overlap() {
     );
     assert_eq!(active[0].id, waiting.id);
     assert_eq!(active[0].status, ScheduleRunStatus::WaitingApproval);
+    assert_eq!(counts().await.unread_count, 0);
     let terminal_count = stored
         .iter()
         .filter(|r| {
@@ -2708,5 +2738,234 @@ async fn patch_with_unchanged_future_once_keeps_manual_pause() {
     assert!(kept_paused.schedule.paused);
     assert_eq!(kept_paused.schedule.next_run_at, None);
 
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn inbox_lists_retained_results_across_tasks_and_marks_them_read() {
+    let start = local_ms(2026, 12, 10, 8, 0, 0);
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("config.json"), json!({"base_url":"http://127.0.0.1:1/v1","model":"fake","api_key":"test-only","context_window":1048576}).to_string()).unwrap();
+    let mut runs = Vec::new();
+    for (id, schedule, status, read) in [
+        ("legacy", "a", "completed", None),
+        ("legacy-active", "a", "running", None),
+        ("one", "a", "failed", Some(false)),
+        ("two", "b", "interrupted", Some(false)),
+        ("three", "b", "completed", Some(false)),
+    ] {
+        let mut run = json!({"id": id, "scheduleId": schedule, "scheduleName": schedule,
+            "trigger": "manual", "status": status, "scheduledAt": start});
+        if let Some(read) = read {
+            run["read"] = json!(read);
+        }
+        runs.push(run);
+    }
+    std::fs::write(
+        state.join("schedules.json"),
+        json!({"version":1,"runs":runs}).to_string(),
+    )
+    .unwrap();
+    let fixture = ScheduleFixture::boot_on(root, start).await;
+    let list = async |path: &str| {
+        fixture
+            .client
+            .get(format!("http://localhost/v1/{path}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let page = list("scheduleRuns?limit=1").await;
+    assert_eq!(page["unreadCount"], 3);
+    assert_eq!(page["waitingApprovalCount"], 0);
+    assert_eq!(page["data"][0]["read"], true);
+    let page = list("schedules/b/runs?unread=true&limit=1").await;
+    assert_eq!(page["unreadCount"], 2);
+    assert_eq!(page["data"].as_array().unwrap().len(), 1);
+    assert_eq!(page["data"][0]["id"], "two");
+    for (path, remaining) in [("scheduleRuns/two/read", 2), ("scheduleRuns/read", 0)] {
+        fixture
+            .client
+            .post(format!("http://localhost/v1/{path}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        let page = list("scheduleRuns?unread=true").await;
+        assert_eq!(page["unreadCount"], remaining);
+        assert_eq!(page["data"].as_array().unwrap().len(), remaining);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn inbox_stream_tracks_approvals_results_and_reads_without_attaching() {
+    use eventsource_stream::Eventsource;
+    use futures_util::StreamExt;
+
+    let start = local_ms(2026, 12, 10, 8, 0, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+    let send = async |request: reqwest::RequestBuilder| {
+        request.send().await.unwrap().error_for_status().unwrap()
+    };
+    let stream_client = reqwest::Client::builder()
+        .no_proxy()
+        .unix_socket(fixture.socket.clone())
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let subscribe = async || {
+        send(
+            stream_client
+                .get("http://localhost/v1/scheduleEvents")
+                .header("Last-Event-ID", "999"),
+        )
+        .await
+        .bytes_stream()
+        .eventsource()
+        .map(|frame| serde_json::from_str::<Value>(&frame.unwrap().data).unwrap())
+    };
+    let mut events = subscribe().await;
+    let created: ScheduleResponse = send(fixture.client.post("http://localhost/v1/schedules").json(&json!({
+        "cwd": fixture.project(), "prompt": "Inspect the project", "approvalPolicy":"alwaysAsk",
+        "schedule": {"kind":"daily", "hour":9, "minute":0}
+    }))).await.json().await.unwrap();
+    let task = created.schedule.id;
+    for decision in ["accept", "decline"] {
+        fixture.respond(vec![
+            shell_call("printf report > report.txt", 10, 5),
+            reply("Finished.", 10, 5),
+        ]);
+        let run: ScheduleRunResponse = send(
+            fixture
+                .client
+                .post(format!("http://localhost/v1/schedules/{task}/run")),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        // The run can be created before the client even consumes the snapshot.
+        if decision == "accept" {
+            assert_eq!(
+                events.next().await.unwrap(),
+                json!({"type":"snapshot","unreadCount":0,"waitingApprovalCount":0})
+            );
+        }
+        let rid = run.run.id;
+        let sid = run.run.session_id.unwrap();
+        let change = |status: &str, read: bool, unread: usize, waiting: usize| {
+            json!({
+                "type":"runChanged","runId":rid,"scheduleId":task,"status":status,"read":read,
+                "unreadCount":unread,"waitingApprovalCount":waiting
+            })
+        };
+        assert_eq!(events.next().await.unwrap(), change("running", true, 0, 0));
+        assert_eq!(
+            events.next().await.unwrap(),
+            change("waitingApproval", true, 0, 1)
+        );
+        let counts: Value = send(fixture.client.get(format!(
+            "http://localhost/v1/schedules/{task}/runs?unread=true&limit=0"
+        )))
+        .await
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(counts["waitingApprovalCount"], 1);
+        assert_eq!(counts["data"], json!([]));
+        let other: Value = send(
+            fixture
+                .client
+                .get("http://localhost/v1/schedules/other/runs"),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(other["waitingApprovalCount"], 0);
+        let session_url = format!("http://localhost/v1/sessions/{sid}");
+        let snapshot: SessionReadResponse = send(fixture.client.get(&session_url))
+            .await
+            .json()
+            .await
+            .unwrap();
+        let request_id = &snapshot.session.pending_requests[0].id;
+        send(
+            fixture
+                .client
+                .post(format!("{session_url}/requests/{request_id}"))
+                .json(&json!({"decision":decision,"clientName":"test"})),
+        )
+        .await;
+        assert_eq!(events.next().await.unwrap(), change("running", true, 0, 0));
+        assert_eq!(
+            events.next().await.unwrap(),
+            change("completed", false, 1, 0)
+        );
+        assert!(
+            fixture.app.opened_session(&sid).await.is_none(),
+            "global subscriber must not keep the session open"
+        );
+        send(
+            fixture
+                .client
+                .post(format!("{session_url}/resume"))
+                .json(&json!({})),
+        )
+        .await;
+        send(fixture.client.get(&session_url)).await;
+        for path in [
+            "sessions",
+            "info",
+            &format!("events?session={sid}"),
+            &format!("events?session={sid}&observe=true"),
+        ] {
+            drop(send(fixture.client.get(format!("http://localhost/v1/{path}"))).await);
+        }
+        let mut reconnected = subscribe().await;
+        assert_eq!(
+            reconnected.next().await.unwrap(),
+            json!({"type":"snapshot","unreadCount":1,"waitingApprovalCount":0})
+        );
+        drop(reconnected);
+        if decision == "accept" {
+            send(
+                fixture
+                    .client
+                    .post(format!("http://localhost/v1/scheduleRuns/{rid}/read")),
+            )
+            .await;
+            assert_eq!(
+                events.next().await.unwrap(),
+                change("completed", true, 0, 0)
+            );
+        } else {
+            send(fixture.client.post("http://localhost/v1/scheduleRuns/read")).await;
+            assert_eq!(
+                events.next().await.unwrap(),
+                json!({"type":"allRead","unreadCount":0,"waitingApprovalCount":0})
+            );
+        }
+    }
+    // A scheduled launch can also fail before a session opens.
+    std::fs::remove_dir_all(fixture.project()).unwrap();
+    fixture.clock.set(local_ms(2026, 12, 10, 9, 0, 1));
+    fixture.app.schedules.tick(&fixture.app).await;
+    assert_eq!(events.next().await.unwrap()["status"], "running");
+    let failed = events.next().await.unwrap();
+    assert_eq!(failed["status"], "failed");
+    assert_eq!(failed["read"], false);
+    assert_eq!(failed["unreadCount"], 1);
+    drop(events);
     fixture.close().await;
 }

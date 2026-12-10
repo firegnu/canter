@@ -641,6 +641,9 @@ pub struct ScheduleRun {
     pub schedule_name: String,
     pub trigger: ScheduleTrigger,
     pub status: ScheduleRunStatus,
+    /// Older servers and persisted histories predate the inbox.
+    #[serde(default = "previously_read")]
+    pub read: bool,
     /// Intended fire time (Unix ms); equals `started_at` for manual runs.
     #[ts(type = "number")]
     pub scheduled_at: i64,
@@ -767,6 +770,10 @@ pub struct ScheduleRunResponse {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleRunsParams {
+    /// Return only unread results, with counts before filtering and limiting.
+    #[serde(default, skip_serializing_if = "crate::types::is_false")]
+    #[ts(optional = nullable)]
+    pub unread: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub schedule_id: Option<String>,
@@ -780,6 +787,50 @@ pub struct ScheduleRunsParams {
 pub struct ScheduleRunListResponse {
     pub timezone: String,
     pub data: Vec<ScheduleRun>,
+    #[serde(flatten)]
+    pub counts: ScheduleInboxCounts,
+}
+
+fn previously_read() -> bool {
+    true
+}
+
+/// Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read.
+#[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleInboxCounts {
+    #[serde(default)]
+    pub unread_count: usize,
+    #[serde(default)]
+    pub waiting_approval_count: usize,
+}
+
+/// Live data from GET /v1/scheduleEvents. Each connection starts with a snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ScheduleEvent {
+    #[serde(flatten)]
+    pub counts: ScheduleInboxCounts,
+    #[serde(flatten)]
+    pub change: ScheduleEventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ScheduleEventKind {
+    Snapshot,
+    RunChanged {
+        run_id: String,
+        schedule_id: String,
+        status: ScheduleRunStatus,
+        read: bool,
+    },
+    AllRead,
+    #[serde(other)]
+    Unknown,
 }
 
 #[cfg(test)]

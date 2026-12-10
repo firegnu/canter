@@ -747,6 +747,10 @@ pub struct App {
     lsp: Option<(u64, crate::lsp::View)>,
     permissions: Option<(u64, crate::permissions::View)>,
     memory: Option<(u64, crate::memory::View)>,
+    schedule_inbox_supported: bool,
+    schedule_inbox: canter_protocol::ScheduleInboxCounts,
+    schedule_read_pending: bool,
+    schedule_refresh_pending: bool,
     schedule_form: Option<(u64, crate::schedules::Form)>,
     schedules: Option<(u64, crate::schedules::View)>,
     /// Output tokens a second, for the `tps` item and the status command.
@@ -926,12 +930,9 @@ impl App {
     }
 
     pub fn set_server_info(&mut self, info: &canter_protocol::InfoResponse) {
-        let supported = info
-            .features
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .any(|feature| feature == "sessionFiles");
+        let features = info.features.as_deref().unwrap_or_default();
+        self.schedule_inbox_supported = features.iter().any(|f| f == "schedulesInbox");
+        let supported = features.iter().any(|feature| feature == "sessionFiles");
         self.file_upload =
             supported.then(|| info.limits.as_ref().map(|limits| limits.upload_max_bytes));
     }
@@ -1216,6 +1217,10 @@ impl App {
             lsp: None,
             permissions: None,
             memory: None,
+            schedule_inbox_supported: false,
+            schedule_inbox: Default::default(),
+            schedule_read_pending: false,
+            schedule_refresh_pending: false,
             schedule_form: None,
             schedules: None,
             home,
@@ -2967,6 +2972,70 @@ impl App {
                 self.schedules = None;
                 self.open_report(crate::schedules::error(&error));
             }
+        }
+    }
+
+    pub(crate) fn schedule_inbox_client(&self) -> Option<crate::client::Client> {
+        self.workspace
+            .clone()
+            .filter(|_| self.schedule_inbox_supported)
+    }
+
+    pub(crate) fn schedule_event(&mut self, event: &canter_protocol::ScheduleEvent) {
+        use canter_protocol::ScheduleEventKind;
+        self.schedule_inbox = event.counts;
+        if let Some(origin) = &self.snapshot.schedule {
+            match &event.change {
+                ScheduleEventKind::Snapshot => self.schedule_read_pending = true,
+                ScheduleEventKind::RunChanged { run_id, read, .. } if *run_id == origin.run_id => {
+                    self.schedule_read_pending = !read;
+                }
+                ScheduleEventKind::AllRead => self.schedule_read_pending = false,
+                _ => {}
+            }
+        }
+        self.schedule_refresh_pending = self.schedules_chooser().is_some();
+    }
+
+    fn schedules_chooser(&self) -> Option<u64> {
+        let (at, _) = self.schedules.as_ref()?;
+        (self.report.is_some() && *at == self.choosers).then_some(*at)
+    }
+
+    pub(crate) fn take_schedule_refresh(&mut self) -> Option<u64> {
+        if std::mem::take(&mut self.schedule_refresh_pending) {
+            self.schedules_chooser()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn refreshed_schedule_runs(
+        &mut self,
+        chooser: u64,
+        result: Result<canter_protocol::ScheduleRunListResponse, crate::client::ClientError>,
+    ) {
+        if self.schedules_chooser() != Some(chooser) {
+            return;
+        }
+        let (_, view) = self.schedules.as_mut().expect("open schedules chooser");
+        match result {
+            Ok(runs) => view.replace_runs(runs),
+            Err(error) => {
+                view.message = Some(format!("Could not refresh scheduled results: {error}"))
+            }
+        }
+        self.report = Some(view.report());
+    }
+
+    pub(crate) fn take_visible_schedule_read(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.schedule_read_pending) {
+            self.snapshot
+                .schedule
+                .as_ref()
+                .map(|origin| origin.run_id.clone())
+        } else {
+            None
         }
     }
 
@@ -5301,7 +5370,10 @@ impl App {
             );
         }
         // Two or three rows, or a status command's (P2-245).
-        let (info, mode_in_full) = self.info_rows(width, now_ms);
+        let (mut info, mode_in_full) = self.info_rows(width, now_ms);
+        if let Some(line) = crate::schedules::inbox_line(self.schedule_inbox) {
+            info.push(line);
+        }
         let info_rows = info.len() as u16;
         // Leave the status line, the info rows, the hint and one row of the conversation.
         let box_height = height.saturating_sub(3 + info_rows);

@@ -1075,8 +1075,8 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | `POST /v1/schedules/{id}/pause` | 无 | `ScheduleResponse { timezone, schedule }` |
 | `POST /v1/schedules/{id}/resume` | 无 | `ScheduleResponse { timezone, schedule }` |
 | `POST /v1/schedules/{id}/run` | 无 | `ScheduleRunResponse { run }` |
-| `GET /v1/scheduleRuns?scheduleId=...&limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[] }` |
-| `GET /v1/schedules/{id}/runs?limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[] }` |
+| `GET /v1/scheduleRuns?scheduleId=...&limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[], unreadCount, waitingApprovalCount }` |
+| `GET /v1/schedules/{id}/runs?limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[], unreadCount, waitingApprovalCount }` |
 
 - **任务结构（`Schedule`）**：`id`、`name`（创建时省略或留空由服务端从提示词首行截取）、`cwd`（服务端机器上的绝对路径）、`prompt`（非空）、`schedule`（`ScheduleSpec`：`daily { hour, minute }`、`weekly { days, hour, minute }`、`cron { expression }`，其中 `cron` 为标准 5 段表达式，按服务端系统时区库计算）、可选 `model`（省略时运行时取服务端默认；`PATCH` 传空串清空回默认）、可选 `reasoningEffort`（省略时取模型默认；`PATCH` 传 `clearReasoningEffort: true` 清空）、`approvalPolicy`（默认 `autoReview`，`allowAll` 须显式指定）、`paused`、`nextRunAt`（Unix 毫秒，暂停时为 null）、可选 `nextRunUtcOffsetSeconds`（服务端系统时区在 `nextRunAt` 该时刻相对 UTC 的秒偏移，客户端直接按该偏移显示而不重算时区规则）、`createdAt`、`updatedAt`。响应同时给出 `timezone`（服务端机器的 IANA 时区名，未知时回退为目标时刻的固定偏移）。
 - **目录与信任**：创建、修改目录及每次开跑前都检查 `cwd` 为绝对路径、存在、是目录且已被 `trusted_folders.json` 信任；不满足时拒绝创建/修改，也不会在未信任目录中运行。持久化在 `<CANTER_HOME>/schedules.json`（权限 0600，同目录临时文件同步后原子替换）。
@@ -1097,3 +1097,38 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 - **等前一次跑完**：到点时该任务若已有活跃运行（`running` 或 `waitingApproval`，如手动 `Run Now` 尚未结束），不记 `skipped` 也不暂停，等前一次进入终态后再自动启动这一次。
 - **暂停、恢复与改时间**：暂停中的 `once` 任务到点不跑。恢复（`POST /v1/schedules/{id}/resume` 或 `PATCH` 传 `paused: false`）时，若 `at` 仍在将来则照常等待到点；若 `at` 已不晚于现在则拒绝并返回 `ErrorCode::InvalidRequest`，`message` 为 `scheduled time has passed; edit the time first`。通过 `PATCH` 把 `schedule` 改到将来的 `once` 时间点时，若请求未显式传 `paused: true`，会顺带恢复（`paused: false`）。
 - **`unknown` 兜底**：`ScheduleSpec` 增加 `#[serde(other)] Unknown`（序列化为 `{"kind":"unknown"}`）。客户端读到未来版本新增的任务类型时不会导致整张任务列表解码失败，该条显示为 `unknown` 且不可修改其时间；服务端收到 `unknown` 类型的创建或修改请求时返回 HTTP 400、`ErrorCode::InvalidRequest` 拒绝。
+
+#### 定时结果提醒和已读（P2-326，`schedulesInbox`）
+
+客户端从 `GET /v1/info` 的 `features` 检查 `schedulesInbox` 后可显示收件箱。协议版本仍为 1。每次运行有一个服务端共享的 `read` 布尔值。旧服务端或升级前文件中的记录缺少此字段时按已读处理。
+
+| `status` | 含义 | 进入该状态时 |
+| --- | --- | --- |
+| `running` | 已开始或批准结束后继续运行 | 已读 |
+| `waitingApproval` | 这一轮停着等人处理批准 | 已读，计入等批准数 |
+| `completed` | 这一轮已完成 | 未读 |
+| `failed` | 开会话或运行失败 | 未读 |
+| `interrupted` | 这一轮中断，包括服务端停机 | 未读 |
+| `skipped` | 前一次仍在运行，本次跳过 | 已读 |
+| `missed` | 错过了计划时刻，已记录时段 | 已读 |
+
+`status` 以后可能新增。客户端应跳过不认识的状态所对应的处理，保留其余记录，有 `reason` 时显示其中的说明。
+
+| 方法与路径 | 作用 | 返回 |
+| --- | --- | --- |
+| `GET /v1/scheduleRuns` | 全部任务，可传 `scheduleId` 限定一个任务 | `ScheduleRunListResponse` |
+| `GET /v1/schedules/{id}/runs` | 该任务的运行记录，包含已删除任务的历史 | `ScheduleRunListResponse` |
+| `POST /v1/scheduleRuns/{id}/read` | 标一条运行记录已读，路径使用运行 ID | `ScheduleInboxCounts`，全局计数 |
+| `POST /v1/scheduleRuns/read` | 标当前所有运行记录已读 | `ScheduleInboxCounts`，全局计数 |
+| `GET /v1/scheduleEvents` | 订阅整个服务端的结果提醒 | SSE，每个数据帧为一个 `ScheduleEvent` |
+
+两个列表响应均含 `timezone`、`data`、`unreadCount` 和 `waitingApprovalCount`。两项计数按查询范围内**全部保留记录**计算，先于 `unread=true` 和 `limit`。只看未读时仍返回完整的等批准数。已结束记录滚动保留最近 500 条，未读结果滚掉时也从计数中消失。
+
+两个 POST 都无需请求体，可重复调用。单条记录已滚掉或不存在时返回 HTTP 404（`schedule_not_found`）。只有这两个显式请求确认已读。恢复会话（`resume`）、读取快照、订阅 `GET /v1/events`（包括 `observe=true`）、列会话、读 `info`、查看运行列表和订阅提醒都不改已读。TUI 显示某次运行的会话时，以及结果到达而该会话已在前台时，会显式标这一条已读。终端报告失焦时，等用户回到前台再确认当前显示的结果。CLI 的 `canter schedule runs --unread` 只筛选，`canter schedule read <run-id>` 和 `canter schedule read --all` 确认已读。
+
+`scheduleEvents` 在本机 Unix socket 和经过 Bearer 认证的远程 TCP 上均可用。订阅独立于会话，没有会话 ID，也不登记会话客户端或受管终端。每个 JSON 事件都带全局 `unreadCount`、`waitingApprovalCount`。按 `type` 分派，未知类型可忽略。
+
+- `snapshot` 是每次连接及重连的第一帧。服务端在同一把状态锁内先登记订阅，再读取当前计数，后续变更从该快照连续送达。
+- `runChanged` 在新建记录、状态转换及显式标一条已读时推送，另含 `runId`、`scheduleId`、`status` 和 `read`。等批准进入和退出都会推送，包括批准和拒绝后继续运行。客户端可按需重新查列表取得当前记录、原因及花费。
+- `allRead` 在标全部已读时推一帧，只有类型和全局计数。
+- 空闲时约每 15 秒发送一条保活注释。没有事件 ID 或历史回放，忽略 `Last-Event-ID`。连接断开（包括消费过慢）后重新订阅，按新首帧更新计数并按需重查列表。

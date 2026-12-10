@@ -77,6 +77,7 @@ fn sample_schedules() -> ScheduleListResponse {
 
 fn sample_runs() -> ScheduleRunListResponse {
     ScheduleRunListResponse {
+        counts: Default::default(),
         timezone: "Asia/Shanghai".into(),
         data: vec![
             ScheduleRun {
@@ -85,6 +86,7 @@ fn sample_runs() -> ScheduleRunListResponse {
                 schedule_name: "Morning check".into(),
                 trigger: ScheduleTrigger::Scheduled,
                 status: ScheduleRunStatus::Completed,
+                read: true,
                 scheduled_at: 1_796_800_000_000,
                 started_at: Some(1_796_800_001_000),
                 utc_offset_seconds: Some(8 * 3600),
@@ -105,6 +107,7 @@ fn sample_runs() -> ScheduleRunListResponse {
                 schedule_name: "Weekly audit".into(),
                 trigger: ScheduleTrigger::Manual,
                 status: ScheduleRunStatus::WaitingApproval,
+                read: true,
                 scheduled_at: 1_796_800_500_000,
                 started_at: Some(1_796_800_500_000),
                 utc_offset_seconds: Some(8 * 3600),
@@ -389,6 +392,7 @@ fn schedules_display_converts_timestamps_to_server_timezone() {
                     data: vec![task],
                 },
                 ScheduleRunListResponse {
+                    counts: Default::default(),
                     timezone: tz.into(),
                     data: vec![run],
                 },
@@ -770,6 +774,7 @@ fn schedule_edit_form_backfills_each_kind_and_keeps_time_when_untouched() {
         ],
     };
     let runs = ScheduleRunListResponse {
+        counts: Default::default(),
         timezone: "Asia/Shanghai".into(),
         data: Vec::new(),
     };
@@ -901,6 +906,7 @@ fn schedules_list_shows_once_done_unknown_and_resume_error() {
         ],
     };
     let runs = ScheduleRunListResponse {
+        counts: Default::default(),
         timezone: "Asia/Shanghai".into(),
         data: vec![ScheduleRun {
             id: "run-done".into(),
@@ -908,6 +914,7 @@ fn schedules_list_shows_once_done_unknown_and_resume_error() {
             schedule_name: "Finished once".into(),
             trigger: ScheduleTrigger::Scheduled,
             status: ScheduleRunStatus::Completed,
+            read: true,
             scheduled_at: done_at,
             started_at: Some(done_at),
             utc_offset_seconds: Some(8 * 3600),

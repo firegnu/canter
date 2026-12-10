@@ -739,6 +739,7 @@ where
         connector.clone(),
         stream,
         connected.server.clone(),
+        ui.app().schedule_inbox_client(),
         session.clone(),
         env.clone(),
         sender.clone(),
@@ -765,12 +766,41 @@ where
     let mut every = ui.app().redraw_every(now_ms());
     let mut tick = tokio::time::interval(every);
 
+    let mut refresh_runs = tokio::task::JoinSet::new();
     let result = 'run: loop {
         if shutdown.requested() {
             break Ok(());
         }
         if let Err(error) = draw(&mut ui, &input, &mut tab, &notifier) {
             break Err(error);
+        }
+        if input.focused()
+            && let Some(run_id) = ui.app_mut().take_visible_schedule_read()
+        {
+            let (client, sender) = (chat.client.clone(), chat.sender.clone());
+            tokio::spawn(async move {
+                match client.mark_schedule_read(Some(&run_id)).await {
+                    Ok(_)
+                    | Err(ClientError::Server {
+                        code: ErrorCode::ScheduleNotFound,
+                        ..
+                    }) => {}
+                    Err(error) => {
+                        let _ = sender.send(Message::Warning(format!(
+                            "Could not mark scheduled result as read: {error}"
+                        )));
+                    }
+                }
+            });
+        }
+        if refresh_runs.is_empty()
+            && let Some(chooser) = ui.app_mut().take_schedule_refresh()
+        {
+            let (client, sender) = (chat.client.clone(), chat.sender.clone());
+            refresh_runs.spawn(async move {
+                let runs = recent_schedule_runs(&client).await;
+                (sender, chooser, runs)
+            });
         }
         // Faster for a moment while a copy's light sweeps, then as before.
         let wanted = ui.app().redraw_every(now_ms());
@@ -790,6 +820,12 @@ where
                 None => true,
             },
             Some(message) = messages.recv() => chat.message(&mut ui, message),
+            Some(Ok((sender, chooser, runs))) = refresh_runs.join_next(), if !refresh_runs.is_empty() => {
+                if sender.same_channel(&chat.sender) {
+                    ui.app_mut().refreshed_schedule_runs(chooser, runs);
+                }
+                false
+            }
             _ = tick.tick() => false,
         };
         while let Ok(message) = messages.try_recv() {
@@ -1612,6 +1648,7 @@ fn leave_tab<B: FrameSync>(backend: &mut B, tab: &mut TabTitle) {
 
 /// What the background tasks tell the screen.
 enum Message {
+    ScheduleEvent(canter_protocol::ScheduleEvent),
     Doctor(Result<canter_protocol::DoctorResponse, String>),
     /// `/lsp`: the servers, or `None` when the server has no `lsp` feature.
     LanguageServers(Result<Option<Vec<canter_protocol::LanguageServer>>, String>),
@@ -2233,6 +2270,7 @@ impl<C: Connector> Chat<C> {
             self.connector.clone(),
             stream,
             self.server.clone(),
+            app.schedule_inbox_client(),
             snapshot.id.clone(),
             self.env.clone(),
             sender.clone(),
@@ -2317,6 +2355,7 @@ impl<C: Connector> Chat<C> {
     fn message<B: Backend>(&mut self, ui: &mut Ui<B>, message: Message) -> bool {
         let app = ui.app_mut();
         match message {
+            Message::ScheduleEvent(event) => app.schedule_event(&event),
             Message::Doctor(result) => app.show_doctor(result),
             Message::Goal {
                 response,
@@ -3039,20 +3078,29 @@ async fn pump<C: Connector>(
     connector: Arc<C>,
     mut stream: EventStream,
     mut server: Option<String>,
+    mut inbox_client: Option<Client>,
     session: String,
     env: BTreeMap<String, String>,
     sender: mpsc::UnboundedSender<Message>,
 ) {
     loop {
-        let reason = loop {
-            match stream.next().await {
-                Some(Ok(event)) => {
-                    if sender.send(Message::Server(Box::new(event))).is_err() {
-                        return;
+        let reason = {
+            let inbox = follow_schedule_inbox(inbox_client.as_ref(), &sender);
+            tokio::pin!(inbox);
+            loop {
+                let event = tokio::select! {
+                    _ = &mut inbox => return,
+                    event = stream.next() => event,
+                };
+                match event {
+                    Some(Ok(event)) => {
+                        if sender.send(Message::Server(Box::new(event))).is_err() {
+                            return;
+                        }
                     }
+                    Some(Err(_)) => break "connection lost".to_owned(),
+                    None => break "server ended the event stream".to_owned(),
                 }
-                Some(Err(_)) => break "connection lost".to_owned(),
-                None => break "server ended the event stream".to_owned(),
             }
         };
         if sender.send(Message::Reconnecting(reason)).is_err() {
@@ -3070,6 +3118,12 @@ async fn pump<C: Connector>(
                         let _ = sender.send(Message::Skills(skills));
                     }
                     server.clone_from(&connected.server);
+                    inbox_client = connected
+                        .client
+                        .supports_schedule_inbox()
+                        .await
+                        .unwrap_or(false)
+                        .then(|| connected.client.clone());
                     if sender.send(Message::Reconnected(connected)).is_err() {
                         return;
                     }
@@ -3085,6 +3139,28 @@ async fn pump<C: Connector>(
                 }
             }
         };
+    }
+}
+
+/// Scoped to the displayed session's pump. Switching sessions or reconnecting
+/// starts from fresh counts, including results produced during the gap.
+async fn follow_schedule_inbox(client: Option<&Client>, sender: &mpsc::UnboundedSender<Message>) {
+    let Some(client) = client else {
+        sender.closed().await;
+        return;
+    };
+    loop {
+        if let Ok(mut stream) = client.schedule_events().await {
+            while let Some(Ok(event)) = stream.next().await {
+                if sender.send(Message::ScheduleEvent(event)).is_err() {
+                    return;
+                }
+            }
+        }
+        tokio::select! {
+            _ = sender.closed() => return,
+            _ = tokio::time::sleep(RETRY) => {}
+        }
     }
 }
 
@@ -3370,9 +3446,14 @@ async fn load_schedules(
         .list_schedules()
         .await
         .map_err(|error| error.to_string())?;
-    let runs = client
-        .schedule_runs(None, Some(20))
+    let runs = recent_schedule_runs(client)
         .await
         .map_err(|error| error.to_string())?;
     Ok((schedules, runs))
+}
+
+async fn recent_schedule_runs(
+    client: &Client,
+) -> Result<canter_protocol::ScheduleRunListResponse, ClientError> {
+    client.schedule_runs(None, Some(20)).await
 }
