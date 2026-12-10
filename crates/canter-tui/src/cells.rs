@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use canter_protocol::{
-    AgentStatus, CollabAgentTool, FileUpdateChange, Item, ItemStatus, PatchChangeKind,
-    ToolContentItem, Turn, TurnStatus, UserInput,
+    AgentStatus, CollabAgentTool, FileUpdateChange, Item, ItemStatus, PatchChangeKind, SessionKind,
+    SessionSnapshot, ToolContentItem, Turn, TurnStatus, UserInput,
 };
 use chrono::TimeZone;
 use ratatui::style::{Color, Style};
@@ -527,7 +527,7 @@ pub(crate) fn item(
             status,
             ..
         } => crate::plan::card(plan, explanation.as_deref(), *status, width),
-        Item::Diagnostics { .. } | Item::Unknown => Vec::new(),
+        Item::WorkspaceChanges { .. } | Item::Diagnostics { .. } | Item::Unknown => Vec::new(),
     };
     if let Some(feedback) = feedback
         && matches!(
@@ -624,12 +624,81 @@ fn turn_footer(turn: &Turn, error_shown: bool) -> Vec<LogicalLine> {
 /// Files a turn's end lists at most; the rest are counted.
 const CHANGED_FILES: usize = 8;
 
-/// The rows a turn leaves once it has ended: what files canter's tools
-/// changed in it ([`changed_files`]), then [`turn_footer`].
-pub(crate) fn turn_end(turn: &Turn, error_shown: bool, cwd: &str, width: u16) -> Vec<Row> {
-    let mut rows = changed_files(turn, cwd, width);
+/// The turn's observed workspace changes (Work) or tool changes, then its footer.
+pub(crate) fn turn_end(
+    turn: &Turn,
+    error_shown: bool,
+    snapshot: &SessionSnapshot,
+    width: u16,
+) -> Vec<Row> {
+    let mut rows = if snapshot.kind() == SessionKind::Work && snapshot.parent.is_none() {
+        workspace_changes(turn, width)
+    } else {
+        changed_files(turn, &snapshot.settings.cwd, width)
+    };
     for footer in turn_footer(turn, error_shown) {
         rows.extend(wrap_rows(&footer, width));
+    }
+    rows
+}
+
+pub(crate) const SCAN_INCOMPLETE: &str = "Workspace scan incomplete. Some changes may be missing.";
+
+fn workspace_changes(turn: &Turn, width: u16) -> Vec<Row> {
+    let Some(Item::WorkspaceChanges {
+        created,
+        modified,
+        deleted,
+        complete,
+        ..
+    }) = turn
+        .items
+        .iter()
+        .rev()
+        .find(|i| matches!(i, Item::WorkspaceChanges { .. }))
+    else {
+        return Vec::new();
+    };
+    let style = theme::secondary();
+    let count = created.len() + modified.len() + deleted.len();
+    let mut rows = Vec::new();
+    if count > 0 {
+        let plural = if count == 1 { "" } else { "s" };
+        rows.extend(wrap_rows(
+            &item_line(&format!("Changed {count} file{plural}"), style),
+            width,
+        ));
+    }
+    let files = [
+        (created, "new"),
+        (modified, "modified"),
+        (deleted, "deleted"),
+    ]
+    .into_iter()
+    .flat_map(|(paths, label)| paths.iter().map(move |path| (path, label)));
+    for (path, label) in files.take(CHANGED_FILES) {
+        let room = usize::from(width).saturating_sub(6 + label.len());
+        let path = crate::short_path::fit_path(&visible(path).replace('\n', "\\n"), room);
+        rows.extend(wrap_rows(
+            &LogicalLine::new(
+                vec![Span::raw("    ")],
+                vec![Span::styled(format!("{path}  {label}"), style)],
+            ),
+            width,
+        ));
+    }
+    if count > CHANGED_FILES {
+        rows.extend(wrap_rows(
+            &notice(
+                "  ",
+                &format!("… and {} more", count - CHANGED_FILES),
+                style,
+            ),
+            width,
+        ));
+    }
+    if !complete {
+        rows.extend(wrap_rows(&notice("", SCAN_INCOMPLETE, style), width));
     }
     rows
 }

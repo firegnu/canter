@@ -16,16 +16,23 @@ use tokio_util::sync::CancellationToken;
 pub(crate) async fn run(shared: Arc<Shared>, mut done: Done) {
     // Late steering may re-enter conversation without starting a new turn.
     let mut auto_compaction_failed = false;
+    let mut workspace = None;
     'turn: loop {
-        let cancel = shared
-            .state
-            .lock()
-            .await
-            .active
-            .as_ref()
-            .expect("active turn")
-            .cancel
-            .clone();
+        let (cancel, cwd) = {
+            let state = shared.state.lock().await;
+            let snapshot = &state.journal.snapshot;
+            let cwd = (workspace.is_none()
+                && snapshot.kind() == SessionKind::Work
+                && snapshot.parent.is_none())
+            .then(|| snapshot.settings.cwd.clone());
+            (
+                state.active.as_ref().expect("active turn").cancel.clone(),
+                cwd,
+            )
+        };
+        if let Some(cwd) = cwd {
+            workspace = Some(crate::workspace_changes::Workspace::start(cwd).await);
+        }
         let mut configuration = shared.prepare_turn(&cancel).await;
         if configuration.is_ok() && !cancel.is_cancelled() {
             configuration = shared.check_prompt(&cancel).await;
@@ -291,6 +298,13 @@ pub(crate) async fn run(shared: Arc<Shared>, mut done: Done) {
                         turn_id: Some(completed.id.clone()),
                     }])
                     .await?;
+            }
+            // Late steers have drained. Keep the bounded final scan inside this
+            // Work session's completion boundary, before the next turn can start.
+            if let Some(workspace) = workspace.take()
+                && let Some(event) = workspace.finish(&completed.id).await
+            {
+                state.journal.append(vec![event]).await?;
             }
             state
                 .journal

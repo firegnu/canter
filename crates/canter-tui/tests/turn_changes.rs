@@ -191,6 +191,42 @@ fn add(path: &str, lines: usize) -> Value {
     json!({ "path": path, "kind": { "type": "add" }, "diff": diff })
 }
 
+#[test]
+fn work_footer_uses_only_the_workspace_changes_and_marks_partial_scans() {
+    let mut screen = Screen::new();
+    screen.event(json!({"type":"session.kind","kind":"work"}));
+    screen.start_turn("t1");
+    screen.change("completed", json!([add("transient", 1)]));
+    screen.event(json!({"type":"item.completed","turnId":"t1","item":{
+        "type":"workspaceChanges","id":"files","created":["report.xlsx"],
+        "modified":["notes"],"deleted":["invoice.pdf"],"complete":false
+    }}));
+    screen.end_turn("completed");
+    let summary = screen.summary();
+    assert_eq!(summary[0], "• Changed 3 files");
+    for (row, expected) in summary[1..4].iter().zip([
+        ["report.xlsx", "new"],
+        ["notes", "modified"],
+        ["invoice.pdf", "deleted"],
+    ]) {
+        assert_eq!(row.split_whitespace().collect::<Vec<_>>(), expected);
+    }
+    assert!(summary[4].contains("incomplete"));
+    assert_eq!(summary[5], "  Worked for 2s");
+
+    let mut screen = Screen::new();
+    screen.event(json!({"type":"session.kind","kind":"work"}));
+    screen.start_turn("t1");
+    screen.change("completed", json!([add("transient", 1)]));
+    screen.end_turn("completed");
+    assert!(
+        !screen
+            .conversation()
+            .iter()
+            .any(|row| row.starts_with("• Changed"))
+    );
+}
+
 fn delete(path: &str, lines: usize) -> Value {
     let diff: String = (0..lines).map(|n| format!("line {n}\n")).collect();
     json!({ "path": path, "kind": { "type": "delete" }, "diff": diff })

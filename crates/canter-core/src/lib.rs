@@ -35,6 +35,7 @@ mod suggestions;
 mod telemetry;
 pub mod usage;
 mod user_shell;
+mod workspace_changes;
 
 pub use agent_tools::{AgentCommand, AgentHost, AgentToolOutput};
 pub use agents::SessionMaintenance;

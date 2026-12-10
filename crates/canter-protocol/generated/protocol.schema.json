@@ -2391,6 +2391,47 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "workspaceChanges"
+            },
+            "id": {
+              "type": "string"
+            },
+            "created": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "modified": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "deleted": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "complete": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "created",
+            "modified",
+            "deleted",
+            "complete"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "hookContext"
             },
             "id": {

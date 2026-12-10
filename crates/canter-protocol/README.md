@@ -814,6 +814,20 @@ documented in `docs/DESIGN.md` under P2-30.
 
 Work 使用与 Code 相同的工具。系统提示要求新建产出文件，并在改动已有文件前列出数量和例子，通过 `ask_user` 等待同意。会话读取文件夹指令，跳过全局指令和所有钩子。`GET /v1/sessions/{id}/skills` 可以返回来源为 `bundled` 的 docx、xlsx、pptx。同名技能按所选文件夹、用户主目录、程序自带的顺序取第一份。
 
+### Work 每轮的文件变更（P2-333）
+
+顶层 Work 会话在轮末通过 `item.completed` 发送至多一个 `workspaceChanges`，位于 `turn.completed` 之前。例如，归档一张发票并生成报表后，客户端可以收到以下事件载荷。
+
+```json
+{"type":"item.completed","turnId":"t1","item":{"type":"workspaceChanges","id":"f1","created":["pdf/invoice.pdf","report.xlsx"],"modified":["notes.txt"],"deleted":["invoice.pdf"],"complete":true}}
+```
+
+`id` 是条目 ID。`created`、`modified`、`deleted` 各自按路径排序，路径相对于会话的 `cwd`。移动或改名在旧路径记删除、新路径记新建。服务端在轮首、轮末比较普通文件的大小和修改时间，因此清单也能反映命令和其他进程在这段时间造成的变化。遍历跳过 `.git` 目录、`.DS_Store` 和符号链接。
+
+每次扫描最多检查 10,000 个目录项（文件和目录都占名额），限时 1 秒。`complete` 为 `true` 表示两次都扫全；此时三个列表都为空就省略整个条目。任一次达到上限而仍有未检查的内容时，`complete` 为 `false`，即使列表全空也会发送。缺失的一侧必须已查明，才会报告新建或删除。读取或比较失败时只发一条英文 `warning`，轮次照常结束。
+
+条目随所属轮进入快照、重放、fork、回退和导出。写代码、聊天和子 agent 会话均跳过扫描。清单只供客户端使用，模型历史中没有这个条目。此扩展无需新能力名，旧客户端沿用 Item 的 Unknown 分支跳过，新客户端可以直接读取缺少此条目的旧会话。
+
 ## 聊天会话（P2-330，`chatSessions`）
 
 客户端只在 `/v1/info.features` 包含 `chatSessions` 时提供聊天入口。`POST /v1/sessions` 省略 `kind` 或传 `"code"` 时必须提供 `cwd`，沿用写代码会话的行为。传 `"chat"` 时可以省略 `cwd`，服务端忽略传入的目录。未知种类返回 HTTP 400 `invalid_request`。例如下面的请求使用默认模型创建聊天：

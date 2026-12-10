@@ -693,6 +693,13 @@ pub struct AstGrepMatch {
     rename_all_fields = "camelCase"
 )]
 pub enum Item {
+    WorkspaceChanges {
+        id: String,
+        created: Vec<String>,
+        modified: Vec<String>,
+        deleted: Vec<String>,
+        complete: bool,
+    },
     HookContext {
         id: String,
         event: String,
@@ -1056,7 +1063,7 @@ impl Item {
 
     pub fn id(&self) -> Option<&str> {
         match self {
-            Self::HookContext { id, .. } => Some(id),
+            Self::WorkspaceChanges { id, .. } | Self::HookContext { id, .. } => Some(id),
             Self::Diagnostics { id, .. } => Some(id),
             Self::ModelRetry { id, .. } => Some(id),
             Self::BackgroundCommandAction { id, .. }
