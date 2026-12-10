@@ -997,7 +997,15 @@ async fn execute(
         .await
         .allows_agent_tool(&call.name, &shared.runtime().tools)
     {
-        return shared.state.lock().await.tool_result(&call, "This tool is unavailable to this sub-agent. Include unresolved questions in your final reply.".into(), false, Default::default(), None).await;
+        let mut state = shared.state.lock().await;
+        let message = if state.is_chat() {
+            "This tool is unavailable in chat sessions."
+        } else {
+            "This tool is unavailable to this sub-agent. Include unresolved questions in your final reply."
+        };
+        return state
+            .tool_result(&call, message.into(), false, Default::default(), None)
+            .await;
     }
     if crate::agent_tools::execute(shared, turn_id, &call, cancel).await? {
         return Ok(());

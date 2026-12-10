@@ -34,6 +34,8 @@ pub enum EventPayload {
     },
     #[serde(rename = "session.promptSuggestionsReduced")]
     SessionPromptSuggestionsReduced,
+    #[serde(rename = "session.kind")]
+    SessionKind { kind: crate::SessionKind },
     #[serde(rename = "session.parent")]
     SessionParent { parent: crate::SessionParent },
     #[serde(rename = "session.scheduled")]

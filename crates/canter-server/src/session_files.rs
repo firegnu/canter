@@ -17,7 +17,10 @@ use std::{
     ffi::OsStr,
     fs::{self, File},
     io,
-    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{DirBuilderExt, PermissionsExt},
+    },
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -74,6 +77,45 @@ impl UploadRoot {
                 relative: ".local/share/canter/uploads".into(),
             }
         }
+    }
+
+    fn session_path(&self, id: &str) -> PathBuf {
+        self.base.join(&self.relative).join(id)
+    }
+
+    fn chats(&self) -> Self {
+        let name = self
+            .relative
+            .file_name()
+            .expect("upload root name")
+            .as_bytes();
+        let prefix = name.strip_suffix(b"uploads").expect("upload root suffix");
+        let mut name = OsStr::from_bytes(prefix).to_os_string();
+        name.push("chats");
+        Self {
+            base: self.base.clone(),
+            relative: self.relative.with_file_name(name),
+        }
+    }
+
+    pub(super) async fn chat_paths(&self, id: &str) -> io::Result<(String, PathBuf)> {
+        let root = self.chats();
+        let uploads = self.relative.clone();
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let parent = root.open(true)?;
+            ensure_directory(&parent, OsStr::new(&id))?;
+            open_directory(&parent, OsStr::new(&id))?
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
+            let cwd = root
+                .session_path(&id)
+                .into_os_string()
+                .into_string()
+                .map_err(|_| io::Error::other("Chat directory is not UTF-8"))?;
+            // Only the configured base may be an OS alias. Never resolve a replacement upload-root symlink as a permitted location.
+            Ok((cwd, root.base.canonicalize()?.join(uploads).join(id)))
+        })
+        .await?
     }
 
     fn open(&self, create: bool) -> io::Result<File> {
@@ -333,7 +375,12 @@ async fn receive(
 // Check the live paths after retention has run. Checking sessions before trash also
 // preserves an upload while the daemon atomically moves its session into trash.
 pub(super) fn cleanup_orphans(app: &App) -> io::Result<()> {
-    let root = match app.upload_root.open(false) {
+    cleanup_root(app, &app.upload_root)?;
+    cleanup_root(app, &app.upload_root.chats())
+}
+
+fn cleanup_root(app: &App, storage: &UploadRoot) -> io::Result<()> {
+    let root = match storage.open(false) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
@@ -343,6 +390,9 @@ pub(super) fn cleanup_orphans(app: &App) -> io::Result<()> {
         let name = entry.file_name();
         let Ok(id) = name.to_str() else { continue };
         let Ok(session) = app.store.session_dir(id) else {
+            continue;
+        };
+        let Some(_operation) = app.session_locks.try_lock(id) else {
             continue;
         };
         let remove_if_orphan = || -> io::Result<()> {

@@ -285,6 +285,7 @@ impl Shared {
         let mut context = old.context.clone();
         context.mcp_tools = config.mcp_tools;
         context.lsp = config.lsp;
+        context.restrict_chat(&mut config.options);
         let mut tools = old
             .tools
             .clone()
@@ -490,9 +491,16 @@ async fn sandbox_tools(
     let protected = context.protected_paths.clone();
     let scratch = tools.scratch_directory().expect("local session executor");
     let memory = tools.memory();
+    let chat_uploads = context.chat_uploads.clone();
     let executor = tokio::task::spawn_blocking(move || {
-        LocalExecutor::with_scratch_directory(cwd.into(), environment, protected, scratch)
-            .map(|executor| executor.with_memory(memory).with_sandbox(enabled))
+        LocalExecutor::with_scratch_directory(cwd.into(), environment, protected, scratch).map(
+            |executor| {
+                executor
+                    .with_chat_uploads(chat_uploads)
+                    .with_memory(memory)
+                    .with_sandbox(enabled)
+            },
+        )
     })
     .await
     .map_err(|_| CoreError::internal())?

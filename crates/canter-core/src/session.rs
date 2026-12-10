@@ -130,6 +130,20 @@ pub(crate) struct Active {
     pub done: watch::Receiver<Option<Result<u64, CoreError>>>,
 }
 impl State {
+    pub(crate) fn is_chat(&self) -> bool {
+        self.journal.snapshot.kind() == SessionKind::Chat
+    }
+
+    pub(crate) fn require_code(&self) -> Result<(), CoreError> {
+        if self.is_chat() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "This command is unavailable in chat sessions.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn readonly_agent(&self) -> bool {
         if let Some(role) = &self.agent_role {
             return role.read_only;
@@ -142,6 +156,12 @@ impl State {
     }
 
     pub(crate) fn allows_agent_tool(&self, name: &str, tools: &Tools) -> bool {
+        if self.is_chat() {
+            return matches!(
+                name,
+                "read" | "web_fetch" | "web_search" | "ask_user" | "write" | "edit"
+            );
+        }
         if self.journal.snapshot.parent.is_none() {
             return true;
         }
@@ -320,17 +340,21 @@ impl State {
             .set_additional_directories(&self.journal.snapshot.settings.additional_directories);
         self.define_tools(tools);
         let scratch = tools.scratch_directory();
-        let (mut segments, warnings, skills) = crate::context::prefix(
-            self.journal.snapshot.settings.cwd.clone(),
-            home,
-            canter_home,
-            self.tool_definitions.clone(),
-            scratch
-                .as_ref()
-                .and_then(|scratch| scratch.path())
-                .map(|path| (path, tools.sandbox_enabled())),
-        )
-        .await?;
+        let (mut segments, warnings, skills) = if self.is_chat() {
+            (vec![crate::prompt::chat()], Vec::new(), Vec::new())
+        } else {
+            crate::context::prefix(
+                self.journal.snapshot.settings.cwd.clone(),
+                home,
+                canter_home,
+                self.tool_definitions.clone(),
+                scratch
+                    .as_ref()
+                    .and_then(|scratch| scratch.path())
+                    .map(|path| (path, tools.sandbox_enabled())),
+            )
+            .await?
+        };
         if !self
             .journal
             .snapshot
@@ -347,7 +371,9 @@ impl State {
                     .expect("directory list")
             ));
         }
-        if let Some(catalog) = tools.mcp_catalog() {
+        if !self.is_chat()
+            && let Some(catalog) = tools.mcp_catalog()
+        {
             segments.push(crate::prompt::Segment {
                 kind: crate::prompt::SegmentKind::McpCatalog,
                 path: None,
@@ -469,13 +495,19 @@ impl State {
             .iter_mut()
             .find(|segment| segment.kind == crate::prompt::SegmentKind::Core)
         {
-            core.text = crate::prompt::core(&self.tool_definitions);
+            core.text = if self.is_chat() {
+                crate::prompt::chat().text
+            } else {
+                crate::prompt::core(&self.tool_definitions)
+            };
             if self.journal.snapshot.parent.is_some() {
                 self.append_role_prompt(&mut core.text);
             }
         }
         segments.retain(|segment| segment.kind != crate::prompt::SegmentKind::McpCatalog);
-        if let Some(text) = tools.mcp_catalog() {
+        if !self.is_chat()
+            && let Some(text) = tools.mcp_catalog()
+        {
             segments.push(crate::prompt::Segment {
                 kind: crate::prompt::SegmentKind::McpCatalog,
                 path: None,
@@ -969,6 +1001,7 @@ impl Session {
         })
         .await
         .map_err(|_| CoreError::internal())??;
+        runtime.restrict_chat(&mut options);
         if writer.snapshot().parent.is_some() {
             runtime.memory_home = None;
             options.sandbox = writer
@@ -987,6 +1020,12 @@ impl Session {
             .get("HOME")
             .map(std::path::PathBuf::from);
         let canter_home = crate::context::canter_home(&runtime.environment);
+        if writer.snapshot().kind() == SessionKind::Chat && runtime.chat_uploads.is_none() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Chat upload directory is required",
+            ));
+        }
         let tools = executor(
             writer.snapshot().settings.cwd.clone(),
             store.session_dir(&writer.snapshot().id)?,
@@ -1013,7 +1052,7 @@ impl Session {
                     "Saved agent role is unavailable",
                 ));
             }
-        } else {
+        } else if !state.is_chat() {
             state.roles = crate::roles::load(&options, &tools).await?;
         }
         state.fork_notice = entries.iter().rev().find_map(|entry| match entry {
@@ -1042,7 +1081,7 @@ impl Session {
         state.user_messages = restored.users;
         state.summary_index = restored.summary_index;
         state.background_events.all = restored.background_cards;
-        if fresh_fork {
+        if fresh_fork && !state.is_chat() {
             let path = tools
                 .scratch_directory()
                 .and_then(|scratch| scratch.path())
@@ -1245,10 +1284,17 @@ impl Session {
         mut settings: SessionSettings,
         mut runtime: RuntimeContext,
         model: Arc<dyn Model>,
-        options: CoreOptions,
+        mut options: CoreOptions,
         parent: Option<(SessionParent, Option<crate::roles::Snapshot>)>,
         schedule: Option<SessionSchedule>,
     ) -> Result<(Self, SessionCreateResponse), CoreError> {
+        runtime.restrict_chat(&mut options);
+        if runtime.chat_uploads.is_some() && !settings.additional_directories.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Additional directories are unavailable in chat sessions",
+            ));
+        }
         validate_options(&options)?;
         if settings.model.trim().is_empty() || settings.approval_policy == PermissionMode::Unknown {
             return Err(CoreError::new(
@@ -1278,6 +1324,7 @@ impl Session {
         settings.sandbox_enabled = Some(runtime.sandbox_override.unwrap_or(options.sandbox));
         settings.restricted_mode = Some(runtime.restricted_mode);
         settings.plan_enabled = Some(options.plan_enabled);
+        let is_chat = runtime.chat_uploads.is_some();
         let owned_store = store.clone();
         let (parent, agent_role) = match parent {
             Some((parent, role)) => (Some(parent), role),
@@ -1286,6 +1333,7 @@ impl Session {
         let writer = tokio::task::spawn_blocking(move || match (parent, schedule) {
             (Some(parent), _) => owned_store.create_child(&id, settings, parent, now()),
             (None, Some(schedule)) => owned_store.create_scheduled(&id, settings, schedule, now()),
+            (None, None) if is_chat => owned_store.create_chat(&id, settings, now()),
             (None, None) => owned_store.create(&id, settings, now()),
         })
         .await
@@ -1312,7 +1360,7 @@ impl Session {
                 .record(HistoryEntry::AgentRole { role: role.clone() })
                 .await?;
             state.agent_role = Some(role);
-        } else if state.journal.snapshot.parent.is_none() {
+        } else if !state.is_chat() && state.journal.snapshot.parent.is_none() {
             state.roles = crate::roles::load(&options, &tools).await?;
         }
         state
@@ -1912,6 +1960,9 @@ impl Session {
     ) -> Result<SessionUpdateResponse, CoreError> {
         let mut state = self.shared.state.lock().await;
         state.available()?;
+        if params.plan_mode.is_some() || !params.add_directories.is_empty() {
+            state.require_code()?;
+        }
         if params
             .model
             .as_ref()
@@ -2395,7 +2446,11 @@ async fn executor(
         });
     tokio::task::spawn_blocking(move || {
         let memory = runtime.memory_home.map(|home| {
-            let memory = Arc::new(canter_tools::memory::Memory::new(home, cwd.clone().into()));
+            let memory = Arc::new(if runtime.chat_uploads.is_some() {
+                canter_tools::memory::Memory::global_only(home)
+            } else {
+                canter_tools::memory::Memory::new(home, cwd.clone().into())
+            });
             if let Err(error) = memory.set_enabled(!runtime.restricted_mode) {
                 memory.disable_with_warning(error.to_string());
             }
@@ -2413,6 +2468,7 @@ async fn executor(
         .map(|executor| {
             let tools = Tools::new(Arc::new(
                 executor
+                    .with_chat_uploads(runtime.chat_uploads)
                     .with_memory(memory)
                     .with_sandbox(runtime.sandbox_override.unwrap_or(options.sandbox)),
             ))

@@ -778,6 +778,7 @@ async fn review_requires_the_running_servers_review_feature_before_sending() {
             backend,
             input,
             Launch {
+                kind: canter_protocol::SessionKind::Code,
                 session_file: None,
                 connected: Connected {
                     client: Client::new(&socket).unwrap(),
@@ -830,6 +831,7 @@ struct World {
     model: JoinHandle<()>,
     server: Option<Child>,
     requests: Arc<Mutex<Vec<Value>>>,
+    replies: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl World {
@@ -849,7 +851,7 @@ impl World {
         let requests = Arc::new(Mutex::new(Vec::new()));
         let app = Router::new()
             .route("/chat/completions", post(fake_model))
-            .with_state((script, requests.clone()));
+            .with_state((script.clone(), requests.clone()));
         let model = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
@@ -870,6 +872,7 @@ impl World {
             model,
             server: None,
             requests,
+            replies: script,
         }
     }
 
@@ -1324,6 +1327,94 @@ const PNG: &[u8] = &[
     39, 24, 227, 102, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 const PNG_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+#[tokio::test]
+async fn chat_uploads_and_reads_a_pdf_then_resumes_without_folder_trust() {
+    let mut world = World::new(vec![text_reply("Received the attachment.")]).await;
+    let pdf = world.path("work/notes.pdf");
+    // A single text-only page, with a complete cross-reference table.
+    fs::write(&pdf, concat!(
+        "%PDF-1.4\n",
+        "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        "2 0 obj\n<< /Type /Pages /Count 1 /Kids [3 0 R] >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        "4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+        "5 0 obj\n<< /Length 43 >>\nstream\nBT /F1 12 Tf 72 720 Td (Paper cranes) Tj ET\nendstream\nendobj\n",
+        "xref\n0 6\n",
+        "0000000000 65535 f\r\n",
+        "0000000009 00000 n\r\n",
+        "0000000058 00000 n\r\n",
+        "0000000115 00000 n\r\n",
+        "0000000241 00000 n\r\n",
+        "0000000311 00000 n\r\n",
+        "trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n404\n%%EOF\n",
+    )).unwrap();
+    world.start_server().await;
+    let terminal =
+        Terminal::start_with_trust(&["chat"], world.context("chat", &world.path("work")), false)
+            .await;
+    terminal.wait_for("fake-model").await;
+    terminal
+        .keys
+        .send(TermEvent::Paste(pdf.to_string_lossy().into_owned()));
+    terminal.press(KeyCode::Enter).await;
+    terminal.wait_for("Received the attachment.").await;
+    let id = world.only_session().await;
+    let snapshot = world.snapshot(&id).await;
+    let [canter_protocol::UserInput::Text { text }] = snapshot.turns[0].input.as_slice() else {
+        panic!("missing attachment")
+    };
+    let path = text.strip_prefix("Attached files:\n").unwrap();
+    assert!(Path::new(path).starts_with(world.path("state-uploads").join(&id)));
+    let call = json!({"index":0,"id":"pdf","type":"function","function":{"name":"read","arguments":json!({"path":path}).to_string()}});
+    let reply =
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+    world.replies.lock().unwrap().extend([
+        format!("data: {reply}\n\ndata: [DONE]\n\n"),
+        text_reply("Finished reading."),
+    ]);
+    terminal.type_line("Read the file").await;
+    terminal.wait_for("Finished reading.").await;
+    assert!(
+        world.requests.lock().unwrap().last().unwrap()["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "tool"
+                && message["content"].to_string().contains("Paper cranes"))
+    );
+    assert_eq!(terminal.quit().await, id);
+    let another =
+        Terminal::start_with_trust(&["chat"], world.context("chat", &world.path("work")), false)
+            .await;
+    another.wait_for("fake-model").await;
+    another.type_line("/resume").await;
+    another.wait_for("Which session to resume?").await;
+    another.press(KeyCode::Down).await;
+    another.press(KeyCode::Enter).await;
+    another.wait_for("Finished reading.").await;
+    another.type_line("/plan").await;
+    another
+        .wait_for("/plan is unavailable in chat sessions.")
+        .await;
+    another
+        .press_with(KeyCode::Char('u'), KeyModifiers::CONTROL)
+        .await;
+    another.type_line("/new").await;
+    another
+        .wait_until("empty chat", |terminal| {
+            let screen = terminal.screen();
+            screen.contains("Type a message") && !screen.contains("Finished reading.")
+        })
+        .await;
+    let new_id = another.quit().await;
+    assert_ne!(new_id, id);
+    assert_eq!(
+        world.snapshot(&new_id).await.kind(),
+        canter_protocol::SessionKind::Chat
+    );
+    world.stop_server(Signal::SIGTERM).await;
+}
 
 #[tokio::test]
 async fn pasted_image_reaches_the_model_as_original_png() {

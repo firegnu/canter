@@ -8,6 +8,7 @@ import type { PendingRequest } from "./PendingRequest";
 import type { QueuedInput } from "./QueuedInput";
 import type { SessionCloseReason } from "./SessionCloseReason";
 import type { SessionGoal } from "./SessionGoal";
+import type { SessionKind } from "./SessionKind";
 import type { SessionParent } from "./SessionParent";
 import type { SessionSchedule } from "./SessionSchedule";
 import type { SessionSettings } from "./SessionSettings";
@@ -16,6 +17,10 @@ import type { TokenUsage } from "./TokenUsage";
 import type { Turn } from "./Turn";
 
 export type SessionSnapshot = {
+/**
+ * Older servers omit this field. New snapshots always include the session kind.
+ */
+kind?: SessionKind,
 /**
  * Live-only next-turn sandbox state; never restored from stored events.
  */

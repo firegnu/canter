@@ -19,7 +19,10 @@ pub(crate) async fn segments(tools: &canter_tools::Tools) -> Vec<Segment> {
         let Some(roots) = memory.roots()? else {
             return Ok(Vec::new());
         };
-        let text = include_str!("prompt/memory.txt")
+        let instructions = if roots.has_project() { include_str!("prompt/memory.txt") } else {
+            "Save global memories in {global_memory_directory} as Markdown files. Use a # title on the first line, a one-line description, a blank line, and the details. Read an existing memory before editing it."
+        };
+        let text = instructions
             .trim_end()
             .replace(
                 "{global_memory_directory}",

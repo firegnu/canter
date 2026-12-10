@@ -52,6 +52,14 @@ pub(crate) struct Segment {
     pub text: String,
 }
 
+pub(crate) fn chat() -> Segment {
+    Segment {
+        kind: SegmentKind::Core,
+        path: None,
+        text: include_str!("prompt/chat.txt").trim_end().into(),
+    }
+}
+
 pub(crate) fn core(tools: &[ToolDefinition]) -> String {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     let has = |name: &str| names.contains(&name);

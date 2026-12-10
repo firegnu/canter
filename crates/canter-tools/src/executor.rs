@@ -142,6 +142,7 @@ pub struct LocalExecutor {
     environment: BTreeMap<String, String>,
     protected_paths: Vec<PathBuf>,
     shell_protected_paths: Vec<PathBuf>,
+    chat_uploads: Option<PathBuf>,
     sandbox: Option<Arc<Mutex<Result<crate::sandbox::Sandbox, String>>>>,
     shell_scope: RwLock<crate::sandbox::Scope>,
     scratch: Arc<crate::ScratchDirectory>,
@@ -149,6 +150,11 @@ pub struct LocalExecutor {
 }
 
 impl LocalExecutor {
+    pub fn with_chat_uploads(mut self, uploads: Option<PathBuf>) -> Self {
+        self.chat_uploads = uploads;
+        self
+    }
+
     pub fn with_memory(mut self, memory: Option<Arc<crate::memory::Memory>>) -> Self {
         self.memory = memory;
         self
@@ -208,6 +214,7 @@ impl LocalExecutor {
             environment,
             protected_paths,
             shell_protected_paths,
+            chat_uploads: None,
             sandbox: None,
             shell_scope: RwLock::default(),
             scratch,
@@ -448,20 +455,34 @@ impl Executor for LocalExecutor {
         let protected_paths = self.protected_paths.clone();
         let sandbox = self.sandbox.clone();
         let memory = self.memory.clone();
+        let uploads = self.chat_uploads.clone();
         let resolved = tokio::task::spawn_blocking(move || {
             let roots = memory
                 .as_ref()
                 .and_then(|memory| memory.roots().ok().flatten());
             let resolved = resolve_with_memory(&path, &protected_paths, roots.as_ref())?;
-            if let Some(sandbox) = sandbox {
-                return resolve_sandbox_read(
+            let resolved = if let Some(sandbox) = sandbox {
+                resolve_sandbox_read(
                     sandbox
                         .lock()
                         .unwrap()
                         .as_ref()
                         .map_err(|error| io::Error::other(error.clone()))?,
                     &path,
-                );
+                )?
+            } else {
+                resolved
+            };
+            if let Some(uploads) = uploads
+                && !roots
+                    .as_ref()
+                    .is_some_and(|roots| resolved.starts_with(&roots.global))
+                && !resolved.starts_with(uploads)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Chat can read only files uploaded to this session and global memory",
+                ));
             }
             Ok::<_, io::Error>(resolved)
         })
@@ -530,7 +551,18 @@ impl Executor for LocalExecutor {
         cancel: &CancellationToken,
     ) -> io::Result<PathBuf> {
         let resolved = self.resolve_path(path, cancel).await?;
+        let check = |path: &Path| {
+            if self.chat_uploads.is_some() {
+                let roots = self
+                    .memory
+                    .as_ref()
+                    .and_then(|memory| memory.roots().ok().flatten());
+                check_chat_write(path, roots.as_ref())?;
+            }
+            Ok::<(), io::Error>(())
+        };
         let Some(sandbox) = self.sandbox.clone() else {
+            check(&resolved)?;
             return Ok(resolved);
         };
         let path = self.resolve(path);
@@ -551,6 +583,7 @@ impl Executor for LocalExecutor {
         .await
         .map_err(io::Error::other)??;
         check_cancel(cancel)?;
+        check(&resolved)?;
         Ok(resolved)
     }
 
@@ -571,6 +604,7 @@ impl Executor for LocalExecutor {
         let scope = self.shell_scope.read().unwrap().clone();
         // Do not select away from this worker: it must finish before the caller observes completion.
         let memory = self.memory.clone();
+        let chat = self.chat_uploads.is_some();
         tokio::task::spawn_blocking(move || {
             use std::io::Write;
             use std::os::unix::fs::PermissionsExt;
@@ -593,6 +627,9 @@ impl Executor for LocalExecutor {
             } else {
                 path
             };
+            if chat {
+                check_chat_write(&path, roots.as_ref())?;
+            }
             let current = match std::fs::read(&path) {
                 Ok(bytes) => Some(bytes),
                 Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -718,6 +755,17 @@ fn resolve_sandbox_read(sandbox: &crate::sandbox::Sandbox, path: &Path) -> io::R
     let resolved = resolve_target_checked(path, |path| check(path, true))?;
     check(&resolved, false)?;
     Ok(resolved)
+}
+
+fn check_chat_write(path: &Path, roots: Option<&crate::memory::MemoryRoots>) -> io::Result<()> {
+    if roots.is_some_and(|roots| path.starts_with(&roots.global)) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Chat can change only global memory",
+        ))
+    }
 }
 
 fn resolve_with_memory(

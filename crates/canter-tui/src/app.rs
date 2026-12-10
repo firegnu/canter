@@ -881,6 +881,11 @@ pub struct App {
     width: u16,
 }
 
+fn project_directory(snapshot: &SessionSnapshot) -> Option<&str> {
+    (snapshot.kind() == canter_protocol::SessionKind::Code)
+        .then_some(snapshot.settings.cwd.as_str())
+}
+
 impl App {
     /// Configures the optional command that draws the two bottom rows, and
     /// reads what `/statusline` and `/theme` saved in `tui.json` under
@@ -931,7 +936,8 @@ impl App {
 
     pub fn set_server_info(&mut self, info: &canter_protocol::InfoResponse) {
         let features = info.features.as_deref().unwrap_or_default();
-        self.schedule_inbox_supported = features.iter().any(|f| f == "schedulesInbox");
+        self.schedule_inbox_supported = self.snapshot.kind() != canter_protocol::SessionKind::Chat
+            && features.iter().any(|f| f == "schedulesInbox");
         let supported = features.iter().any(|feature| feature == "sessionFiles");
         self.file_upload =
             supported.then(|| info.limits.as_ref().map(|limits| limits.upload_max_bytes));
@@ -950,6 +956,10 @@ impl App {
             }
         };
         self.set_server_info(&info);
+        if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+            self.git_diff = None;
+            return;
+        }
         if !info
             .features
             .unwrap_or_default()
@@ -1040,7 +1050,7 @@ impl App {
     /// Keeps `draft`, or else what is in the input box, sent from it now.
     fn record_input(&mut self, draft: Option<&InputBox>) {
         self.input_history.record(
-            &self.snapshot.settings.cwd,
+            project_directory(&self.snapshot).unwrap_or_default(),
             draft.unwrap_or(&self.input),
             crate::now_ms() / 1000,
         );
@@ -1074,6 +1084,9 @@ impl App {
     }
 
     pub(crate) fn update_status_line(&mut self, now_ms: i64) {
+        if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+            return;
+        }
         let branch_due = self
             .status_line
             .as_mut()
@@ -1186,6 +1199,15 @@ impl App {
             SessionStatus::Working | SessionStatus::WaitingApproval
         );
         let remote = client_directory.is_some();
+        let client_directory = client_directory.or_else(|| {
+            if snapshot.kind() == canter_protocol::SessionKind::Chat {
+                std::env::current_dir()
+                    .ok()
+                    .map(|cwd| (cwd.to_string_lossy().into_owned(), home.clone()))
+            } else {
+                None
+            }
+        });
         Self {
             remote,
             workspace: None,
@@ -1727,7 +1749,7 @@ impl App {
             if search.key(
                 key,
                 &mut self.input_history,
-                &self.snapshot.settings.cwd,
+                project_directory(&self.snapshot).unwrap_or_default(),
                 &mut self.input,
             ) {
                 self.history_search = None;
@@ -1962,10 +1984,10 @@ impl App {
             // unchanged with the cursor at its start or end.
             KeyCode::Up => {
                 let width = self.input_width();
-                if !self
-                    .input_history
-                    .up(&self.snapshot.settings.cwd, &mut self.input)
-                {
+                if !self.input_history.up(
+                    project_directory(&self.snapshot).unwrap_or_default(),
+                    &mut self.input,
+                ) {
                     self.input.vertical(-1, width);
                 }
             }
@@ -1973,10 +1995,10 @@ impl App {
             // selects the first row under the info rows (P2-240).
             KeyCode::Down => {
                 let width = self.input_width();
-                if !self
-                    .input_history
-                    .down(&self.snapshot.settings.cwd, &mut self.input)
-                {
+                if !self.input_history.down(
+                    project_directory(&self.snapshot).unwrap_or_default(),
+                    &mut self.input,
+                ) {
                     let layout = self.input.layout(width);
                     match shown.footer.first() {
                         Some(row) if layout.cursor.0 + 1 >= layout.rows.len() => {
@@ -2001,6 +2023,10 @@ impl App {
         if let Some(command) = self.input.full_text().trim().strip_prefix('!') {
             let command = command.trim().to_owned();
             if command.is_empty() {
+                return None;
+            }
+            if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+                self.warning("Shell commands are unavailable in chat sessions.");
                 return None;
             }
             if self.snapshot.status != SessionStatus::Idle
@@ -2190,6 +2216,31 @@ impl App {
     /// a command that takes none, such as pasted lines, is refused, not
     /// dropped.
     fn run_command(&mut self, command: &Command, args: &str) -> Option<Action> {
+        if self.snapshot.kind() == canter_protocol::SessionKind::Chat
+            && matches!(
+                command.name,
+                "add-dir"
+                    | "agents"
+                    | "goal"
+                    | "init"
+                    | "lsp"
+                    | "mcp"
+                    | "plan"
+                    | "ps"
+                    | "review"
+                    | "roles"
+                    | "schedule"
+                    | "schedules"
+                    | "skills"
+                    | "stop"
+            )
+        {
+            self.warning(&format!(
+                "/{} is unavailable in chat sessions.",
+                command.name
+            ));
+            return None;
+        }
         // Like sending, so that what the command shows is in view.
         self.scroll.top = None;
         let draft = self.input.clone();
@@ -4690,7 +4741,7 @@ impl App {
             .client_directory
             .as_ref()
             .map_or(self.snapshot.settings.cwd.as_str(), |(cwd, _)| cwd.as_str());
-        if self.remote {
+        if self.remote || self.snapshot.kind() == canter_protocol::SessionKind::Chat {
             if let Some(entries) = crate::attachments::pasted_entries(text, cwd) {
                 self.attach_pasted_entries(entries);
             } else {
@@ -4838,6 +4889,9 @@ impl App {
 
     /// The directory in the terminal tab's title.
     pub(crate) fn tab_dir(&self) -> String {
+        if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+            return "chat".into();
+        }
         crate::tab_title::dir_name(&self.snapshot.settings.cwd, self.home.as_deref())
     }
 
@@ -5149,7 +5203,12 @@ impl App {
             && let Some(version) = &self.welcome
         {
             let home = self.home.as_deref();
-            let rows = crate::welcome::rows(version, &self.snapshot.settings.cwd, home, width);
+            let rows = crate::welcome::rows(
+                version,
+                project_directory(&self.snapshot).unwrap_or("Chat"),
+                home,
+                width,
+            );
             let history = &mut self.history;
             let part = (Part::Welcome, Kind::Welcome);
             push_part(
@@ -6058,7 +6117,12 @@ impl App {
         }
         // The lists are for the draft, which is put away while searching.
         if let Some(search) = &self.history_search {
-            return search.rows(&self.input_history, &self.snapshot.settings.cwd, width, max);
+            return search.rows(
+                &self.input_history,
+                project_directory(&self.snapshot).unwrap_or_default(),
+                width,
+                max,
+            );
         }
         if self.search.is_some() {
             return Vec::new();
@@ -6174,7 +6238,7 @@ impl App {
         );
         let shown = layout.rows[first..].iter().take(MAX_INPUT_ROWS).cloned();
         if let Some(search) = &self.history_search {
-            rows.push(search.hint());
+            rows.push(search.hint(project_directory(&self.snapshot).is_none()));
         }
         (
             Bottom::Input {
@@ -6872,6 +6936,10 @@ impl App {
             .saturating_sub(if self.details { str_width(fold) } else { 0 })
             .saturating_sub(if foreground { str_width(BACKGROUND) } else { 0 });
         let (mut line, doing) = self.activity(now_ms, room, steer, command_above);
+        if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+            line.spans
+                .insert(0, Span::styled("chat  ", theme::secondary()));
+        }
         if foreground {
             line.spans = truncate(line.spans, width.saturating_sub(str_width(BACKGROUND)));
             line.spans
@@ -7243,6 +7311,9 @@ impl App {
                     }
                     Some(spans)
                 }),
+            bar::Item::Directory if self.snapshot.kind() == canter_protocol::SessionKind::Chat => {
+                None
+            }
             bar::Item::Directory => coloured(
                 shorten_home(&sanitize(&settings.cwd), self.home.as_deref()),
                 BarItem::Directory,

@@ -500,7 +500,7 @@ async fn run_scenario(
             restricted_mode: false,
             tags: Default::default(),
             additional_directories: Vec::new(),
-            cwd: cwd.display().to_string(),
+            workspace: canter_protocol::CreateWorkspace::code(cwd.display().to_string()),
             env: Some(environment(root, &server.version)?),
             model: "deepseek-flash".into(),
             reasoning_effort: Some(ReasoningEffort::High),

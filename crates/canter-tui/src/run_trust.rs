@@ -29,6 +29,7 @@ impl Opening {
 /// Before creating or resuming: neither project services nor a first input run
 /// until the user has selected how to open this folder.
 pub(super) async fn confirm<B: FrameSync>(
+    kind: canter_protocol::SessionKind,
     client: &Client,
     cwd: &str,
     home: Option<&str>,
@@ -39,6 +40,9 @@ pub(super) async fn confirm<B: FrameSync>(
 where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
+    if kind == canter_protocol::SessionKind::Chat {
+        return Ok(Some(Opening::default()));
+    }
     if !client
         .info()
         .await?
@@ -229,6 +233,7 @@ where
 {
     let home = ui.app().home().map(str::to_owned);
     match confirm(
+        ui.app().snapshot().kind(),
         client,
         cwd,
         home.as_deref(),
@@ -346,6 +351,7 @@ mod tests {
         let (_keys, mut input) = input();
         let mut shutdown = Shutdown::listen().unwrap();
         let opening = confirm(
+            canter_protocol::SessionKind::Code,
             &client,
             root.path().to_str().unwrap(),
             None,

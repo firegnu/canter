@@ -82,6 +82,7 @@ impl Canter {
             ("TERM".to_owned(), "xterm-ghostty".to_owned()),
         ]);
         let launch = Launch {
+            kind: canter_protocol::SessionKind::Code,
             session_file: None,
             connector: SocketConnector(socket.clone()),
             connected: Connected {

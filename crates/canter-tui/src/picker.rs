@@ -34,6 +34,7 @@ pub enum Pick {
 }
 
 pub struct Picker {
+    kind: canter_protocol::SessionKind,
     sessions: Vec<SessionSummary>,
     cwd: Option<String>,
     home: Option<String>,
@@ -56,9 +57,24 @@ struct SessionSearch {
 
 impl Picker {
     /// `home` shortens paths to `~`.
-    pub fn new(mut sessions: Vec<SessionSummary>, cwd: String, home: Option<String>) -> Self {
+    #[cfg(test)]
+    pub fn new(sessions: Vec<SessionSummary>, cwd: String, home: Option<String>) -> Self {
+        Self::for_kind(canter_protocol::SessionKind::Code, sessions, cwd, home)
+    }
+
+    pub(crate) fn for_kind(
+        kind: canter_protocol::SessionKind,
+        mut sessions: Vec<SessionSummary>,
+        mut cwd: String,
+        home: Option<String>,
+    ) -> Self {
+        sessions.retain(|session| session.kind == kind);
+        if kind == canter_protocol::SessionKind::Chat {
+            cwd.clear();
+        }
         sessions.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
         Self {
+            kind,
             sessions,
             all: cwd.is_empty(),
             cwd: (!cwd.is_empty()).then_some(cwd),
@@ -111,7 +127,7 @@ impl Picker {
                         .get(search.selected)
                         .map(|row| Pick::Open(row.session.id.clone()));
                 }
-                KeyCode::Tab => {
+                KeyCode::Tab if self.kind != canter_protocol::SessionKind::Chat => {
                     search.all = !search.all;
                     search.pending = true;
                 }
@@ -150,7 +166,7 @@ impl Picker {
             }
             KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::Down => self.selected = (self.selected + 1).min(shown.saturating_sub(1)),
-            KeyCode::Tab => {
+            KeyCode::Tab if self.kind != canter_protocol::SessionKind::Chat => {
                 self.all = self.cwd.is_none() || !self.all;
                 self.selected = 0;
             }
@@ -204,7 +220,10 @@ impl Picker {
         match result {
             Ok(results) => {
                 if let Some(search) = &mut self.search {
-                    search.results = results;
+                    search.results = results
+                        .into_iter()
+                        .filter(|result| result.session.kind == self.kind)
+                        .collect();
                     search.selected = 0;
                     search.pending = false;
                 }
@@ -265,13 +284,15 @@ impl Picker {
             rows.push(self.row(session, index == self.selected, inner));
         }
         rows.extend(notice);
-        let tab = if self.all {
-            "Tab this directory only"
+        let tab = if self.kind == canter_protocol::SessionKind::Chat {
+            ""
+        } else if self.all {
+            "Tab this directory only · "
         } else {
-            "Tab all directories"
+            "Tab all directories · "
         };
         rows.push(Line::from(Span::styled(
-            format!("   {tab} · Enter open · d delete · Esc cancel"),
+            format!("   {tab}Enter open · d delete · Esc cancel"),
             theme::secondary(),
         )));
         PickerView {
@@ -283,7 +304,9 @@ impl Picker {
 
     fn search_view(&self, search: &SessionSearch, width: u16, height: u16) -> PickerView {
         let inner = usize::from(width.saturating_sub(2));
-        let scope = if search.all {
+        let scope = if self.kind == canter_protocol::SessionKind::Chat {
+            "chats"
+        } else if search.all {
             "all directories"
         } else {
             "this directory"
@@ -310,10 +333,14 @@ impl Picker {
         for (index, result) in search.results.iter().enumerate().skip(first).take(room) {
             let selected = index == search.selected;
             let session = &result.session;
-            let directory = fit_path(
-                &shorten_home(&sanitize(&session.cwd), self.home.as_deref()),
-                DIRECTORY_COLUMNS - 2,
-            );
+            let directory = if self.kind == canter_protocol::SessionKind::Chat {
+                "chat".into()
+            } else {
+                fit_path(
+                    &shorten_home(&sanitize(&session.cwd), self.home.as_deref()),
+                    DIRECTORY_COLUMNS - 2,
+                )
+            };
             let marker = if selected { " › " } else { "   " };
             let name = session.name.as_deref().unwrap_or("(unnamed session)");
             rows.push(Line::from(truncate(
@@ -360,13 +387,15 @@ impl Picker {
             " / {}",
             &search.query.text()[range.clone()]
         )));
-        let scope = if search.all {
-            "this directory"
+        let tab = if self.kind == canter_protocol::SessionKind::Chat {
+            ""
+        } else if search.all {
+            " · Tab this directory"
         } else {
-            "all directories"
+            " · Tab all directories"
         };
         rows.push(Line::from(Span::styled(
-            format!("   ↑↓ select · Enter open · Tab {scope} · Esc back"),
+            format!("   ↑↓ select · Enter open{tab} · Esc back"),
             theme::secondary(),
         )));
         PickerView {
@@ -384,7 +413,7 @@ impl Picker {
         }];
         spans.push(Span::raw(format!("{}  ", format_time(session.updated_at))));
         spans.push(Span::raw(pad(status_label(session.status), STATUS_COLUMNS)));
-        if self.all {
+        if self.all && self.kind != canter_protocol::SessionKind::Chat {
             let directory = shorten_home(&sanitize(&session.cwd), self.home.as_deref());
             let directory = fit_path(&directory, DIRECTORY_COLUMNS - 2);
             let used = str_width(&directory);
@@ -473,6 +502,7 @@ mod tests {
     fn slash_searches_escape_restores_the_list_and_d_still_deletes() {
         let mut picker = Picker::new(
             vec![SessionSummary {
+                kind: canter_protocol::SessionKind::Code,
                 agent_status: None,
                 parent: None,
                 schedule: None,
@@ -515,6 +545,7 @@ mod tests {
     fn deletion_requires_confirmation_and_ctrl_d_still_cancels() {
         let mut picker = Picker::new(
             vec![SessionSummary {
+                kind: canter_protocol::SessionKind::Code,
                 agent_status: None,
                 parent: None,
                 schedule: None,
@@ -579,6 +610,7 @@ mod tests {
     #[test]
     fn a_long_directory_loses_directories_from_its_middle() {
         let session = |id: &str, cwd: &str| SessionSummary {
+            kind: canter_protocol::SessionKind::Code,
             agent_status: None,
             parent: None,
             schedule: None,
@@ -623,6 +655,7 @@ mod remote_tests {
     fn no_remote_directory_shows_and_searches_every_directory() {
         let sessions = ["/server/a", "/server/b"]
             .map(|cwd| SessionSummary {
+                kind: canter_protocol::SessionKind::Code,
                 id: cwd.into(),
                 name: None,
                 cwd: cwd.into(),

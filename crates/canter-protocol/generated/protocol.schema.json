@@ -1188,6 +1188,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.kind"
+            },
+            "kind": {
+              "$ref": "#/$defs/SessionKind"
+            }
+          },
+          "required": [
+            "type",
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "session.parent"
             },
             "parent": {
@@ -1966,6 +1982,14 @@
           ]
         }
       ]
+    },
+    "SessionKind": {
+      "type": "string",
+      "enum": [
+        "chat",
+        "code"
+      ],
+      "description": "Immutable session kind. Older records and unfamiliar display values use code."
     },
     "SessionParent": {
       "type": "object",
@@ -4575,6 +4599,22 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.kind"
+            },
+            "kind": {
+              "$ref": "#/$defs/SessionKind"
+            }
+          },
+          "required": [
+            "type",
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "session.parent"
             },
             "parent": {
@@ -5389,6 +5429,17 @@
     "SessionSnapshot": {
       "type": "object",
       "properties": {
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Older servers omit this field. New snapshots always include the session kind."
+        },
         "sandboxPending": {
           "type": [
             "boolean",
@@ -5603,6 +5654,10 @@
     "SessionSummary": {
       "type": "object",
       "properties": {
+        "kind": {
+          "$ref": "#/$defs/SessionKind",
+          "default": "code"
+        },
         "agentStatus": {
           "anyOf": [
             {
@@ -7537,9 +7592,6 @@
             "type": "string"
           }
         },
-        "cwd": {
-          "type": "string"
-        },
         "env": {
           "type": [
             "object",
@@ -7585,13 +7637,57 @@
           "type": "string"
         }
       },
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/ChatKind"
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/CodeKind"
+            },
+            "cwd": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "cwd"
+          ]
+        }
+      ],
+      "description": "POST /v1/sessions. Code (the default) requires cwd. Chat ignores cwd and uses a server-owned directory.\nDo not log this body: env may contain credentials.",
       "required": [
-        "cwd",
         "model",
         "approvalPolicy",
         "clientName"
-      ],
-      "description": "POST /v1/sessions. Do not log this body: env may contain credentials."
+      ]
+    },
+    "ChatKind": {
+      "type": "string",
+      "enum": [
+        "chat"
+      ]
+    },
+    "CodeKind": {
+      "type": "string",
+      "enum": [
+        "code"
+      ]
     },
     "SessionCreateResponse": {
       "type": "object",

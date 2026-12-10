@@ -801,6 +801,38 @@ no settings change, even while exec is running; clients can watch and interrupt 
 server's sandbox setting unless `--yolo` disables it for this opening, and exposes the JSONL result and exit-code contract
 documented in `docs/DESIGN.md` under P2-30.
 
+## 聊天会话（P2-330，`chatSessions`）
+
+客户端只在 `/v1/info.features` 包含 `chatSessions` 时提供聊天入口。`POST /v1/sessions` 省略 `kind` 或传 `"code"` 时必须提供 `cwd`，沿用写代码会话的行为。传 `"chat"` 时可以省略 `cwd`，服务端忽略传入的目录。未知种类返回 HTTP 400 `invalid_request`。例如下面的请求使用默认模型创建聊天：
+
+```json
+{"kind":"chat","model":"","approvalPolicy":"alwaysAsk","clientName":"example"}
+```
+
+创建响应及后续快照在 `session.kind` 返回种类，在 `session.settings.cwd` 返回实际目录。列表摘要带 `kind` 和 `cwd`。种类创建后固定，fork 继承种类。读取旧记录时缺省按 `code`，客户端收到不认识的种类也按 `code` 显示。客户端按种类区分聊天和写代码，聊天目录不参与项目分组、最近文件夹或按目录筛选聊天。
+
+服务端给每个聊天一个受信任的空目录。默认位置与下节的 `uploads` 同级，名为 `chats/<会话 id>`。自定义状态目录使用同级的 `<CANTER_HOME>-chats/<会话 id>`。关闭、恢复和移入回收站保留目录，永久清理时一并删除聊天目录和上传目录。fork 的聊天拥有自己的空目录和上传范围。
+
+聊天能使用 `web_search`（配置搜索提供方时）、`web_fetch`、`ask_user`，以及读取本次上传和全局记忆的 `read`。`write` 和 `edit` 仅允许写全局记忆。服务端限制工具与文件范围，所有时机均跳过钩子；聊天不加载全局或项目指令、技能及项目记忆。模型、思考强度、批准与压缩沿用普通会话的接口。
+
+对已打开的聊天，`/v1/sessions/{id}/workspace` 各接口按实际工作目录处理。在默认的空目录中，合法请求返回如下：
+
+| 方法与路径 | 结果 |
+| --- | --- |
+| `GET /summary` | 200，`branch` 和 `changedLines` 均为 null。请求 `untrackedLines=true` 时该值也是 null。 |
+| `GET /status` | 200，`unavailable`，原因是 `not a git repository`。 |
+| `GET /diff` | 400 `invalid_request`，无法取得仓库改动。 |
+| `GET /review` | 审查本地改动返回 400 `invalid_request`。指定 PR 时仍交给服务端的 `gh`；能解析并读取该 PR 时返回 200 和审查输入，否则返回 400。 |
+| `GET /entries` | 200 SSE，结束批次为 `{"entries":[],"truncated":false,"done":true}`。 |
+| `GET /file` | 读取目录内不存在的文件返回 400 `invalid_request`、`file not found`。上传目录位于工作区外。 |
+| `GET /search` | 有效查询返回 200，`matches` 为空，`truncated` 和 `incomplete` 均为 false。 |
+| `POST /stage` | 400 `invalid_request`，没有工作树可暂存。 |
+| `POST /unstage` | 400 `invalid_request`，没有工作树可取消暂存。 |
+| `POST /discard` | 400 `invalid_request`，没有工作树可撤销改动。 |
+| `POST /commit` | 400 `invalid_request`，没有仓库可提交。 |
+| `POST /push` | 400 `invalid_request`，没有仓库可推送。 |
+| `GET /upstream` | 400 `invalid_request`，无法查询当前分支。 |
+
 ## 往会话里传文件（P2-322，`sessionFiles`）
 
 当 `/v1/info.features` 含 `sessionFiles` 时，客户端可调用 `POST /v1/sessions/{id}/files?name=<原文件名>`。请求体直接放文件字节，任意类型和空文件都可上传。接口沿用本机 Unix socket 和远程 TCP Bearer 认证，会话须已打开。

@@ -235,6 +235,7 @@ impl App {
         sandbox_disabled: bool,
     ) -> RuntimeContext {
         RuntimeContext {
+            chat_uploads: None,
             sandbox_override: sandbox_disabled.then_some(false),
             memory_home: Some(self.home.clone()),
             restricted_mode,
@@ -243,6 +244,22 @@ impl App {
             environment: self.resolve_environment(environment),
             mcp_tools: config.mcp_tools.clone(),
             protected_paths: vec![self.home.clone(), self.home.join("config.json")],
+        }
+    }
+
+    async fn session_trust(
+        &self,
+        kind: SessionKind,
+        cwd: String,
+    ) -> Result<FolderTrustResponse, ApiError> {
+        if kind == SessionKind::Chat {
+            Ok(FolderTrustResponse {
+                path: cwd,
+                trusted: true,
+                warning: None,
+            })
+        } else {
+            folder_trust_operation(self.home.clone(), cwd, false).await
         }
     }
 
@@ -605,6 +622,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "scheduleOnce".into(),
             "schedulesInbox".into(),
             "autoReview".into(),
+            "chatSessions".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),
@@ -1203,10 +1221,12 @@ async fn resume(
         // Keep deletion from closing/moving its session halfway through.
         let operation = app.session_locks.lock(&id).await;
         if let Some(session) = app.opened_session(&id).await {
-            let cwd = session.snapshot().await.session.settings.cwd;
+            let snapshot = session.snapshot().await.session;
             #[cfg(test)]
             app.pauses.hit(&id, "trust").await;
-            let trust = folder_trust_operation(app.home.clone(), cwd, false).await?;
+            let trust = app
+                .session_trust(snapshot.kind(), snapshot.settings.cwd)
+                .await?;
             session
                 .set_folder_trust(trust.trusted && !params.restricted_mode)
                 .await?;
@@ -1227,10 +1247,12 @@ async fn resume(
         let config = app.configuration().await?;
         let operation = app.session_locks.lock(&id).await;
         let response = if let Some(session) = app.opened_session(&id).await {
-            let cwd = session.snapshot().await.session.settings.cwd;
+            let snapshot = session.snapshot().await.session;
             #[cfg(test)]
             app.pauses.hit(&id, "trust").await;
-            let trust = folder_trust_operation(app.home.clone(), cwd, false).await?;
+            let trust = app
+                .session_trust(snapshot.kind(), snapshot.settings.cwd)
+                .await?;
             session
                 .set_folder_trust(trust.trusted && !params.restricted_mode)
                 .await?;
@@ -1244,26 +1266,31 @@ async fn resume(
             managed::claim(&app, owner.as_ref(), &id, &session).await?;
             response
         } else {
-            let cwd = app
-                .disk_snapshot(&id, operation.clone())
-                .await?
-                .session
-                .settings
-                .cwd;
+            let snapshot = app.disk_snapshot(&id, operation.clone()).await?.session;
+            let kind = snapshot.kind();
             #[cfg(test)]
             app.pauses.hit(&id, "trust").await;
-            let trust = folder_trust_operation(app.home.clone(), cwd, false).await?;
+            let trust = app.session_trust(kind, snapshot.settings.cwd).await?;
             #[cfg(test)]
             app.pauses.hit(&id, "open").await;
+            let mut runtime = app.runtime(
+                params.env,
+                &config,
+                !trust.trusted || params.restricted_mode,
+                params.sandbox_disabled,
+            );
+            if kind == SessionKind::Chat {
+                let (_, uploads) = app
+                    .upload_root
+                    .chat_paths(&id)
+                    .await
+                    .map_err(|_| ApiError::internal())?;
+                runtime.chat_uploads = Some(uploads);
+            }
             let (session, reasoning_warning) = Session::open_for_resume(
                 app.store.clone(),
                 id.clone(),
-                app.runtime(
-                    params.env,
-                    &config,
-                    !trust.trusted || params.restricted_mode,
-                    params.sandbox_disabled,
-                ),
+                runtime,
                 config.model.clone(),
                 config.options.clone(),
             )
@@ -1308,7 +1335,7 @@ async fn fork(
             return Err(ApiError::new(ErrorCode::Conflict, "server is stopping"));
         }
         let operation = app.session_locks.lock(&id).await;
-        let snapshot = if let Some(session) = app.opened_session(&id).await {
+        let mut snapshot = if let Some(session) = app.opened_session(&id).await {
             session.fork_snapshot().await?
         } else {
             let store = app.store.clone();
@@ -1322,18 +1349,29 @@ async fn fork(
         };
         drop(operation);
         let config = app.configuration().await?;
-        let trust =
-            folder_trust_operation(app.home.clone(), snapshot.settings.cwd.clone(), false).await?;
+        let trust = app
+            .session_trust(snapshot.kind, snapshot.settings.cwd.clone())
+            .await?;
         let restricted = params.restricted_mode
             || !trust.trusted
             || snapshot.settings.restricted_mode == Some(true);
         let id = crate::new_id();
         let _operation = app.session_locks.lock(&id).await;
+        let mut runtime = app.runtime(params.env, &config, restricted, params.sandbox_disabled);
+        if snapshot.kind == SessionKind::Chat {
+            let (cwd, uploads) = app
+                .upload_root
+                .chat_paths(&id)
+                .await
+                .map_err(|_| ApiError::internal())?;
+            snapshot.settings.cwd = cwd;
+            runtime.chat_uploads = Some(uploads);
+        }
         let (session, response) = snapshot
             .create(
                 app.store.clone(),
                 id.clone(),
-                app.runtime(params.env, &config, restricted, params.sandbox_disabled),
+                runtime,
                 config.model.clone(),
                 config.options.clone(),
             )
@@ -1355,7 +1393,15 @@ async fn create(
     headers: HeaderMap,
     params: Result<Json<SessionCreateParams>, JsonRejection>,
 ) -> Result<Json<SessionCreateResponse>, ApiError> {
-    let params = image_body(params)?;
+    let params = match params {
+        Err(error) if error.body_text().contains("session kind chat or code") => {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                "Expected session kind code or chat; code requires cwd",
+            ));
+        }
+        result => image_body(result)?,
+    };
     let owner = app.managed.owner(&headers)?;
     // Registry insertion belongs to the accepted command, even if its HTTP caller disconnects.
     tokio::spawn(async move {
@@ -1372,15 +1418,35 @@ async fn create(
             return Err(ApiError::invalid());
         }
         let config = app.configuration().await?;
-        if !std::path::Path::new(&params.cwd).is_dir() {
-            return Err(ApiError::new(
-                ErrorCode::InvalidRequest,
-                &format!("Directory does not exist: {}", params.cwd),
-            ));
-        }
-        let trust = folder_trust_operation(app.home.clone(), params.cwd.clone(), false).await?;
         let id = crate::new_id();
         let operation = app.session_locks.lock(&id).await;
+        let (kind, cwd, uploads) = match params.workspace {
+            CreateWorkspace::Chat { .. } => {
+                let (cwd, uploads) = app
+                    .upload_root
+                    .chat_paths(&id)
+                    .await
+                    .map_err(|_| ApiError::internal())?;
+                (SessionKind::Chat, cwd, Some(uploads))
+            }
+            CreateWorkspace::Code { cwd, .. } => {
+                if !std::path::Path::new(&cwd).is_dir() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidRequest,
+                        &format!("Directory does not exist: {cwd}"),
+                    ));
+                }
+                (SessionKind::Code, cwd, None)
+            }
+        };
+        let trust = app.session_trust(kind, cwd.clone()).await?;
+        let mut runtime = app.runtime(
+            params.env,
+            &config,
+            !trust.trusted || params.restricted_mode,
+            params.sandbox_disabled,
+        );
+        runtime.chat_uploads = uploads;
         let (model, default_effort) = if params.model.is_empty() {
             app.model_defaults().await.0
         } else {
@@ -1396,7 +1462,7 @@ async fn create(
             plan_enabled: None,
             sandbox_enabled: None,
             restricted_mode: None,
-            cwd: params.cwd,
+            cwd,
             name: params.name,
             model,
             approval_policy: params.approval_policy,
@@ -1409,12 +1475,7 @@ async fn create(
             app.store.clone(),
             id.clone(),
             settings,
-            app.runtime(
-                params.env,
-                &config,
-                !trust.trusted || params.restricted_mode,
-                params.sandbox_disabled,
-            ),
+            runtime,
             config.model.clone(),
             config.options.clone(),
         )

@@ -154,7 +154,7 @@ async fn run_case(
                 restricted_mode: false,
                 tags: Default::default(),
                 additional_directories: Vec::new(),
-                cwd: cwd.display().to_string(),
+                workspace: canter_protocol::CreateWorkspace::code(cwd.display().to_string()),
                 env: Some(environment(root)?),
                 model: "deepseek-flash".into(),
                 reasoning_effort: Some(ReasoningEffort::High),

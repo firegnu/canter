@@ -65,6 +65,16 @@ impl ReasoningEffort {
     }
 }
 
+/// Immutable session kind. Older records and unfamiliar display values use code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Chat,
+    #[default]
+    #[serde(other)]
+    Code,
+}
+
 /// Public settings. Environment variables never belong here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +122,10 @@ pub(crate) fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
+    /// Older servers omit this field. New snapshots always include the session kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub kind: Option<SessionKind>,
     /// Live-only next-turn sandbox state; never restored from stored events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -164,9 +178,14 @@ pub struct SessionSnapshot {
 }
 
 impl SessionSnapshot {
+    pub fn kind(&self) -> SessionKind {
+        self.kind.unwrap_or_default()
+    }
+
     /// Empty replay state. The first durable event supplies public settings.
     pub fn empty(id: impl Into<String>) -> Self {
         Self {
+            kind: Some(SessionKind::Code),
             sandbox_pending: None,
             parent: None,
             schedule: None,
@@ -206,6 +225,7 @@ impl SessionSnapshot {
 
     pub fn summary(&self) -> SessionSummary {
         SessionSummary {
+            kind: self.kind(),
             parent: self.parent.clone(),
             schedule: self.schedule.clone(),
             agent_status: self.agent.as_ref().map(|agent| agent.status),
@@ -280,6 +300,8 @@ pub enum GoalStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionSummary {
+    #[serde(default)]
+    pub kind: SessionKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent_status: Option<AgentStatus>,

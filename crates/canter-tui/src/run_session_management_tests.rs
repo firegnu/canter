@@ -192,6 +192,7 @@ async fn shared_resume_picker_deletes_or_displays_the_server_reason() {
         let mut tab = TabTitle::new(&BTreeMap::new());
         let picker = Picker::new(
             vec![canter_protocol::SessionSummary {
+                kind: canter_protocol::SessionKind::Code,
                 agent_status: None,
                 parent: None,
                 schedule: None,
@@ -345,6 +346,7 @@ async fn shared_resume_search_replaces_pending_queries_and_old_servers_keep_the_
         let mut shutdown = Shutdown::listen().unwrap();
         let mut tab = TabTitle::new(&BTreeMap::new());
         let original = canter_protocol::SessionSummary {
+            kind: canter_protocol::SessionKind::Code,
             agent_status: None,
             parent: None,
             schedule: None,

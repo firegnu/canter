@@ -204,6 +204,7 @@ pub enum Open {
 
 /// Everything [`run`] needs.
 pub struct Launch<C> {
+    pub kind: canter_protocol::SessionKind,
     /// Optional publication of the session, prepared before opening the UI.
     pub session_file: Option<crate::session_file::SessionFile>,
     pub connector: C,
@@ -471,6 +472,7 @@ where
             terminal,
             input,
             Launch {
+                kind: launch.kind,
                 connector: managed.clone(),
                 connected,
                 session_file: launch.session_file,
@@ -522,6 +524,7 @@ where
 {
     let mut shutdown = Shutdown::listen()?;
     let Launch {
+        kind,
         mut session_file,
         connector,
         connected,
@@ -535,6 +538,20 @@ where
     let (notify, notify_warnings) = crate::notify::Settings::load(&env);
     let notifier = crate::notify::Notifier::new(notify, &env);
     let client = connected.client;
+    if kind == canter_protocol::SessionKind::Chat
+        && !client
+            .info()
+            .await?
+            .features
+            .unwrap_or_default()
+            .iter()
+            .any(|feature| feature == "chatSessions")
+    {
+        return Err(ClientError::Protocol(client.upgrade_hint(
+            "This server does not support chat sessions; run canter serve --replace and retry",
+        ))
+        .into());
+    }
     let named_first = matches!(&open, Open::New { first: Some(_), .. });
     let mut tab = TabTitle::new(&env);
     // Every way out of here, a title written over the session list included,
@@ -546,14 +563,17 @@ where
         let open = match open {
             Open::Continue { cwd, update } => {
                 let sessions = client.list_sessions().await?;
-                match Picker::new(sessions, cwd.clone(), None).first() {
+                match Picker::for_kind(kind, sessions, cwd.clone(), None).first() {
                     Some(id) => Open::Resume {
                         id: Some(id),
                         cwd,
                         update,
                     },
                     None => {
-                        if client.is_remote() && cwd.is_empty() {
+                        if kind == canter_protocol::SessionKind::Code
+                            && client.is_remote()
+                            && cwd.is_empty()
+                        {
                             return Err(ClientError::Protocol(
                                 "No remote session found; use --cwd to start a new session".into(),
                             )
@@ -592,6 +612,7 @@ where
                     require_add_directories(&client).await?;
                 }
                 let Some(opening) = trust::confirm(
+                    kind,
                     &client,
                     &cwd,
                     home.as_deref(),
@@ -609,7 +630,7 @@ where
                     restricted_mode: opening.restricted,
                     tags,
                     additional_directories,
-                    cwd,
+                    workspace: canter_protocol::CreateWorkspace::for_kind(kind, cwd),
                     env: Some(env.clone()),
                     model,
                     approval_policy,
@@ -631,7 +652,12 @@ where
                     Some(id) => Some(id),
                     None => {
                         let dir = crate::tab_title::dir_name(&cwd, home.as_deref());
-                        let picker = Picker::new(client.list_sessions().await?, cwd, home.clone());
+                        let picker = Picker::for_kind(
+                            kind,
+                            client.list_sessions().await?,
+                            cwd,
+                            home.clone(),
+                        );
                         let tab = (&mut tab, dir.as_str());
                         match pick(
                             &mut terminal,
@@ -651,8 +677,15 @@ where
                 };
                 match id {
                     Some(id) => {
-                        let cwd = resume_cwd(&client, &id).await?;
+                        let (target_kind, cwd) = resume_location(&client, &id).await?;
+                        if kind == canter_protocol::SessionKind::Chat && target_kind != kind {
+                            return Err(ClientError::Protocol(
+                                "This is not a chat session.".into(),
+                            )
+                            .into());
+                        }
                         let Some(opening) = trust::confirm(
+                            target_kind,
                             &client,
                             &cwd,
                             home.as_deref(),
@@ -1271,9 +1304,12 @@ async fn resume(
     Ok(snapshot)
 }
 
-async fn resume_cwd(client: &Client, id: &str) -> Result<String, RunError> {
+async fn resume_location(
+    client: &Client,
+    id: &str,
+) -> Result<(canter_protocol::SessionKind, String), RunError> {
     match client.read_session(id).await {
-        Ok(response) => Ok(response.session.settings.cwd),
+        Ok(response) => Ok((response.session.kind(), response.session.settings.cwd)),
         Err(ClientError::Server {
             code: ErrorCode::SessionNotFound,
             ..
@@ -1984,7 +2020,10 @@ impl<C: Connector> Chat<C> {
             restricted_mode: opening.restricted,
             tags: settings.tags.clone(),
             additional_directories: settings.additional_directories.clone(),
-            cwd: settings.cwd.clone(),
+            workspace: canter_protocol::CreateWorkspace::for_kind(
+                ui.app().snapshot().kind(),
+                settings.cwd.clone(),
+            ),
             env: Some(self.env.clone()),
             model: settings.model.clone(),
             reasoning_effort: (settings.reasoning_effort
@@ -2057,7 +2096,10 @@ impl<C: Connector> Chat<C> {
             restricted_mode: opening.restricted,
             tags: settings.tags.clone(),
             additional_directories: settings.additional_directories.clone(),
-            cwd: settings.cwd.clone(),
+            workspace: canter_protocol::CreateWorkspace::for_kind(
+                ui.app().snapshot().kind(),
+                settings.cwd.clone(),
+            ),
             env: Some(self.env.clone()),
             model: settings.model.clone(),
             approval_policy: settings.approval_policy,
@@ -2168,7 +2210,7 @@ impl<C: Connector> Chat<C> {
         } else {
             ui.app().snapshot().settings.cwd.clone()
         };
-        let picker = Picker::new(sessions, cwd, self.home.clone());
+        let picker = Picker::for_kind(ui.app().snapshot().kind(), sessions, cwd, self.home.clone());
         let dir = ui.app().tab_dir();
         let tab = (tab, dir.as_str());
         let id = match pick(
@@ -2185,7 +2227,7 @@ impl<C: Connector> Chat<C> {
             Pick::Exit => return Ok(ControlFlow::Break(())),
             _ => return Ok(ControlFlow::Continue(None)),
         };
-        let cwd = resume_cwd(&self.client, &id).await?;
+        let (_, cwd) = resume_location(&self.client, &id).await?;
         let Some(opening) = trust::in_ui(&self.client, &cwd, ui, input, shutdown).await else {
             return Ok(ControlFlow::Continue(None));
         };

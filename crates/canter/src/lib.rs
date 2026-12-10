@@ -36,6 +36,7 @@ Usage:
                               resume a session; without an id, pick from a list
   canter [options] -c, --continue
                               resume the latest session in the current directory
+  canter chat [options] [prompt]  start a chat without choosing a project folder
   canter serve               run the server in the foreground
   canter serve --replace     replace it in the background and exit when ready
   canter service install     start once at login; save this terminal's PATH
@@ -108,6 +109,7 @@ pub enum Command {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ChatArgs {
+    pub chat: bool,
     /// Absolute directory on the selected server.
     pub cwd: Option<String>,
     pub close_on_exit: bool,
@@ -275,6 +277,7 @@ fn parse_words(args: Vec<String>) -> Result<Command, String> {
     let mut chat = ChatArgs::default();
     let mut words = Vec::new();
     let mut args = args.into_iter().peekable();
+    chat.chat = args.next_if(|arg| arg == "chat").is_some();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--" => words.extend(args.by_ref()),
@@ -473,7 +476,11 @@ pub async fn usage(context: Context) -> Result<String, String> {
 /// Finds the server, starting one in the background when none runs, and
 /// says which session to open.
 pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerConnector>, String> {
-    let cwd = context.session_cwd(&args)?;
+    let cwd = if args.chat {
+        String::new()
+    } else {
+        context.session_cwd(&args)?
+    };
     if context.server.is_some() && args.session_file.is_some() {
         return Err("--session-file is only available on the local server".into());
     }
@@ -543,6 +550,11 @@ pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerCo
             remote_cwd: args.cwd,
             state_dir: context.state_dir,
             sandbox_disabled: args.yolo,
+        },
+        kind: if args.chat {
+            canter_protocol::SessionKind::Chat
+        } else {
+            canter_protocol::SessionKind::Code
         },
         open,
         home,
