@@ -60,6 +60,17 @@ pub(crate) fn chat() -> Segment {
     }
 }
 
+pub(crate) fn chat_environment(opened: DateTime<FixedOffset>) -> Segment {
+    Segment {
+        kind: SegmentKind::Environment,
+        path: None,
+        text: format!(
+            "Session opened: {}. The current date may be later.",
+            opened.format("%Y-%m-%d (%A), local time zone UTC%:z")
+        ),
+    }
+}
+
 pub(crate) fn core(tools: &[ToolDefinition]) -> String {
     let names: Vec<&str> = tools.iter().map(|tool| tool.name.as_str()).collect();
     let has = |name: &str| names.contains(&name);

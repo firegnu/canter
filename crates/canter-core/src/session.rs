@@ -341,7 +341,14 @@ impl State {
         self.define_tools(tools);
         let scratch = tools.scratch_directory();
         let (mut segments, warnings, skills) = if self.is_chat() {
-            (vec![crate::prompt::chat()], Vec::new(), Vec::new())
+            (
+                vec![
+                    crate::prompt::chat(),
+                    crate::prompt::chat_environment(chrono::Local::now().fixed_offset()),
+                ],
+                Vec::new(),
+                Vec::new(),
+            )
         } else {
             crate::context::prefix(
                 self.journal.snapshot.settings.cwd.clone(),

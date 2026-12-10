@@ -250,6 +250,11 @@ async fn chat_session_limits_prompt_hooks_tools_and_file_access() {
         };
         assert!(text.contains(include_str!("../../canter-core/src/prompt/chat.txt").trim_end()));
         assert!(text.contains("Existing memory marker"));
+        assert!(
+            text.contains("Session opened: "),
+            "chat prompt carries the opening date"
+        );
+        assert!(!text.contains("Working directory:"));
         for excluded in [
             "global instruction marker",
             "Project memories:",
