@@ -112,6 +112,9 @@ pub mod routes {
     pub const SCHEDULE_RESUME: &str = "/v1/schedules/{id}/resume";
     pub const SCHEDULE_RUN: &str = "/v1/schedules/{id}/run";
     pub const SCHEDULE_TASK_RUNS: &str = "/v1/schedules/{id}/runs";
+    pub const SCHEDULE_EVENTS: &str = "/v1/scheduleEvents";
+    pub const SCHEDULE_RUN_READ: &str = "/v1/scheduleRuns/{id}/read";
+    pub const SCHEDULE_RUNS_READ: &str = "/v1/scheduleRuns/read";
     pub const SCHEDULE_RUNS: &str = "/v1/scheduleRuns";
 }
 

@@ -335,6 +335,32 @@ async fn schedule_cli_local_and_remote_main_paths() {
     assert!(runs_out.contains("completed"), "{runs_out}");
     assert!(runs_out.contains("$0.20"), "{runs_out}");
 
+    assert!(runs_out.contains("[unread]"), "{runs_out}");
+    let unread = server
+        .run_cli(
+            &["schedule", "runs", "--unread", &id],
+            &state,
+            &project,
+            None,
+        )
+        .await;
+    assert!(unread.status.success(), "{}", stderr_str(&unread));
+    let run_id = stdout_str(&run)
+        .split_whitespace()
+        .nth(3)
+        .unwrap()
+        .to_owned();
+    assert!(stdout_str(&unread).contains(&run_id));
+    let read = server
+        .run_cli(&["schedule", "read", &run_id], &state, &project, None)
+        .await;
+    assert!(read.status.success(), "{}", stderr_str(&read));
+    let unread = server
+        .run_cli(&["schedule", "runs", "--unread"], &state, &project, None)
+        .await;
+    assert!(unread.status.success());
+    assert!(!stdout_str(&unread).contains(&run_id));
+
     // --- Remote (`--server`) path ---
     // Issue a remote token on the server, and configure a separate client CANTER_HOME.
     let token_out = server
@@ -368,6 +394,40 @@ async fn schedule_cli_local_and_remote_main_paths() {
         "stderr: {}",
         stderr_str(&add_remote)
     );
+
+    let http = reqwest::Client::new();
+    use eventsource_stream::Eventsource;
+    use futures_util::StreamExt;
+    let response = http
+        .get(format!("{url}/v1/scheduleEvents"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    let mut stream = response
+        .error_for_status()
+        .unwrap()
+        .bytes_stream()
+        .eventsource();
+    let first = tokio::time::timeout(Duration::from_secs(5), stream.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&first.data).unwrap()["type"],
+        "snapshot"
+    );
+    drop(stream);
+    let read = server
+        .run_cli(
+            &["--server", "box", "schedule", "read", "--all"],
+            &client_state,
+            &project,
+            None,
+        )
+        .await;
+    assert!(read.status.success(), "{}", stderr_str(&read));
 
     let remote_add = server
         .run_cli(
@@ -728,15 +788,71 @@ async fn tui_schedule_form_and_manager_end_to_end() {
     .expect("timed out waiting for scheduled run to reach completed state");
     send_key(KeyCode::Esc);
     tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_for(&backend_buf, "1 new scheduled result").await;
     type_text("/schedules");
     send_key(KeyCode::Enter);
     let runs_screen = wait_for(&backend_buf, "$0.20").await;
     assert!(runs_screen.contains("completed"), "{runs_screen}");
+    assert!(runs_screen.contains("[unread]"), "{runs_screen}");
     tokio::time::sleep(Duration::from_millis(ANSWER_GUARD_MS as u64 + 50)).await;
     // Move selection from task 0 to run 0 and press Enter -> opens scheduled session!
     send_key(KeyCode::Down);
     send_key(KeyCode::Enter);
     wait_for(&backend_buf, "Scheduled reply.").await;
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !api_client.schedule_runs(None, None).await.unwrap().data[0].read {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("showing the result should mark it read");
+
+    // Open a second run while waiting for approval. Its later result is read
+    // on the already visible session, without another open or resume.
+    let schedule_id = api_client.list_schedules().await.unwrap().data[0]
+        .id
+        .clone();
+    model.replies.lock().unwrap().extend([
+        json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"report","type":"function",
+                "function":{"name":"shell","arguments":"{\"command\":\"printf ok > report.txt\"}"}}]},
+                "finish_reason":"tool_calls"}]}),
+        json!({"choices":[{"index":0,"delta":{"content":"{\"decision\":\"ask\",\"reason\":\"User confirmation required\"}"},"finish_reason":"stop"}]}),
+    ]);
+    type_text("/schedules");
+    send_key(KeyCode::Enter);
+    wait_for(&backend_buf, "Schedules · 1 task").await;
+    let run = api_client.run_schedule(&schedule_id).await.unwrap().run;
+    wait_for(&backend_buf, "1 scheduled run waiting for approval").await;
+    wait_for(&backend_buf, "waiting approval").await;
+    tokio::time::sleep(Duration::from_millis(ANSWER_GUARD_MS as u64 + 50)).await;
+    send_key(KeyCode::Down);
+    send_key(KeyCode::Enter);
+    wait_for(&backend_buf, "report.txt").await;
+    let sid = run.session_id.unwrap();
+    let snap = api_client.read_session(&sid).await.unwrap();
+    keys.send(TermEvent::FocusLost);
+    let answer =
+        serde_json::from_value(json!({"decision":"decline","clientName":"observer"})).unwrap();
+    api_client
+        .resolve(&sid, &snap.session.pending_requests[0].id, &answer)
+        .await
+        .unwrap();
+    wait_for(&backend_buf, "1 new scheduled result").await;
+    assert!(!api_client.schedule_runs(None, None).await.unwrap().data[0].read);
+    keys.send(TermEvent::FocusGained);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let result = api_client.schedule_runs(None, None).await.unwrap();
+            let item = result.data.iter().find(|r| r.id == run.id).unwrap();
+            if item.status == canter_protocol::ScheduleRunStatus::Completed && item.read {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the foreground result should become read");
 
     // Quit cleanly.
     keys.send(TermEvent::Key(KeyEvent::new(

@@ -145,6 +145,9 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         ScheduleDeleteResponse,
         ScheduleRunResponse,
         ScheduleRunsParams,
+        ScheduleInboxCounts,
+        ScheduleEvent,
+        ScheduleEventKind,
         ScheduleRunListResponse,
     );
     let schema = serde_json::json!({

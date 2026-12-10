@@ -21,7 +21,8 @@ Usage:
   canter [--server <name>] schedule resume <id>
   canter [--server <name>] schedule rm <id>
   canter [--server <name>] schedule run <id>
-  canter [--server <name>] schedule runs [<id>] [--limit <n>]
+  canter [--server <name>] schedule runs [<schedule-id>] [--limit <n>] [--unread]
+  canter [--server <name>] schedule read <run-id> | --all
 
 Add / edit options:
   --cwd <path>          Working directory on the server (required for --server;
@@ -60,7 +61,11 @@ pub enum Command {
     Run {
         id: String,
     },
+    Read {
+        run_id: Option<String>,
+    },
     Runs {
+        unread: bool,
         id: Option<String>,
         limit: Option<usize>,
     },
@@ -116,9 +121,13 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             parse_single_id("rm", &args[1..], |id| Command::Remove { id })
         }
         "run" => parse_single_id("run", &args[1..], |id| Command::Run { id }),
+        "read" => match &args[1..] {
+            [flag] if flag == "--all" => Ok(Command::Read { run_id: None }),
+            _ => parse_single_id("read", &args[1..], |id| Command::Read { run_id: Some(id) }),
+        },
         "runs" => parse_runs(&args[1..]),
         other => Err(format!(
-            "unknown schedule subcommand '{other}'; use add, list, edit, pause, resume, rm, run, or runs"
+            "unknown schedule subcommand '{other}'; use add, list, edit, pause, resume, rm, run, runs, or read"
         )),
     }
 }
@@ -289,9 +298,11 @@ fn parse_runs(args: &[String]) -> Result<Command, String> {
     }
     let mut id = None;
     let mut limit = None;
+    let mut unread = false;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--unread" => unread = true,
             "--limit" => {
                 let value = next_value(&mut iter, "--limit")?;
                 let parsed: usize = value
@@ -306,13 +317,16 @@ fn parse_runs(args: &[String]) -> Result<Command, String> {
             }
             positional => {
                 if id.is_some() {
-                    return Err("usage: canter schedule runs [<id>] [--limit <n>]".into());
+                    return Err(
+                        "usage: canter schedule runs [<schedule-id>] [--limit <n>] [--unread]"
+                            .into(),
+                    );
                 }
                 id = Some(positional.to_string());
             }
         }
     }
-    Ok(Command::Runs { id, limit })
+    Ok(Command::Runs { id, limit, unread })
 }
 
 fn next_value(iter: &mut std::slice::Iter<'_, String>, flag: &str) -> Result<String, String> {
@@ -502,6 +516,10 @@ fn format_run_line(run: &ScheduleRun, timezone: &str) -> String {
         format_trigger(run.trigger),
         format_status(run.status)
     );
+    if !run.read {
+        line.push_str(" [unread]");
+    }
+    line.push_str(&format!(" · run {}", run.id));
     if let Some(reason) = &run.reason {
         line.push_str(&format!("\n  {reason}"));
     }
@@ -714,13 +732,32 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                 run.id, run.schedule_id, run.schedule_name
             ))
         }
-        Command::Runs { id, limit } => {
+        Command::Read { run_id } => {
+            client
+                .require_schedule_inbox()
+                .await
+                .map_err(|e| e.to_string())?;
+            let counts = client
+                .mark_schedule_read(run_id.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(format!(
+                "Marked as read. Unread results: {}.\n",
+                counts.unread_count
+            ))
+        }
+        Command::Runs { id, limit, unread } => {
             let response = client
-                .schedule_runs(id.as_deref(), limit)
+                .filtered_schedule_runs(id.as_deref(), limit, unread)
                 .await
                 .map_err(|error| error.to_string())?;
             if response.data.is_empty() {
-                return Ok("No schedule runs recorded.\n".into());
+                return Ok(if unread {
+                    "No unread scheduled results.\n"
+                } else {
+                    "No schedule runs recorded.\n"
+                }
+                .into());
             }
             let (sample_ms, sample_offset) = response
                 .data
@@ -866,6 +903,7 @@ mod tests {
             schedule_name: "Morning check".into(),
             trigger: ScheduleTrigger::Scheduled,
             status: ScheduleRunStatus::Completed,
+            read: true,
             scheduled_at: fixed_ms,
             started_at: Some(fixed_ms),
             utc_offset_seconds: Some(8 * 3600),

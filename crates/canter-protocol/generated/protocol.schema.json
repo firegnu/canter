@@ -9205,6 +9205,11 @@
         "status": {
           "$ref": "#/$defs/ScheduleRunStatus"
         },
+        "read": {
+          "type": "boolean",
+          "description": "Older servers and persisted histories predate the inbox.",
+          "default": true
+        },
         "scheduledAt": {
           "type": "integer",
           "format": "int64",
@@ -9470,6 +9475,10 @@
     "ScheduleRunsParams": {
       "type": "object",
       "properties": {
+        "unread": {
+          "type": "boolean",
+          "description": "Return only unread results, with counts before filtering and limiting."
+        },
         "scheduleId": {
           "type": [
             "string",
@@ -9486,6 +9495,176 @@
         }
       }
     },
+    "ScheduleInboxCounts": {
+      "type": "object",
+      "properties": {
+        "unreadCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        },
+        "waitingApprovalCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "description": "Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read."
+    },
+    "ScheduleEvent": {
+      "type": "object",
+      "properties": {
+        "unreadCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        },
+        "waitingApprovalCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "description": "Live data from GET /v1/scheduleEvents. Each connection starts with a snapshot.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "snapshot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "runChanged"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "scheduleId": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ScheduleRunStatus"
+            },
+            "read": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "runId",
+            "scheduleId",
+            "status",
+            "read"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "allRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
+    "ScheduleEventKind": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "snapshot"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "runChanged"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "scheduleId": {
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/ScheduleRunStatus"
+            },
+            "read": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "runId",
+            "scheduleId",
+            "status",
+            "read"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "allRead"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "unknown"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        }
+      ]
+    },
     "ScheduleRunListResponse": {
       "type": "object",
       "properties": {
@@ -9497,12 +9676,25 @@
           "items": {
             "$ref": "#/$defs/ScheduleRun"
           }
+        },
+        "unreadCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
+        },
+        "waitingApprovalCount": {
+          "type": "integer",
+          "format": "uint",
+          "minimum": 0,
+          "default": 0
         }
       },
       "required": [
         "timezone",
         "data"
-      ]
+      ],
+      "description": "Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read."
     }
   }
 }

@@ -5,6 +5,10 @@ import type { UsageCost } from "./UsageCost";
 
 export type ScheduleRun = { id: string, scheduleId: string, scheduleName: string, trigger: ScheduleTrigger, status: ScheduleRunStatus,
 /**
+ * Older servers and persisted histories predate the inbox.
+ */
+read: boolean,
+/**
  * Intended fire time (Unix ms); equals `started_at` for manual runs.
  */
 scheduledAt: number,

@@ -1391,21 +1391,97 @@ impl Client {
         .await
     }
 
+    pub(crate) async fn supports_schedule_inbox(&self) -> Result<bool, ClientError> {
+        Ok(self
+            .info()
+            .await?
+            .features
+            .unwrap_or_default()
+            .iter()
+            .any(|f| f == "schedulesInbox"))
+    }
+
+    pub async fn require_schedule_inbox(&self) -> Result<(), ClientError> {
+        if self.supports_schedule_inbox().await? {
+            Ok(())
+        } else {
+            Err(ClientError::Protocol(self.upgrade_hint("This server does not support scheduled result notifications; run canter serve --replace and retry")))
+        }
+    }
+
+    pub async fn mark_schedule_read(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<canter_protocol::ScheduleInboxCounts, ClientError> {
+        let url = match run_id {
+            Some(id) => self.url(routes::SCHEDULE_RUN_READ, &[id]),
+            None => self.url(routes::SCHEDULE_RUNS_READ, &[]),
+        };
+        decode(self.http.post(url).send().await?).await
+    }
+
+    pub(crate) async fn schedule_events(&self) -> Result<ScheduleEventStream, ClientError> {
+        let response = self
+            .http
+            .get(self.url(routes::SCHEDULE_EVENTS, &[]))
+            .header(ACCEPT, "text/event-stream")
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(server_error(response.status(), &response.bytes().await?));
+        }
+        Ok(ScheduleEventStream {
+            response,
+            parser: SseParser::default(),
+        })
+    }
+
     pub async fn schedule_runs(
         &self,
         schedule_id: Option<&str>,
         limit: Option<usize>,
     ) -> Result<canter_protocol::ScheduleRunListResponse, ClientError> {
-        self.ensure_schedules_feature().await?;
+        self.filtered_schedule_runs(schedule_id, limit, false).await
+    }
+
+    pub async fn filtered_schedule_runs(
+        &self,
+        schedule_id: Option<&str>,
+        limit: Option<usize>,
+        unread: bool,
+    ) -> Result<canter_protocol::ScheduleRunListResponse, ClientError> {
+        if unread {
+            self.require_schedule_inbox().await?;
+        } else {
+            self.ensure_schedules_feature().await?;
+        }
         let mut url = match schedule_id {
             Some(id) => self.url(routes::SCHEDULE_TASK_RUNS, &[id]),
             None => self.url(routes::SCHEDULE_RUNS, &[]),
         };
+        if unread {
+            url.query_pairs_mut().append_pair("unread", "true");
+        }
         if let Some(limit) = limit {
             url.query_pairs_mut()
                 .append_pair("limit", &limit.to_string());
         }
         decode(self.http.get(url).send().await?).await
+    }
+}
+
+pub(crate) struct ScheduleEventStream {
+    response: reqwest::Response,
+    parser: SseParser,
+}
+
+impl ScheduleEventStream {
+    pub(crate) async fn next(
+        &mut self,
+    ) -> Option<Result<canter_protocol::ScheduleEvent, ClientError>> {
+        self.parser
+            .next_json(&mut self.response, "schedule event")
+            .await
     }
 }
 
@@ -1463,19 +1539,7 @@ impl WorkspaceEntriesStream {
 }
 impl BtwStream {
     pub async fn next(&mut self) -> Option<Result<canter_protocol::BtwEvent, ClientError>> {
-        loop {
-            if let Some(data) = self.parser.ready.pop_front() {
-                return Some(
-                    serde_json::from_str(&data)
-                        .map_err(|error| ClientError::Protocol(format!("bad btw event: {error}"))),
-                );
-            }
-            match self.response.chunk().await {
-                Ok(Some(bytes)) => self.parser.feed(&bytes),
-                Ok(None) => return None,
-                Err(error) => return Some(Err(error.into())),
-            }
-        }
+        self.parser.next_json(&mut self.response, "btw event").await
     }
 }
 
@@ -1528,6 +1592,26 @@ struct SseParser {
 }
 
 impl SseParser {
+    async fn next_json<T: DeserializeOwned>(
+        &mut self,
+        response: &mut reqwest::Response,
+        name: &str,
+    ) -> Option<Result<T, ClientError>> {
+        loop {
+            if let Some(data) = self.ready.pop_front() {
+                return Some(
+                    serde_json::from_str(&data)
+                        .map_err(|error| ClientError::Protocol(format!("bad {name}: {error}"))),
+                );
+            }
+            match response.chunk().await {
+                Ok(Some(bytes)) => self.feed(&bytes),
+                Ok(None) => return None,
+                Err(error) => return Some(Err(error.into())),
+            }
+        }
+    }
+
     fn feed(&mut self, bytes: &[u8]) {
         self.buffer.extend_from_slice(bytes);
         let mut start = 0;

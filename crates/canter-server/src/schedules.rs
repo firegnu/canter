@@ -27,12 +27,12 @@ use croner::{
     parser::{CronParser, Seconds, Year},
 };
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 use super::{ApiError, ApiPath, App, body};
 
 const FILE_NAME: &str = "schedules.json";
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 const MAX_STORED_RUNS: usize = 500;
 const DEFAULT_RUNS_LIMIT: usize = 50;
 const TICK_INTERVAL: Duration = Duration::from_secs(1);
@@ -127,6 +127,32 @@ struct Inner {
     loaded: bool,
     last_persisted_tick_ms: Option<i64>,
     data: StoredState,
+    inbox: broadcast::Sender<ScheduleEvent>,
+}
+
+fn run_change(run: &ScheduleRun) -> ScheduleEventKind {
+    ScheduleEventKind::RunChanged {
+        run_id: run.id.clone(),
+        schedule_id: run.schedule_id.clone(),
+        status: run.status,
+        read: run.read,
+    }
+}
+
+impl Inner {
+    // Mutations, counts and subscription snapshots share this lock.
+    fn notify(&self, change: ScheduleEventKind) -> ScheduleInboxCounts {
+        let counts = inbox_counts(self.data.runs.iter());
+        let _ = self.inbox.send(ScheduleEvent { counts, change });
+        counts
+    }
+
+    fn push_run(&mut self, run: ScheduleRun) {
+        let change = run_change(&run);
+        self.data.runs.insert(0, run);
+        trim_runs(&mut self.data.runs);
+        self.notify(change);
+    }
 }
 
 /// Server timezone backed by the host system's timezone database via `jiff`
@@ -302,6 +328,7 @@ impl Scheduler {
                 loaded: false,
                 last_persisted_tick_ms: None,
                 data: StoredState::default(),
+                inbox: broadcast::channel(256).0,
             })),
             write_lock: Arc::new(Mutex::new(())),
         }
@@ -319,7 +346,7 @@ impl Scheduler {
     pub(crate) async fn push_test_runs(&self, runs: Vec<ScheduleRun>) {
         let mut guard = self.state.lock().await;
         for run in runs {
-            push_run(&mut guard.data.runs, run);
+            guard.push_run(run);
         }
     }
 
@@ -403,6 +430,10 @@ impl Scheduler {
         let mut interrupted_sessions = Vec::new();
         {
             let mut guard = self.state.lock().await;
+            let predates_inbox = guard.data.version < SCHEMA_VERSION;
+            if predates_inbox {
+                guard.data.version = SCHEMA_VERSION;
+            }
             for run in &mut guard.data.runs {
                 if matches!(
                     run.status,
@@ -410,6 +441,7 @@ impl Scheduler {
                 ) {
                     interrupted_any = true;
                     run.status = ScheduleRunStatus::Interrupted;
+                    run.read = predates_inbox;
                     run.completed_at = Some(now);
                     if run.reason.is_none() {
                         run.reason = Some("Interrupted: server stopped".into());
@@ -458,6 +490,7 @@ impl Scheduler {
                                 schedule_name: schedule.name.clone(),
                                 trigger: ScheduleTrigger::Scheduled,
                                 status: ScheduleRunStatus::Running,
+                                read: true,
                                 scheduled_at: at,
                                 started_at: Some(now),
                                 utc_offset_seconds: Some(tz.offset_seconds_at(now)),
@@ -501,7 +534,7 @@ impl Scheduler {
                 }
             }
             for run in new_runs {
-                push_run(&mut guard.data.runs, run);
+                guard.push_run(run);
             }
             trim_runs(&mut guard.data.runs);
             let has_data = !guard.data.schedules.is_empty() || !guard.data.runs.is_empty();
@@ -591,6 +624,7 @@ impl Scheduler {
                                     schedule_name: schedule.name.clone(),
                                     trigger: ScheduleTrigger::Scheduled,
                                     status: ScheduleRunStatus::Running,
+                                    read: true,
                                     scheduled_at: at,
                                     started_at: Some(now),
                                     utc_offset_seconds: Some(tz.offset_seconds_at(now)),
@@ -652,6 +686,7 @@ impl Scheduler {
                             schedule_name: schedule.name.clone(),
                             trigger: ScheduleTrigger::Scheduled,
                             status: ScheduleRunStatus::Skipped,
+                            read: true,
                             scheduled_at: due_ms,
                             started_at: None,
                             utc_offset_seconds: Some(tz.offset_seconds_at(due_ms)),
@@ -670,6 +705,7 @@ impl Scheduler {
                             schedule_name: schedule.name.clone(),
                             trigger: ScheduleTrigger::Scheduled,
                             status: ScheduleRunStatus::Running,
+                            read: true,
                             scheduled_at: due_ms,
                             started_at: Some(now),
                             utc_offset_seconds: Some(tz.offset_seconds_at(now)),
@@ -689,7 +725,7 @@ impl Scheduler {
             }
 
             for run in new_runs {
-                push_run(&mut guard.data.runs, run);
+                guard.push_run(run);
             }
             guard.data.last_tick_at = Some(now);
             let has_active = guard.data.schedules.iter().any(|s| !s.paused);
@@ -756,20 +792,26 @@ impl Scheduler {
         let should_persist = {
             let mut guard = self.state.lock().await;
             let has_data = !guard.data.schedules.is_empty() || !guard.data.runs.is_empty();
+            let mut changes = Vec::new();
             for run in &mut guard.data.runs {
                 if matches!(
                     run.status,
                     ScheduleRunStatus::Running | ScheduleRunStatus::WaitingApproval
                 ) {
                     run.status = ScheduleRunStatus::Interrupted;
+                    run.read = false;
                     run.completed_at = Some(now);
                     run.reason = Some("Interrupted: server stopped".into());
+                    changes.push(run_change(run));
                     if let Some((_, cost)) = costs.iter().find(|(id, _)| id == &run.id) {
                         run.cost = Some(cost.clone());
                     }
                 }
             }
             trim_runs(&mut guard.data.runs);
+            for change in changes {
+                guard.notify(change);
+            }
             for schedule in &mut guard.data.schedules {
                 if !schedule.paused && now >= schedule.last_checked_at {
                     schedule.last_checked_at = now;
@@ -827,10 +869,13 @@ impl Scheduler {
                     let mut guard = self.state.lock().await;
                     if let Some(entry) = guard.data.runs.iter_mut().find(|r| r.id == run_id) {
                         entry.status = ScheduleRunStatus::Failed;
+                        entry.read = false;
                         entry.completed_at = Some(now);
                         entry.reason = Some(error.0.message.clone());
+                        let change = run_change(entry);
+                        trim_runs(&mut guard.data.runs);
+                        guard.notify(change);
                     }
-                    trim_runs(&mut guard.data.runs);
                 }
                 let _ = self.persist(app).await;
                 Err(error)
@@ -849,15 +894,22 @@ impl Scheduler {
             let Some(entry) = guard.data.runs.iter_mut().find(|r| r.id == run_id) else {
                 return;
             };
-            let was_terminal = is_terminal(entry.status);
+            let before = entry.status;
             let changed = update(entry);
-            let finished = if changed && !was_terminal && is_terminal(entry.status) {
+            let finished = if changed && !is_terminal(before) && is_terminal(entry.status) {
+                entry.read = false;
                 let schedule_id = entry.schedule_id.clone();
-                trim_runs(&mut guard.data.runs);
                 Some(schedule_id)
             } else {
                 None
             };
+            if before != entry.status {
+                let change = run_change(entry);
+                if finished.is_some() {
+                    trim_runs(&mut guard.data.runs);
+                }
+                guard.notify(change);
+            }
             (changed, finished)
         };
         if changed {
@@ -916,6 +968,7 @@ impl Scheduler {
                 schedule_name: schedule.name.clone(),
                 trigger: ScheduleTrigger::Scheduled,
                 status: ScheduleRunStatus::Running,
+                read: true,
                 scheduled_at: at,
                 started_at: Some(now),
                 utc_offset_seconds: Some(tz.offset_seconds_at(now)),
@@ -930,7 +983,7 @@ impl Scheduler {
             schedule.updated_at = now;
             schedule.last_checked_at = now;
             let cloned = schedule.clone();
-            push_run(&mut guard.data.runs, run.clone());
+            guard.push_run(run.clone());
             guard.data.last_tick_at = Some(now);
             guard.last_persisted_tick_ms = Some(now);
             Some((cloned, run))
@@ -1325,11 +1378,6 @@ fn is_terminal(status: ScheduleRunStatus) -> bool {
     )
 }
 
-fn push_run(runs: &mut Vec<ScheduleRun>, run: ScheduleRun) {
-    runs.insert(0, run);
-    trim_runs(runs);
-}
-
 /// Evicts only finished runs beyond `MAX_STORED_RUNS`; active (`Running` /
 /// `WaitingApproval`) runs are always retained until they finish so overlap
 /// checks and watcher updates can never lose track of them.
@@ -1363,6 +1411,7 @@ fn missed_run(
         schedule_name: schedule.name.clone(),
         trigger: ScheduleTrigger::Scheduled,
         status: ScheduleRunStatus::Missed,
+        read: true,
         scheduled_at: first_ms,
         started_at: None,
         utc_offset_seconds: Some(tz.offset_seconds_at(first_ms)),
@@ -1933,6 +1982,7 @@ pub(super) async fn run_now(
             schedule_name: schedule.name.clone(),
             trigger: ScheduleTrigger::Manual,
             status: ScheduleRunStatus::Running,
+            read: true,
             scheduled_at: now,
             started_at: Some(now),
             utc_offset_seconds: Some(tz.offset_seconds_at(now)),
@@ -1958,7 +2008,7 @@ pub(super) async fn run_now(
                     "this schedule already has a run in progress",
                 ));
             }
-            push_run(&mut guard.data.runs, run.clone());
+            guard.push_run(run.clone());
         }
         app.schedules.persist(&app).await?;
         let launched = app
@@ -1976,7 +2026,13 @@ pub(super) async fn runs(
     params: Result<Query<ScheduleRunsParams>, QueryRejection>,
 ) -> Result<Json<ScheduleRunListResponse>, ApiError> {
     let Query(params) = params.map_err(|_| ApiError::invalid())?;
-    list_runs(&app, params.schedule_id.as_deref(), params.limit).await
+    list_runs(
+        &app,
+        params.schedule_id.as_deref(),
+        params.limit,
+        params.unread,
+    )
+    .await
 }
 
 pub(super) async fn task_runs(
@@ -1985,24 +2041,28 @@ pub(super) async fn task_runs(
     params: Result<Query<ScheduleRunsParams>, QueryRejection>,
 ) -> Result<Json<ScheduleRunListResponse>, ApiError> {
     let Query(params) = params.map_err(|_| ApiError::invalid())?;
-    list_runs(&app, Some(&id), params.limit).await
+    list_runs(&app, Some(&id), params.limit, params.unread).await
 }
 
 async fn list_runs(
     app: &Arc<App>,
     schedule_id: Option<&str>,
     limit: Option<usize>,
+    unread: bool,
 ) -> Result<Json<ScheduleRunListResponse>, ApiError> {
     app.schedules.ensure_loaded(&app.home).await?;
     let limit = limit.unwrap_or(DEFAULT_RUNS_LIMIT).min(MAX_STORED_RUNS);
     let now = app.schedules.now_ms();
     let tz = app.schedules.timezone();
     let guard = app.schedules.state.lock().await;
-    let data: Vec<ScheduleRun> = guard
+    let runs = guard
         .data
         .runs
         .iter()
-        .filter(|run| schedule_id.is_none_or(|id| run.schedule_id == id))
+        .filter(|run| schedule_id.is_none_or(|id| run.schedule_id == id));
+    let counts = inbox_counts(runs.clone());
+    let data: Vec<_> = runs
+        .filter(|run| !unread || !run.read)
         .take(limit)
         .cloned()
         .map(|mut run| {
@@ -2018,7 +2078,100 @@ async fn list_runs(
         .map(|run| run.started_at.unwrap_or(run.scheduled_at))
         .unwrap_or(now);
     Ok(Json(ScheduleRunListResponse {
+        counts,
         timezone: tz.name_at(ref_ms),
         data,
     }))
+}
+
+fn inbox_counts<'a>(runs: impl Iterator<Item = &'a ScheduleRun>) -> ScheduleInboxCounts {
+    let mut counts = ScheduleInboxCounts::default();
+    for run in runs {
+        counts.unread_count += usize::from(!run.read);
+        counts.waiting_approval_count +=
+            usize::from(run.status == ScheduleRunStatus::WaitingApproval);
+    }
+    counts
+}
+
+pub(super) async fn read_run(
+    State(app): State<Arc<App>>,
+    ApiPath(id): ApiPath<String>,
+) -> Result<Json<ScheduleInboxCounts>, ApiError> {
+    mark_read(&app, Some(&id)).await
+}
+
+pub(super) async fn read_all_runs(
+    State(app): State<Arc<App>>,
+) -> Result<Json<ScheduleInboxCounts>, ApiError> {
+    mark_read(&app, None).await
+}
+
+async fn mark_read(
+    app: &Arc<App>,
+    id: Option<&str>,
+) -> Result<Json<ScheduleInboxCounts>, ApiError> {
+    app.schedules.ensure_loaded(&app.home).await?;
+    let counts = {
+        let mut guard = app.schedules.state.lock().await;
+        let change = if let Some(id) = id {
+            let run = guard
+                .data
+                .runs
+                .iter_mut()
+                .find(|r| r.id == id)
+                .ok_or_else(|| {
+                    ApiError::new(ErrorCode::ScheduleNotFound, "schedule run not found")
+                })?;
+            run.read = true;
+            run_change(run)
+        } else {
+            for run in &mut guard.data.runs {
+                run.read = true;
+            }
+            ScheduleEventKind::AllRead
+        };
+        guard.notify(change)
+    };
+    app.schedules.persist(app).await?;
+    Ok(Json(counts))
+}
+
+pub(super) async fn events(
+    State(app): State<Arc<App>>,
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::{
+        IntoResponse, Sse,
+        sse::{Event, KeepAlive},
+    };
+    use std::convert::Infallible;
+
+    app.schedules.ensure_loaded(&app.home).await?;
+    let (mut receiver, first) = {
+        let guard = app.schedules.state.lock().await;
+        (
+            guard.inbox.subscribe(),
+            ScheduleEvent {
+                counts: inbox_counts(guard.data.runs.iter()),
+                change: ScheduleEventKind::Snapshot,
+            },
+        )
+    };
+    let stream = async_stream::stream! {
+        let mut next = first;
+        loop {
+            yield Ok::<_, Infallible>(Event::default().json_data(next).expect("schedule event"));
+            tokio::select! {
+                _ = app.stopped.cancelled() => break,
+                event = receiver.recv() => match event {
+                    Ok(event) => next = event,
+                    // Reconnect for a fresh snapshot when a slow client falls behind.
+                    Err(_) => break,
+                }
+            }
+        }
+    };
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default().text("heartbeat"))
+        .into_response())
 }

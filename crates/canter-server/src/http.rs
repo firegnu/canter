@@ -462,6 +462,9 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::SCHEDULE_RESUME, post(schedules::resume))
         .route(routes::SCHEDULE_RUN, post(schedules::run_now))
         .route(routes::SCHEDULE_TASK_RUNS, get(schedules::task_runs))
+        .route(routes::SCHEDULE_EVENTS, get(schedules::events))
+        .route(routes::SCHEDULE_RUN_READ, post(schedules::read_run))
+        .route(routes::SCHEDULE_RUNS_READ, post(schedules::read_all_runs))
         .route(routes::SCHEDULE_RUNS, get(schedules::runs))
         .fallback(|| async { ApiError::invalid() })
         .method_not_allowed_fallback(|| async { ApiError::invalid() })
@@ -600,6 +603,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         features: Some(vec![
             "schedules".into(),
             "scheduleOnce".into(),
+            "schedulesInbox".into(),
             "autoReview".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),

@@ -984,6 +984,16 @@ impl View {
         }
     }
 
+    pub fn replace_runs(&mut self, runs: ScheduleRunListResponse) {
+        if let Some(selected) = self.selected_run()
+            && let Some(index) = runs.data.iter().position(|run| run.id == selected.id)
+        {
+            self.selected = self.schedules.data.len() + index;
+        }
+        self.runs = runs;
+        self.clamp_selection();
+    }
+
     pub fn entries(&self) -> Vec<Entry> {
         let mut out = Vec::with_capacity(self.schedules.data.len() + self.runs.data.len());
         for i in 0..self.schedules.data.len() {
@@ -1181,6 +1191,7 @@ impl View {
                     ""
                 };
                 let (status_text, status_style) = run_status_display(run.status);
+                let unread = if run.read { "" } else { "[unread] " };
                 let cost_text = run
                     .cost
                     .as_ref()
@@ -1193,7 +1204,7 @@ impl View {
                 };
                 body.push(Part::Line(vec![
                     Span::styled(
-                        format!("{marker}{when}  {}", clean(&run.schedule_name)),
+                        format!("{marker}{unread}{when}  {}", clean(&run.schedule_name)),
                         lead_style,
                     ),
                     Span::styled(format!("{trigger} · "), theme::secondary()),
@@ -1595,6 +1606,26 @@ fn mode_short(mode: PermissionMode) -> &'static str {
         PermissionMode::AllowAll => "allow-all",
         PermissionMode::Unknown => "unknown",
     }
+}
+
+pub(crate) fn inbox_line(
+    counts: canter_protocol::ScheduleInboxCounts,
+) -> Option<ratatui::text::Line<'static>> {
+    let mut labels = Vec::new();
+    let unread = counts.unread_count;
+    if unread > 0 {
+        let suffix = if unread == 1 { "" } else { "s" };
+        labels.push(format!("{unread} new scheduled result{suffix}"));
+    }
+    let waiting = counts.waiting_approval_count;
+    if waiting > 0 {
+        let suffix = if waiting == 1 { "" } else { "s" };
+        labels.push(format!(
+            "{waiting} scheduled run{suffix} waiting for approval"
+        ));
+    }
+    (!labels.is_empty())
+        .then(|| ratatui::text::Line::styled(format!(" {}", labels.join(" · ")), theme::accent()))
 }
 
 fn run_status_display(status: ScheduleRunStatus) -> (&'static str, Style) {
