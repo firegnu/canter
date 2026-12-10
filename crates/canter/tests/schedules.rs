@@ -709,6 +709,7 @@ async fn tui_schedule_form_and_manager_end_to_end() {
         terminal,
         input,
         Launch {
+            kind: canter_protocol::SessionKind::Code,
             session_file: None,
             connected: Connected {
                 client: Client::new(&socket).unwrap(),

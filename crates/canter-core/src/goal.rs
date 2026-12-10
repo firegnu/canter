@@ -267,6 +267,7 @@ impl Session {
             let done = {
                 let mut state = session.shared.state.lock().await;
                 state.available()?;
+            state.require_code()?;
                 let goal = state.journal.snapshot.goal.as_ref().ok_or_else(|| CoreError::new(ErrorCode::Conflict, "no goal is set"))?;
                 match action.as_str() {
                     "pause" | "clear" => {
@@ -328,6 +329,7 @@ impl Session {
             }
             let mut state = session.shared.state.lock().await;
             state.available()?;
+            state.require_code()?;
             if state
                 .journal
                 .snapshot

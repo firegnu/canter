@@ -12,6 +12,7 @@ use std::{
 };
 
 pub struct ForkSnapshot {
+    pub kind: SessionKind,
     pub settings: SessionSettings,
     events: Vec<(EventPayload, i64)>,
     history: Vec<HistoryEntry>,
@@ -60,6 +61,13 @@ impl ForkSnapshot {
             .first()
             .ok_or_else(|| CoreError::new(ErrorCode::SessionNotFound, "session not found"))?;
         let created_at = first.timestamp;
+        let kind = events
+            .iter()
+            .find_map(|event| match event.payload {
+                EventPayload::SessionKind { kind } => Some(kind),
+                _ => None,
+            })
+            .unwrap_or_default();
         let settings = events
             .iter()
             .rev()
@@ -211,6 +219,7 @@ impl ForkSnapshot {
         }
         prepared_images.retain(|_, prepared| images.contains_key(prepared));
         Ok(Self {
+            kind,
             settings,
             events: copied,
             history,
@@ -238,7 +247,14 @@ impl ForkSnapshot {
             let saved_store = store.clone();
             let saved_id = id.clone();
             tokio::task::spawn_blocking(move || {
-                let mut writer = saved_store.create(&saved_id, self.settings, self.created_at)?;
+                let mut writer = match self.kind {
+                    SessionKind::Chat => {
+                        saved_store.create_chat(&saved_id, self.settings, self.created_at)?
+                    }
+                    SessionKind::Code => {
+                        saved_store.create(&saved_id, self.settings, self.created_at)?
+                    }
+                };
                 let result = (|| {
                     writer.append_batch(self.events)?;
                     for entry in self.history {

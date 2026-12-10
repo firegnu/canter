@@ -40,21 +40,32 @@ pub(crate) struct SessionGuard {
 }
 
 impl SessionLocks {
+    fn entry(&self, id: &str) -> Arc<Entry> {
+        let mut entries = self.entries.lock().unwrap();
+        if let Some(entry) = entries.get(id).and_then(Weak::upgrade) {
+            entry
+        } else {
+            let entry = Arc::new(Entry {
+                id: id.into(),
+                entries: Arc::downgrade(&self.entries),
+                lock: Arc::new(AsyncMutex::new(())),
+            });
+            entries.insert(id.into(), Arc::downgrade(&entry));
+            entry
+        }
+    }
+
+    pub(crate) fn try_lock(&self, id: &str) -> Option<Arc<SessionGuard>> {
+        let entry = self.entry(id);
+        let guard = entry.lock.clone().try_lock_owned().ok()?;
+        Some(Arc::new(SessionGuard {
+            _lock: guard,
+            _entry: entry,
+        }))
+    }
+
     pub(crate) async fn lock(&self, id: &str) -> Arc<SessionGuard> {
-        let entry = {
-            let mut entries = self.entries.lock().unwrap();
-            if let Some(entry) = entries.get(id).and_then(Weak::upgrade) {
-                entry
-            } else {
-                let entry = Arc::new(Entry {
-                    id: id.into(),
-                    entries: Arc::downgrade(&self.entries),
-                    lock: Arc::new(AsyncMutex::new(())),
-                });
-                entries.insert(id.into(), Arc::downgrade(&entry));
-                entry
-            }
-        };
+        let entry = self.entry(id);
         let guard = entry.lock.clone().lock_owned().await;
         Arc::new(SessionGuard {
             _lock: guard,

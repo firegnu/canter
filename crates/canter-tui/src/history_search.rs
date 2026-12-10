@@ -80,6 +80,8 @@ impl HistorySearch {
         let count = matches.len();
         let scope = if self.all {
             "all directories"
+        } else if cwd.is_empty() {
+            "chats"
         } else {
             "this directory"
         };
@@ -105,9 +107,9 @@ impl HistorySearch {
         rows
     }
 
-    pub fn hint(&self) -> Line<'static> {
+    pub fn hint(&self, chat: bool) -> Line<'static> {
         let scope = if self.all {
-            "this directory"
+            if chat { "chats" } else { "this directory" }
         } else {
             "all directories"
         };

@@ -252,7 +252,7 @@ async fn run_inner(
                 restricted_mode: false,
                 tags: args.tags,
                 additional_directories: args.additional_directories,
-                cwd,
+                workspace: canter_protocol::CreateWorkspace::code(cwd),
                 env: Some(context.env.clone()),
                 model: args.model.unwrap_or_default(),
                 reasoning_effort: None,

@@ -17,6 +17,7 @@ import type { RequestPurpose } from "./RequestPurpose";
 import type { RequestSettings } from "./RequestSettings";
 import type { SessionCloseReason } from "./SessionCloseReason";
 import type { SessionGoal } from "./SessionGoal";
+import type { SessionKind } from "./SessionKind";
 import type { SessionParent } from "./SessionParent";
 import type { SessionSchedule } from "./SessionSchedule";
 import type { SessionSettings } from "./SessionSettings";
@@ -24,7 +25,7 @@ import type { SessionStatus } from "./SessionStatus";
 import type { TokenUsage } from "./TokenUsage";
 import type { Turn } from "./Turn";
 
-export type EventPayload = { "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.parent", parent: SessionParent, } | { "type": "session.scheduled", schedule: SessionSchedule, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
+export type EventPayload = { "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.kind", kind: SessionKind, } | { "type": "session.parent", parent: SessionParent, } | { "type": "session.scheduled", schedule: SessionSchedule, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
 /**
  * Summary request shape: `prefix` or `transcript`; absent in older events.
  */

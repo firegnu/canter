@@ -116,7 +116,7 @@ impl Sandbox {
     pub(crate) fn listing(&self) -> (Vec<PathBuf>, &[PathBuf], &[PathBuf]) {
         let mut writable: Vec<PathBuf> = self.scratch.path().into_iter().collect();
         if let Some(roots) = self.memory_roots() {
-            writable.extend([roots.global, roots.project]);
+            writable.extend(roots.layers().map(|(_, path)| path.clone()));
         }
         writable.extend([self.cargo.clone(), self.npm.clone()]);
         (writable, &self.listed_readonly, &self.listed_unreadable)

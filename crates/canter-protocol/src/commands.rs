@@ -538,7 +538,69 @@ pub struct RunningTurn {
     pub activity: String,
 }
 
-/// POST /v1/sessions. Do not log this body: env may contain credentials.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatKind {
+    Chat,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum CodeKind {
+    Code,
+}
+
+fn code_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CodeKind>, D::Error> {
+    CodeKind::deserialize(deserializer).map(Some)
+}
+
+/// Code (the default) requires cwd. Chat ignores cwd and opens a server-owned directory.
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(untagged, expecting = "session kind chat or code (code requires cwd)")]
+pub enum CreateWorkspace {
+    Chat {
+        kind: ChatKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        cwd: Option<String>,
+    },
+    Code {
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "code_kind"
+        )]
+        #[schemars(with = "CodeKind")]
+        #[ts(optional)]
+        kind: Option<CodeKind>,
+        cwd: String,
+    },
+}
+
+impl CreateWorkspace {
+    pub fn code(cwd: String) -> Self {
+        Self::Code { kind: None, cwd }
+    }
+
+    pub fn for_kind(kind: crate::SessionKind, cwd: String) -> Self {
+        match kind {
+            crate::SessionKind::Code => Self::code(cwd),
+            crate::SessionKind::Chat => Self::chat(),
+        }
+    }
+
+    pub fn chat() -> Self {
+        Self::Chat {
+            kind: ChatKind::Chat,
+            cwd: None,
+        }
+    }
+}
+
+/// POST /v1/sessions. Code (the default) requires cwd. Chat ignores cwd and uses a server-owned directory.
+/// Do not log this body: env may contain credentials.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(optional_fields = nullable)]
@@ -557,7 +619,8 @@ pub struct SessionCreateParams {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional = nullable)]
     pub additional_directories: Vec<String>,
-    pub cwd: String,
+    #[serde(flatten)]
+    pub workspace: CreateWorkspace,
     /// Omitted uses the server's default session environment; an empty map stays empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

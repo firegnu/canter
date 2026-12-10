@@ -333,6 +333,7 @@ pub(crate) fn builtins() -> Vec<AgentRole> {
 impl Session {
     pub async fn roles(&self) -> Result<AgentRoleListResponse, CoreError> {
         let state = self.shared.state.lock().await;
+        state.require_code()?;
         let runtime = self.shared.runtime();
         let options = if state.active.is_some() {
             runtime.options.clone()
@@ -364,7 +365,7 @@ impl crate::session::State {
         options: &CoreOptions,
         tools: &Tools,
     ) -> Result<(), CoreError> {
-        if self.journal.snapshot.parent.is_some() {
+        if self.is_chat() || self.journal.snapshot.parent.is_some() {
             return Ok(());
         }
         let roles = load(options, tools).await?;

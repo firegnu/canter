@@ -568,6 +568,7 @@ impl Session {
                 ));
             }
             let mut state = parent.shared.state.lock().await;
+            state.require_code()?;
             state.available()?;
             if state.active.as_ref().is_some_and(|active| active.cancel.is_cancelled())
                 || state.goal_summary.is_some()

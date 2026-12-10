@@ -148,6 +148,7 @@ pub fn apply_event_mut(snapshot: &mut SessionSnapshot, event: &Event) -> Result<
                 .agent_requests
                 .retain(|old| &old.agent_id != agent_id || &old.request.id != request_id);
         }
+        EventPayload::SessionKind { kind } => snapshot.kind = Some(*kind),
         EventPayload::SessionParent { parent } => {
             snapshot.parent = Some(parent.clone());
             snapshot.agent = Some(crate::AgentState {

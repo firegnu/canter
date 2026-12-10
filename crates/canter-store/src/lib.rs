@@ -143,6 +143,24 @@ impl Store {
         self.create_with_sync(id, settings, timestamp, |path| File::open(path)?.sync_all())
     }
 
+    /// Publish the immutable chat marker with the initial settings.
+    pub fn create_chat(
+        &self,
+        id: &str,
+        settings: SessionSettings,
+        timestamp: i64,
+    ) -> Result<SessionWriter, StoreError> {
+        self.create_inner(
+            id,
+            settings,
+            Some(EventPayload::SessionKind {
+                kind: canter_protocol::SessionKind::Chat,
+            }),
+            timestamp,
+            |path| File::open(path)?.sync_all(),
+        )
+    }
+
     /// Publish the parent marker together with the initial settings, so a child
     /// can never appear transiently in the ordinary session list.
     pub fn create_child(
@@ -152,9 +170,13 @@ impl Store {
         parent: canter_protocol::SessionParent,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, Some(parent), None, timestamp, |path| {
-            File::open(path)?.sync_all()
-        })
+        self.create_inner(
+            id,
+            settings,
+            Some(EventPayload::SessionParent { parent }),
+            timestamp,
+            |path| File::open(path)?.sync_all(),
+        )
     }
 
     /// Publish the schedule origin marker together with initial settings.
@@ -165,9 +187,13 @@ impl Store {
         schedule: canter_protocol::SessionSchedule,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, None, Some(schedule), timestamp, |path| {
-            File::open(path)?.sync_all()
-        })
+        self.create_inner(
+            id,
+            settings,
+            Some(EventPayload::SessionScheduled { schedule }),
+            timestamp,
+            |path| File::open(path)?.sync_all(),
+        )
     }
 
     fn create_with_sync(
@@ -177,15 +203,14 @@ impl Store {
         timestamp: i64,
         sync: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, None, None, timestamp, sync)
+        self.create_inner(id, settings, None, timestamp, sync)
     }
 
     fn create_inner(
         &self,
         id: &str,
         settings: SessionSettings,
-        parent: Option<canter_protocol::SessionParent>,
-        schedule: Option<canter_protocol::SessionSchedule>,
+        marker: Option<EventPayload>,
         timestamp: i64,
         mut sync: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> Result<SessionWriter, StoreError> {
@@ -223,11 +248,8 @@ impl Store {
             write_failed: false,
         };
         writer.append(EventPayload::SessionUpdated { settings }, timestamp)?;
-        if let Some(parent) = parent {
-            writer.append(EventPayload::SessionParent { parent }, timestamp)?;
-        }
-        if let Some(schedule) = schedule {
-            writer.append(EventPayload::SessionScheduled { schedule }, timestamp)?;
+        if let Some(marker) = marker {
+            writer.append(marker, timestamp)?;
         }
         sync(dir)?;
         // Published session directories are nonempty: a competing create's

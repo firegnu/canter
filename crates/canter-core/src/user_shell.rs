@@ -32,6 +32,7 @@ impl Session {
         }
         let mut state = self.shared.state.lock().await;
         state.available()?;
+        state.require_code()?;
         if state.active.is_some() || state.journal.snapshot.status != SessionStatus::Idle {
             return Err(CoreError::new(
                 ErrorCode::Conflict,

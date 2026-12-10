@@ -2307,6 +2307,7 @@ async fn remote_tui_uploads_pasted_files_to_server_while_local_keeps_paths_as_te
         terminal,
         input,
         Launch {
+            kind: canter_protocol::SessionKind::Code,
             session_file: None,
             connected: Connected {
                 client: remote_client.clone(),
@@ -2472,6 +2473,7 @@ async fn remote_tui_uploads_pasted_files_to_server_while_local_keeps_paths_as_te
         terminal,
         input,
         Launch {
+            kind: canter_protocol::SessionKind::Code,
             session_file: None,
             connected: Connected {
                 client: local_client.clone(),

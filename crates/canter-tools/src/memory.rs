@@ -12,7 +12,7 @@ use std::{
 /// Shared with retired executors so a trust change revokes every file-tool exception.
 pub struct Memory {
     home: PathBuf,
-    cwd: PathBuf,
+    cwd: Option<PathBuf>,
     roots: RwLock<Option<MemoryRoots>>,
     warning: Mutex<Option<String>>,
 }
@@ -28,7 +28,16 @@ impl Memory {
     pub fn new(home: PathBuf, cwd: PathBuf) -> Self {
         Self {
             home,
-            cwd,
+            cwd: Some(cwd),
+            roots: RwLock::new(None),
+            warning: Mutex::new(None),
+        }
+    }
+
+    pub fn global_only(home: PathBuf) -> Self {
+        Self {
+            home,
+            cwd: None,
             roots: RwLock::new(None),
             warning: Mutex::new(None),
         }
@@ -39,7 +48,7 @@ impl Memory {
         let mut roots = self.roots.write().unwrap();
         *roots = None;
         if enabled {
-            *roots = Some(MemoryRoots::open(&self.home, &self.cwd)?);
+            *roots = Some(MemoryRoots::open(&self.home, self.cwd.as_deref())?);
         }
         Ok(())
     }
@@ -66,10 +75,7 @@ impl Memory {
         let mut entries = Vec::new();
         let mut unreadable = 0;
         let mut invalid = 0;
-        for (scope, directory) in [
-            (MemoryScope::Global, &roots.global),
-            (MemoryScope::Project, &roots.project),
-        ] {
+        for (scope, directory) in roots.layers() {
             let mut paths = fs::read_dir(directory)?.collect::<Result<Vec<_>, _>>()?;
             paths.sort_by_key(|entry| entry.file_name());
             for entry in paths {
@@ -202,7 +208,13 @@ impl Memory {
         }
         let path = match scope {
             MemoryScope::Global => roots.global,
-            MemoryScope::Project => roots.project,
+            MemoryScope::Project if roots.has_project() => roots.project,
+            MemoryScope::Project => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Project memory is unavailable in chat sessions",
+                ));
+            }
         }
         .join(name);
         match fs::symlink_metadata(&path) {
@@ -238,9 +250,47 @@ fn disabled() -> io::Error {
     )
 }
 
+fn ensure_directory(directory: &Path, owner: u32) -> io::Result<()> {
+    match fs::DirBuilder::new().mode(0o700).create(directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() || metadata.uid() != owner {
+        return Err(io::Error::other(
+            "Memory path must be a directory owned by this user",
+        ));
+    }
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
 impl MemoryRoots {
-    fn open(home: &Path, cwd: &Path) -> io::Result<Self> {
+    pub fn has_project(&self) -> bool {
+        self.global != self.project
+    }
+
+    pub(crate) fn layers(&self) -> impl Iterator<Item = (MemoryScope, &PathBuf)> {
+        std::iter::once((MemoryScope::Global, &self.global)).chain(
+            self.has_project()
+                .then_some((MemoryScope::Project, &self.project)),
+        )
+    }
+
+    fn open(home: &Path, cwd: Option<&Path>) -> io::Result<Self> {
         let home = home.canonicalize()?;
+        let global = home.join("memory");
+        let owner = fs::metadata(&home)?.uid();
+        ensure_directory(&global, owner)?;
+        let Some(cwd) = cwd else {
+            // A global-only session has one distinct root, including for legacy path consumers.
+            return Ok(Self {
+                home,
+                project: global.clone(),
+                global,
+            });
+        };
         let cwd = cwd.canonicalize()?;
         // The sandbox already resolves .git pointers and a worktree's commondir.
         // Its last directory is the shared Git directory; no git process or PATH is needed.
@@ -252,23 +302,10 @@ impl MemoryRoots {
             "{kind}-{:x}",
             Sha256::digest(identity.as_os_str().as_encoded_bytes())
         );
-        let global = home.join("memory");
         let projects = home.join("projects");
         let project = projects.join(key);
-        let owner = fs::metadata(&home)?.uid();
-        for directory in [&global, &projects, &project, &project.join("memory")] {
-            match fs::DirBuilder::new().mode(0o700).create(directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error),
-            }
-            let metadata = fs::symlink_metadata(directory)?;
-            if !metadata.is_dir() || metadata.uid() != owner {
-                return Err(io::Error::other(
-                    "Memory path must be a directory owned by this user",
-                ));
-            }
-            fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+        for directory in [&projects, &project, &project.join("memory")] {
+            ensure_directory(directory, owner)?;
         }
         Ok(Self {
             home,

@@ -18,6 +18,9 @@ mod managed;
 #[path = "cleanup_tests.rs"]
 mod cleanup;
 
+#[path = "chat_session_tests.rs"]
+mod chat_sessions;
+
 #[path = "session_files_tests.rs"]
 mod session_files;
 
