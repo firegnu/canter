@@ -236,6 +236,7 @@ impl App {
     ) -> RuntimeContext {
         RuntimeContext {
             chat_uploads: None,
+            work_skills: None,
             sandbox_override: sandbox_disabled.then_some(false),
             memory_home: Some(self.home.clone()),
             restricted_mode,
@@ -244,6 +245,35 @@ impl App {
             environment: self.resolve_environment(environment),
             mcp_tools: config.mcp_tools.clone(),
             protected_paths: vec![self.home.clone(), self.home.join("config.json")],
+        }
+    }
+
+    async fn prepare_session_files(
+        &self,
+        id: &str,
+        kind: SessionKind,
+        runtime: &mut RuntimeContext,
+    ) -> Result<Option<String>, ApiError> {
+        match kind {
+            SessionKind::Chat => {
+                let (cwd, uploads) = self
+                    .upload_root
+                    .chat_paths(id)
+                    .await
+                    .map_err(|_| ApiError::internal())?;
+                runtime.chat_uploads = Some(uploads);
+                Ok(Some(cwd))
+            }
+            SessionKind::Work => {
+                runtime.work_skills = Some(
+                    self.upload_root
+                        .work_skills(id)
+                        .await
+                        .map_err(|_| ApiError::internal())?,
+                );
+                Ok(None)
+            }
+            SessionKind::Code => Ok(None),
         }
     }
 
@@ -631,6 +661,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "schedulesInbox".into(),
             "autoReview".into(),
             "chatSessions".into(),
+            "workSessions".into(),
             "sessionFiles".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),
@@ -1288,14 +1319,7 @@ async fn resume(
                 !trust.trusted || params.restricted_mode,
                 params.sandbox_disabled,
             );
-            if kind == SessionKind::Chat {
-                let (_, uploads) = app
-                    .upload_root
-                    .chat_paths(&id)
-                    .await
-                    .map_err(|_| ApiError::internal())?;
-                runtime.chat_uploads = Some(uploads);
-            }
+            app.prepare_session_files(&id, kind, &mut runtime).await?;
             let (session, reasoning_warning) = Session::open_for_resume(
                 app.store.clone(),
                 id.clone(),
@@ -1367,14 +1391,11 @@ async fn fork(
         let id = crate::new_id();
         let _operation = app.session_locks.lock(&id).await;
         let mut runtime = app.runtime(params.env, &config, restricted, params.sandbox_disabled);
-        if snapshot.kind == SessionKind::Chat {
-            let (cwd, uploads) = app
-                .upload_root
-                .chat_paths(&id)
-                .await
-                .map_err(|_| ApiError::internal())?;
+        if let Some(cwd) = app
+            .prepare_session_files(&id, snapshot.kind, &mut runtime)
+            .await?
+        {
             snapshot.settings.cwd = cwd;
-            runtime.chat_uploads = Some(uploads);
         }
         let (session, response) = snapshot
             .create(
@@ -1403,10 +1424,14 @@ async fn create(
     params: Result<Json<SessionCreateParams>, JsonRejection>,
 ) -> Result<Json<SessionCreateResponse>, ApiError> {
     let params = match params {
-        Err(error) if error.body_text().contains("session kind chat or code") => {
+        Err(error)
+            if error
+                .body_text()
+                .contains("session kind code, chat or work") =>
+        {
             return Err(ApiError::new(
                 ErrorCode::InvalidRequest,
-                "Expected session kind code or chat; code requires cwd",
+                "Expected session kind code or chat with approvalPolicy, or work; code and work require cwd",
             ));
         }
         result => image_body(result)?,
@@ -1429,25 +1454,31 @@ async fn create(
         let config = app.configuration().await?;
         let id = crate::new_id();
         let operation = app.session_locks.lock(&id).await;
-        let (kind, cwd, uploads) = match params.workspace {
-            CreateWorkspace::Chat { .. } => {
-                let (cwd, uploads) = app
-                    .upload_root
-                    .chat_paths(&id)
-                    .await
-                    .map_err(|_| ApiError::internal())?;
-                (SessionKind::Chat, cwd, Some(uploads))
-            }
-            CreateWorkspace::Code { cwd, .. } => {
-                if !std::path::Path::new(&cwd).is_dir() {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidRequest,
-                        &format!("Directory does not exist: {cwd}"),
-                    ));
-                }
-                (SessionKind::Code, cwd, None)
-            }
+        let (kind, cwd, approval_policy) = match params.workspace {
+            CreateWorkspace::Chat {
+                approval_policy, ..
+            } => (SessionKind::Chat, String::new(), approval_policy),
+            CreateWorkspace::Work {
+                cwd,
+                approval_policy,
+                ..
+            } => (
+                SessionKind::Work,
+                cwd,
+                approval_policy.unwrap_or(SessionKind::Work.default_approval()),
+            ),
+            CreateWorkspace::Code {
+                cwd,
+                approval_policy,
+                ..
+            } => (SessionKind::Code, cwd, approval_policy),
         };
+        if kind != SessionKind::Chat && !std::path::Path::new(&cwd).is_dir() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidRequest,
+                &format!("Directory does not exist: {cwd}"),
+            ));
+        }
         let trust = app.session_trust(kind, cwd.clone()).await?;
         let mut runtime = app.runtime(
             params.env,
@@ -1455,7 +1486,10 @@ async fn create(
             !trust.trusted || params.restricted_mode,
             params.sandbox_disabled,
         );
-        runtime.chat_uploads = uploads;
+        let cwd = app
+            .prepare_session_files(&id, kind, &mut runtime)
+            .await?
+            .unwrap_or(cwd);
         let (model, default_effort) = if params.model.is_empty() {
             app.model_defaults().await.0
         } else {
@@ -1474,7 +1508,7 @@ async fn create(
             cwd,
             name: params.name,
             model,
-            approval_policy: params.approval_policy,
+            approval_policy,
             reasoning_effort,
         };
         app.validate_model(&settings.model)?;

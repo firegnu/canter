@@ -70,9 +70,19 @@ impl ReasoningEffort {
 #[serde(rename_all = "lowercase")]
 pub enum SessionKind {
     Chat,
+    Work,
     #[default]
     #[serde(other)]
     Code,
+}
+
+impl SessionKind {
+    pub fn default_approval(self) -> PermissionMode {
+        match self {
+            Self::Work => PermissionMode::AutoReview,
+            Self::Code | Self::Chat => PermissionMode::AlwaysAsk,
+        }
+    }
 }
 
 /// Public settings. Environment variables never belong here.

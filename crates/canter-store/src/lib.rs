@@ -143,19 +143,30 @@ impl Store {
         self.create_with_sync(id, settings, timestamp, |path| File::open(path)?.sync_all())
     }
 
-    /// Publish the immutable chat marker with the initial settings.
     pub fn create_chat(
         &self,
         id: &str,
         settings: SessionSettings,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
+        self.create_for_kind(id, settings, canter_protocol::SessionKind::Chat, timestamp)
+    }
+
+    /// Publish the immutable session kind with the initial settings.
+    pub fn create_for_kind(
+        &self,
+        id: &str,
+        settings: SessionSettings,
+        kind: canter_protocol::SessionKind,
+        timestamp: i64,
+    ) -> Result<SessionWriter, StoreError> {
+        if kind == canter_protocol::SessionKind::Code {
+            return self.create(id, settings, timestamp);
+        }
         self.create_inner(
             id,
             settings,
-            Some(EventPayload::SessionKind {
-                kind: canter_protocol::SessionKind::Chat,
-            }),
+            Some(EventPayload::SessionKind { kind }),
             timestamp,
             |path| File::open(path)?.sync_all(),
         )

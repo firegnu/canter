@@ -7,6 +7,7 @@ use std::path::Path;
 
 // Independently written; the system/tool/environment split was informed by pi.
 const CORE: &str = include_str!("prompt/core.txt");
+pub(crate) const WORK: &str = include_str!("prompt/work.txt");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

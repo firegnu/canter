@@ -21,6 +21,9 @@ mod cleanup;
 #[path = "chat_session_tests.rs"]
 mod chat_sessions;
 
+#[path = "work_session_tests.rs"]
+mod work_sessions;
+
 #[path = "session_files_tests.rs"]
 mod session_files;
 

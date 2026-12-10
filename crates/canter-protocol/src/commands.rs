@@ -517,6 +517,7 @@ pub struct Skill {
 pub enum SkillSource {
     Global,
     Project,
+    Bundled,
     #[serde(other)]
     Unknown,
 }
@@ -551,6 +552,12 @@ pub enum ChatKind {
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "lowercase")]
+pub enum WorkKind {
+    Work,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
 pub enum CodeKind {
     Code,
 }
@@ -561,15 +568,32 @@ fn code_kind<'de, D: serde::Deserializer<'de>>(
     CodeKind::deserialize(deserializer).map(Some)
 }
 
-/// Code (the default) requires cwd. Chat ignores cwd and opens a server-owned directory.
+/// Code (the default) and Work require cwd. Chat ignores cwd and opens a server-owned directory.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
-#[serde(untagged, expecting = "session kind chat or code (code requires cwd)")]
+#[serde(
+    untagged,
+    expecting = "session kind code, chat or work (code and work require cwd)"
+)]
 pub enum CreateWorkspace {
     Chat {
         kind: ChatKind,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         cwd: Option<String>,
+        #[serde(rename = "approvalPolicy")]
+        approval_policy: PermissionMode,
+    },
+    Work {
+        kind: WorkKind,
+        cwd: String,
+        /// Omit to use autoReview.
+        #[serde(
+            rename = "approvalPolicy",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[ts(optional)]
+        approval_policy: Option<PermissionMode>,
     },
     Code {
         #[serde(
@@ -581,30 +605,42 @@ pub enum CreateWorkspace {
         #[ts(optional)]
         kind: Option<CodeKind>,
         cwd: String,
+        #[serde(rename = "approvalPolicy")]
+        approval_policy: PermissionMode,
     },
 }
 
 impl CreateWorkspace {
-    pub fn code(cwd: String) -> Self {
-        Self::Code { kind: None, cwd }
-    }
-
-    pub fn for_kind(kind: crate::SessionKind, cwd: String) -> Self {
-        match kind {
-            crate::SessionKind::Code => Self::code(cwd),
-            crate::SessionKind::Chat => Self::chat(),
+    pub fn code(cwd: String, approval_policy: PermissionMode) -> Self {
+        Self::Code {
+            kind: None,
+            cwd,
+            approval_policy,
         }
     }
 
-    pub fn chat() -> Self {
-        Self::Chat {
-            kind: ChatKind::Chat,
-            cwd: None,
+    pub fn for_kind(
+        kind: crate::SessionKind,
+        cwd: String,
+        approval_policy: PermissionMode,
+    ) -> Self {
+        match kind {
+            crate::SessionKind::Code => Self::code(cwd, approval_policy),
+            crate::SessionKind::Chat => Self::Chat {
+                kind: ChatKind::Chat,
+                cwd: None,
+                approval_policy,
+            },
+            crate::SessionKind::Work => Self::Work {
+                kind: WorkKind::Work,
+                cwd,
+                approval_policy: Some(approval_policy),
+            },
         }
     }
 }
 
-/// POST /v1/sessions. Code (the default) requires cwd. Chat ignores cwd and uses a server-owned directory.
+/// POST /v1/sessions. Code (the default) and Work require cwd. Chat ignores cwd and uses a server-owned directory.
 /// Do not log this body: env may contain credentials.
 #[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -632,7 +668,6 @@ pub struct SessionCreateParams {
     pub env: Option<BTreeMap<String, String>>,
     pub model: String,
     pub reasoning_effort: Option<ReasoningEffort>,
-    pub approval_policy: PermissionMode,
     pub input: Option<Vec<UserInput>>,
     pub name: Option<String>,
     pub client_name: String,

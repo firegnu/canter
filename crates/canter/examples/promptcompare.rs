@@ -500,15 +500,17 @@ async fn run_scenario(
             restricted_mode: false,
             tags: Default::default(),
             additional_directories: Vec::new(),
-            workspace: canter_protocol::CreateWorkspace::code(cwd.display().to_string()),
             env: Some(environment(root, &server.version)?),
             model: "deepseek-flash".into(),
             reasoning_effort: Some(ReasoningEffort::High),
-            approval_policy: match scenario {
-                1 | 3 => PermissionMode::AskForExecution,
-                4 | 6 => PermissionMode::AlwaysAsk,
-                _ => PermissionMode::AllowAll,
-            },
+            workspace: canter_protocol::CreateWorkspace::code(
+                cwd.display().to_string(),
+                match scenario {
+                    1 | 3 => PermissionMode::AskForExecution,
+                    4 | 6 => PermissionMode::AlwaysAsk,
+                    _ => PermissionMode::AllowAll,
+                },
+            ),
             input: None,
             name: Some(format!("P2-72 S{scenario}")),
             client_name: "p2-72".into(),

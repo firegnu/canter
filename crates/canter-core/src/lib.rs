@@ -54,6 +54,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 pub struct RuntimeContext {
     /// Server-owned upload directory for a chat opening.
     pub chat_uploads: Option<PathBuf>,
+    /// Session-owned bundled document skills for a Work opening.
+    pub work_skills: Option<PathBuf>,
     /// This opening overrides server configuration; None follows configuration.
     pub sandbox_override: Option<bool>,
     /// Server-owned state directory; embedded callers opt in explicitly.
@@ -67,12 +69,13 @@ pub struct RuntimeContext {
 }
 
 impl RuntimeContext {
-    // Apply on creation, resume and configuration reload so chat cannot inherit coding automation.
-    fn restrict_chat(&mut self, options: &mut CoreOptions) {
+    fn apply_session_kind(&mut self, options: &mut CoreOptions) {
         if self.chat_uploads.is_some() {
             self.mcp_tools.clear();
             self.lsp = None;
             options.plan_enabled = false;
+        }
+        if self.chat_uploads.is_some() || self.work_skills.is_some() {
             options.hooks = Default::default();
         }
     }

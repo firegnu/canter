@@ -1998,6 +1998,7 @@
       "type": "string",
       "enum": [
         "chat",
+        "work",
         "code"
       ],
       "description": "Immutable session kind. Older records and unfamiliar display values use code."
@@ -7519,6 +7520,7 @@
       "enum": [
         "global",
         "project",
+        "bundled",
         "unknown"
       ]
     },
@@ -7631,9 +7633,6 @@
             }
           ]
         },
-        "approvalPolicy": {
-          "$ref": "#/$defs/PermissionMode"
-        },
         "input": {
           "type": [
             "array",
@@ -7665,10 +7664,40 @@
                 "string",
                 "null"
               ]
+            },
+            "approvalPolicy": {
+              "$ref": "#/$defs/PermissionMode"
             }
           },
           "required": [
-            "kind"
+            "kind",
+            "approvalPolicy"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/WorkKind"
+            },
+            "cwd": {
+              "type": "string"
+            },
+            "approvalPolicy": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PermissionMode"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Omit to use autoReview."
+            }
+          },
+          "required": [
+            "kind",
+            "cwd"
           ]
         },
         {
@@ -7679,17 +7708,20 @@
             },
             "cwd": {
               "type": "string"
+            },
+            "approvalPolicy": {
+              "$ref": "#/$defs/PermissionMode"
             }
           },
           "required": [
-            "cwd"
+            "cwd",
+            "approvalPolicy"
           ]
         }
       ],
-      "description": "POST /v1/sessions. Code (the default) requires cwd. Chat ignores cwd and uses a server-owned directory.\nDo not log this body: env may contain credentials.",
+      "description": "POST /v1/sessions. Code (the default) and Work require cwd. Chat ignores cwd and uses a server-owned directory.\nDo not log this body: env may contain credentials.",
       "required": [
         "model",
-        "approvalPolicy",
         "clientName"
       ]
     },
@@ -7697,6 +7729,12 @@
       "type": "string",
       "enum": [
         "chat"
+      ]
+    },
+    "WorkKind": {
+      "type": "string",
+      "enum": [
+        "work"
       ]
     },
     "CodeKind": {

@@ -4,7 +4,7 @@ use canter_tools::web_search::{WebSearch, deepseek::DeepSeek};
 use std::{fs, path::Path, sync::Mutex};
 
 #[derive(Default)]
-struct ChatModel(Mutex<Vec<Request>>);
+pub(super) struct ChatModel(pub(super) Mutex<Vec<Request>>);
 
 impl Model for ChatModel {
     fn stream(&self, request: Request, _: CancellationToken) -> ModelStream<'_> {

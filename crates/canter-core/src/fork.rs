@@ -247,14 +247,12 @@ impl ForkSnapshot {
             let saved_store = store.clone();
             let saved_id = id.clone();
             tokio::task::spawn_blocking(move || {
-                let mut writer = match self.kind {
-                    SessionKind::Chat => {
-                        saved_store.create_chat(&saved_id, self.settings, self.created_at)?
-                    }
-                    SessionKind::Code => {
-                        saved_store.create(&saved_id, self.settings, self.created_at)?
-                    }
-                };
+                let mut writer = saved_store.create_for_kind(
+                    &saved_id,
+                    self.settings,
+                    self.kind,
+                    self.created_at,
+                )?;
                 let result = (|| {
                     writer.append_batch(self.events)?;
                     for entry in self.history {

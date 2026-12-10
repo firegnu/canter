@@ -70,6 +70,7 @@ pub(crate) struct State {
     pub goal_deadline: Option<tokio::time::Instant>,
     pub goal_summary: Option<(String, bool)>,
     directory_home: Option<std::path::PathBuf>,
+    work_skills: Option<std::path::PathBuf>,
     pub background_events: crate::background::PendingEvents,
     pub journal: Journal,
     pub prefix: Vec<Message>,
@@ -269,6 +270,7 @@ impl State {
             goal_deadline: None,
             goal_summary: None,
             directory_home: None,
+            work_skills: None,
             background_events: Default::default(),
             journal,
             prefix: Vec::new(),
@@ -310,12 +312,16 @@ impl State {
     }
     async fn initialize_prefix(
         &mut self,
-        home: Option<std::path::PathBuf>,
-        canter_home: Option<std::path::PathBuf>,
+        runtime: &RuntimeContext,
         tools: &Tools,
         fresh_fork: bool,
     ) -> Result<(), CoreError> {
+        let home = runtime
+            .environment
+            .get("HOME")
+            .map(std::path::PathBuf::from);
         self.directory_home = home.clone();
+        self.work_skills = runtime.work_skills.clone();
         tools.configure_shell(
             self.journal.snapshot.settings.approval_policy,
             &self.journal.snapshot.settings.additional_directories,
@@ -353,7 +359,8 @@ impl State {
             crate::context::prefix(
                 self.journal.snapshot.settings.cwd.clone(),
                 home,
-                canter_home,
+                crate::context::canter_home(&runtime.environment),
+                self.work_skills.clone(),
                 self.tool_definitions.clone(),
                 scratch
                     .as_ref()
@@ -401,6 +408,17 @@ impl State {
         self.skills = skills;
         self.prefix_sections = sections;
         if fresh_fork {
+            if self.work_skills.is_some() {
+                // Keep the fork's inherited context, but point it at its own skill files.
+                let mut saved = self.prefix_segments.clone().unwrap_or_default();
+                saved.retain(|segment| segment.kind != crate::prompt::SegmentKind::Skills);
+                saved.extend(
+                    segments
+                        .into_iter()
+                        .filter(|segment| segment.kind == crate::prompt::SegmentKind::Skills),
+                );
+                self.set_memory_prefix(saved).await?;
+            }
             if tools
                 .memory()
                 .is_none_or(|memory| memory.roots().ok().flatten().is_none())
@@ -504,6 +522,8 @@ impl State {
         {
             core.text = if self.is_chat() {
                 crate::prompt::chat().text
+            } else if self.work_skills.is_some() {
+                crate::prompt::WORK.trim_end().into()
             } else {
                 crate::prompt::core(&self.tool_definitions)
             };
@@ -1008,7 +1028,7 @@ impl Session {
         })
         .await
         .map_err(|_| CoreError::internal())??;
-        runtime.restrict_chat(&mut options);
+        runtime.apply_session_kind(&mut options);
         if writer.snapshot().parent.is_some() {
             runtime.memory_home = None;
             options.sandbox = writer
@@ -1022,15 +1042,16 @@ impl Session {
                 .restricted_mode
                 .unwrap_or(runtime.restricted_mode);
         }
-        let home = runtime
-            .environment
-            .get("HOME")
-            .map(std::path::PathBuf::from);
-        let canter_home = crate::context::canter_home(&runtime.environment);
         if writer.snapshot().kind() == SessionKind::Chat && runtime.chat_uploads.is_none() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
                 "Chat upload directory is required",
+            ));
+        }
+        if writer.snapshot().kind() == SessionKind::Work && runtime.work_skills.is_none() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Work skill directory is required",
             ));
         }
         let tools = executor(
@@ -1146,7 +1167,7 @@ impl Session {
             state.journal.append(recovered).await?;
         }
         state
-            .initialize_prefix(home, canter_home, &tools, fresh_fork)
+            .initialize_prefix(&runtime, &tools, fresh_fork)
             .await?;
         if let Some(lsp) = tools.lsp() {
             let cwd = std::path::Path::new(&state.journal.snapshot.settings.cwd);
@@ -1295,7 +1316,7 @@ impl Session {
         parent: Option<(SessionParent, Option<crate::roles::Snapshot>)>,
         schedule: Option<SessionSchedule>,
     ) -> Result<(Self, SessionCreateResponse), CoreError> {
-        runtime.restrict_chat(&mut options);
+        runtime.apply_session_kind(&mut options);
         if runtime.chat_uploads.is_some() && !settings.additional_directories.is_empty() {
             return Err(CoreError::new(
                 ErrorCode::InvalidRequest,
@@ -1320,7 +1341,6 @@ impl Session {
             .environment
             .get("HOME")
             .map(std::path::PathBuf::from);
-        let canter_home = crate::context::canter_home(&runtime.environment);
         settings.additional_directories = crate::directories::append(
             settings.cwd.clone(),
             home.clone(),
@@ -1331,7 +1351,13 @@ impl Session {
         settings.sandbox_enabled = Some(runtime.sandbox_override.unwrap_or(options.sandbox));
         settings.restricted_mode = Some(runtime.restricted_mode);
         settings.plan_enabled = Some(options.plan_enabled);
-        let is_chat = runtime.chat_uploads.is_some();
+        let kind = if runtime.chat_uploads.is_some() {
+            SessionKind::Chat
+        } else if runtime.work_skills.is_some() {
+            SessionKind::Work
+        } else {
+            SessionKind::Code
+        };
         let owned_store = store.clone();
         let (parent, agent_role) = match parent {
             Some((parent, role)) => (Some(parent), role),
@@ -1340,8 +1366,7 @@ impl Session {
         let writer = tokio::task::spawn_blocking(move || match (parent, schedule) {
             (Some(parent), _) => owned_store.create_child(&id, settings, parent, now()),
             (None, Some(schedule)) => owned_store.create_scheduled(&id, settings, schedule, now()),
-            (None, None) if is_chat => owned_store.create_chat(&id, settings, now()),
-            (None, None) => owned_store.create(&id, settings, now()),
+            (None, None) => owned_store.create_for_kind(&id, settings, kind, now()),
         })
         .await
         .map_err(|_| CoreError::internal())??;
@@ -1370,9 +1395,7 @@ impl Session {
         } else if !state.is_chat() && state.journal.snapshot.parent.is_none() {
             state.roles = crate::roles::load(&options, &tools).await?;
         }
-        state
-            .initialize_prefix(home, canter_home, &tools, false)
-            .await?;
+        state.initialize_prefix(&runtime, &tools, false).await?;
         let response = SessionCreateResponse {
             session: state.journal.snapshot.clone(),
             event_seq: state.journal.snapshot.last_event_seq,
