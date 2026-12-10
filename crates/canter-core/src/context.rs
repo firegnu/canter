@@ -493,6 +493,7 @@ pub(crate) async fn prefix(
     cwd: String,
     home: Option<PathBuf>,
     canter_home: Option<PathBuf>,
+    work_skills: Option<PathBuf>,
     tools: Vec<ToolDefinition>,
     scratch: Option<(PathBuf, bool)>,
 ) -> Result<(Vec<Segment>, Vec<String>, Vec<canter_protocol::Skill>), CoreError> {
@@ -510,10 +511,16 @@ pub(crate) async fn prefix(
         let mut segments = vec![Segment {
             kind: SegmentKind::Core,
             path: None,
-            text: prompt::core(&tools),
+            text: if work_skills.is_some() {
+                prompt::WORK.trim_end().into()
+            } else {
+                prompt::core(&tools)
+            },
         }];
         let mut warnings = Vec::new();
-        let global = canter_home.map(|dir| ("Global", dir.join("AGENTS.md")));
+        let global = canter_home
+            .filter(|_| work_skills.is_none())
+            .map(|dir| ("Global", dir.join("AGENTS.md")));
         // A layer with an AGENTS.md keeps the two files from repeating; Claude
         // Code's @path imports are leftovers of a foreign syntax, so CLAUDE.md
         // content enters the prompt unchanged.
@@ -563,7 +570,8 @@ pub(crate) async fn prefix(
                 )),
             }
         }
-        let skills = crate::skills::discover(home, root, &mut warnings);
+        let skill_root = if work_skills.is_some() { &cwd } else { root };
+        let skills = crate::skills::discover(work_skills, home, skill_root, &mut warnings);
         let mut skill_text = String::new();
         crate::skills::append_prompt(&mut skill_text, &skills);
         segments.push(Segment {
@@ -729,6 +737,7 @@ mod tests {
                 cwd.to_string_lossy().into_owned(),
                 None,
                 None,
+                None,
                 Vec::new(),
                 None,
             )
@@ -767,6 +776,7 @@ mod tests {
             cwd.to_string_lossy().into_owned(),
             None,
             None,
+            None,
             Vec::new(),
             None,
         )
@@ -794,6 +804,7 @@ mod tests {
         std::fs::write(cwd.join("CLAUDE.md"), "claude sub").unwrap();
         let segments = super::prefix(
             cwd.to_string_lossy().into_owned(),
+            None,
             None,
             None,
             Vec::new(),
@@ -830,6 +841,7 @@ mod tests {
             temp.path().to_string_lossy().into_owned(),
             None,
             Some(home),
+            None,
             Vec::new(),
             None,
         )

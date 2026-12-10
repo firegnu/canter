@@ -533,15 +533,17 @@ pub(crate) fn roles(roles: &canter_protocol::AgentRoleListResponse) -> Report {
 pub(crate) fn skills(skills: &[canter_protocol::Skill]) -> Report {
     use canter_protocol::SkillSource;
     let count = |source| skills.iter().filter(|skill| skill.source == source).count();
-    let title = title(
-        "Skills",
-        &format!(
-            "{} · global {} · project {}",
-            skills.len(),
-            count(SkillSource::Global),
-            count(SkillSource::Project)
-        ),
+    let mut summary = format!(
+        "{} · global {} · project {}",
+        skills.len(),
+        count(SkillSource::Global),
+        count(SkillSource::Project)
     );
+    let bundled = count(SkillSource::Bundled);
+    if bundled > 0 {
+        summary.push_str(&format!(" · bundled {bundled}"));
+    }
+    let title = title("Skills", &summary);
     if skills.is_empty() {
         let body = [
             "No skills in this session.",
@@ -563,6 +565,7 @@ pub(crate) fn skills(skills: &[canter_protocol::Skill]) -> Report {
     for (source, heading, directory) in [
         (SkillSource::Global, "Global", Some("~/.agents/skills")),
         (SkillSource::Project, "Project", Some(".agents/skills")),
+        (SkillSource::Bundled, "Bundled", None),
         (SkillSource::Unknown, "Other", None),
     ] {
         let mut shown = skills
@@ -1178,6 +1181,7 @@ fn source_label(source: SkillSource) -> &'static str {
     match source {
         SkillSource::Global => "global",
         SkillSource::Project => "project",
+        SkillSource::Bundled => "bundled",
         SkillSource::Unknown => "other",
     }
 }

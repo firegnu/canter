@@ -3,4 +3,4 @@
 /**
  * Immutable session kind. Older records and unfamiliar display values use code.
  */
-export type SessionKind = "chat" | "code";
+export type SessionKind = "chat" | "work" | "code";

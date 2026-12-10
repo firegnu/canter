@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use canter_protocol::{PermissionMode, SessionUpdateParams};
+use canter_protocol::{PermissionMode, SessionKind, SessionUpdateParams};
 use canter_tui::client::Client;
 use canter_tui::{CLIENT_NAME, Connected, Connector, Launch, Open};
 
@@ -37,6 +37,7 @@ Usage:
   canter [options] -c, --continue
                               resume the latest session in the current directory
   canter chat [options] [prompt]  start a chat without choosing a project folder
+  canter work [options] [prompt]  work with documents and files in the current directory
   canter serve               run the server in the foreground
   canter serve --replace     replace it in the background and exit when ready
   canter service install     start once at login; save this terminal's PATH
@@ -71,7 +72,7 @@ Usage:
   canter schedule <subcommand>       manage scheduled tasks (add, list, edit, pause, resume, rm, run, runs)
 
 Options:
-  --server <name>       connect to a saved remote (chat, exec, usage, stats, doctor, schedule)
+  --server <name>       connect to a saved remote (chat, work, exec, usage, stats, doctor, schedule)
   --cwd <path>          absolute server directory; required for new remote sessions
   -m, --model <model>  use this model (default: the server's config)
   --add-dir <path>      add a directory to the session (repeatable)
@@ -109,7 +110,7 @@ pub enum Command {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ChatArgs {
-    pub chat: bool,
+    pub kind: SessionKind,
     /// Absolute directory on the selected server.
     pub cwd: Option<String>,
     pub close_on_exit: bool,
@@ -277,7 +278,14 @@ fn parse_words(args: Vec<String>) -> Result<Command, String> {
     let mut chat = ChatArgs::default();
     let mut words = Vec::new();
     let mut args = args.into_iter().peekable();
-    chat.chat = args.next_if(|arg| arg == "chat").is_some();
+    chat.kind = match args
+        .next_if(|arg| matches!(arg.as_str(), "chat" | "work"))
+        .as_deref()
+    {
+        Some("chat") => SessionKind::Chat,
+        Some("work") => SessionKind::Work,
+        _ => SessionKind::Code,
+    };
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--" => words.extend(args.by_ref()),
@@ -476,7 +484,7 @@ pub async fn usage(context: Context) -> Result<String, String> {
 /// Finds the server, starting one in the background when none runs, and
 /// says which session to open.
 pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerConnector>, String> {
-    let cwd = if args.chat {
+    let cwd = if args.kind == SessionKind::Chat {
         String::new()
     } else {
         context.session_cwd(&args)?
@@ -531,7 +539,7 @@ pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerCo
             additional_directories: args.additional_directories,
             cwd,
             model: args.model.unwrap_or_default(),
-            approval_policy: yolo.unwrap_or(PermissionMode::AlwaysAsk),
+            approval_policy: yolo.unwrap_or(args.kind.default_approval()),
             first: args.first,
         },
     };
@@ -551,11 +559,7 @@ pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerCo
             state_dir: context.state_dir,
             sandbox_disabled: args.yolo,
         },
-        kind: if args.chat {
-            canter_protocol::SessionKind::Chat
-        } else {
-            canter_protocol::SessionKind::Code
-        },
+        kind: args.kind,
         open,
         home,
         env: context.env,

@@ -1417,6 +1417,38 @@ async fn chat_uploads_and_reads_a_pdf_then_resumes_without_folder_trust() {
 }
 
 #[tokio::test]
+async fn work_command_opens_and_keeps_a_work_session() {
+    let mut world = World::new(vec![text_reply("Ready.")]).await;
+    world.start_server().await;
+    let terminal = world.open(&["work", "Summarize"], "office").await;
+    terminal.wait_for("Ready.").await;
+    terminal
+        .wait_until("idle Work status", |term| term.status() == "work")
+        .await;
+    let id = world.only_session().await;
+    let snapshot = world.snapshot(&id).await;
+    assert_eq!(snapshot.kind(), canter_protocol::SessionKind::Work);
+    assert_eq!(snapshot.settings.cwd, world.path("work").to_str().unwrap());
+    assert_eq!(
+        snapshot.settings.approval_policy,
+        canter_protocol::PermissionMode::AutoReview
+    );
+    terminal.type_line("/new").await;
+    terminal
+        .wait_until("new Work session", |term| {
+            term.screen().contains("Type a message") && !term.screen().contains("Ready.")
+        })
+        .await;
+    let new_id = terminal.quit().await;
+    assert_ne!(new_id, id);
+    assert_eq!(
+        world.snapshot(&new_id).await.kind(),
+        canter_protocol::SessionKind::Work
+    );
+    world.stop_server(Signal::SIGTERM).await;
+}
+
+#[tokio::test]
 async fn pasted_image_reaches_the_model_as_original_png() {
     let mut world = World::new(vec![text_reply("这是一张图片")]).await;
     let path = world.path("work/screenshot.png");

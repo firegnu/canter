@@ -39,6 +39,7 @@ The turn ends when the model stops asking for tools. canter is that loop, plus a
 ## Features
 
 - **Resident server and terminal client.** One server per machine, many clients, with a full-screen terminal interface that reconnects and resumes after a server restart.
+- **Work sessions.** Run `canter work` in a folder to prepare documents, spreadsheets and presentations or organize files. Work sessions (`kind: "work"`) include the three document skills. The Work prompt directs the model to ask before changing existing files.
 - **Models.** Several providers at once:
   - ChatGPT through "Sign in with ChatGPT", using your own plan.
   - DeepSeek and other OpenAI-compatible Chat Completions providers, with your own key or plan.

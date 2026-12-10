@@ -8,14 +8,16 @@ use std::{
 use yaml_rust2::{Yaml, YamlLoader};
 
 pub(crate) fn discover(
+    bundled: Option<PathBuf>,
     home: Option<PathBuf>,
     root: &Path,
     warnings: &mut Vec<String>,
 ) -> Vec<Skill> {
     let mut skills = BTreeMap::new();
-    let directories = home
-        .map(|home| (home.join(".agents/skills"), SkillSource::Global))
+    let directories = bundled
+        .map(|dir| (dir, SkillSource::Bundled))
         .into_iter()
+        .chain(home.map(|home| (home.join(".agents/skills"), SkillSource::Global)))
         .chain([(root.join(".agents/skills"), SkillSource::Project)]);
     for (directory, source) in directories {
         let entries = match fs::read_dir(&directory) {
@@ -29,6 +31,15 @@ pub(crate) fn discover(
         let mut paths = Vec::new();
         for entry in entries {
             match entry {
+                Ok(entry)
+                    if source == SkillSource::Bundled
+                        && !matches!(
+                            entry.file_name().to_str(),
+                            Some("docx" | "pptx" | "xlsx")
+                        ) =>
+                {
+                    continue;
+                }
                 Ok(entry) => paths.push(entry.path()),
                 Err(error) => warn(warnings, &directory, error),
             }

@@ -882,7 +882,7 @@ pub struct App {
 }
 
 fn project_directory(snapshot: &SessionSnapshot) -> Option<&str> {
-    (snapshot.kind() == canter_protocol::SessionKind::Code)
+    (snapshot.kind() != canter_protocol::SessionKind::Chat)
         .then_some(snapshot.settings.cwd.as_str())
 }
 
@@ -6936,9 +6936,14 @@ impl App {
             .saturating_sub(if self.details { str_width(fold) } else { 0 })
             .saturating_sub(if foreground { str_width(BACKGROUND) } else { 0 });
         let (mut line, doing) = self.activity(now_ms, room, steer, command_above);
-        if self.snapshot.kind() == canter_protocol::SessionKind::Chat {
+        let label = match self.snapshot.kind() {
+            canter_protocol::SessionKind::Chat => Some("chat  "),
+            canter_protocol::SessionKind::Work => Some("work  "),
+            canter_protocol::SessionKind::Code => None,
+        };
+        if let Some(label) = label {
             line.spans
-                .insert(0, Span::styled("chat  ", theme::secondary()));
+                .insert(0, Span::styled(label, theme::secondary()));
         }
         if foreground {
             line.spans = truncate(line.spans, width.saturating_sub(str_width(BACKGROUND)));

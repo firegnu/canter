@@ -538,18 +538,23 @@ where
     let (notify, notify_warnings) = crate::notify::Settings::load(&env);
     let notifier = crate::notify::Notifier::new(notify, &env);
     let client = connected.client;
-    if kind == canter_protocol::SessionKind::Chat
+    let capability = match kind {
+        canter_protocol::SessionKind::Chat => Some(("chatSessions", "chat")),
+        canter_protocol::SessionKind::Work => Some(("workSessions", "work")),
+        canter_protocol::SessionKind::Code => None,
+    };
+    if let Some((required, label)) = capability
         && !client
             .info()
             .await?
             .features
             .unwrap_or_default()
             .iter()
-            .any(|feature| feature == "chatSessions")
+            .any(|feature| feature == required)
     {
-        return Err(ClientError::Protocol(client.upgrade_hint(
-            "This server does not support chat sessions; run canter serve --replace and retry",
-        ))
+        return Err(ClientError::Protocol(client.upgrade_hint(&format!(
+            "This server does not support {label} sessions; run canter serve --replace and retry"
+        )))
         .into());
     }
     let named_first = matches!(&open, Open::New { first: Some(_), .. });
@@ -570,7 +575,7 @@ where
                         update,
                     },
                     None => {
-                        if kind == canter_protocol::SessionKind::Code
+                        if kind != canter_protocol::SessionKind::Chat
                             && client.is_remote()
                             && cwd.is_empty()
                         {
@@ -587,7 +592,7 @@ where
                             model: update.model.unwrap_or_default(),
                             approval_policy: update
                                 .approval_policy
-                                .unwrap_or(PermissionMode::AlwaysAsk),
+                                .unwrap_or(kind.default_approval()),
                             first: None,
                         }
                     }
@@ -630,10 +635,13 @@ where
                     restricted_mode: opening.restricted,
                     tags,
                     additional_directories,
-                    workspace: canter_protocol::CreateWorkspace::for_kind(kind, cwd),
+                    workspace: canter_protocol::CreateWorkspace::for_kind(
+                        kind,
+                        cwd,
+                        approval_policy,
+                    ),
                     env: Some(env.clone()),
                     model,
-                    approval_policy,
                     input: first.clone().map(|text| vec![UserInput::Text { text }]),
                     reasoning_effort: None,
                     name: first.as_deref().map(session_title),
@@ -678,10 +686,12 @@ where
                 match id {
                     Some(id) => {
                         let (target_kind, cwd) = resume_location(&client, &id).await?;
-                        if kind == canter_protocol::SessionKind::Chat && target_kind != kind {
-                            return Err(ClientError::Protocol(
-                                "This is not a chat session.".into(),
-                            )
+                        if let Some((_, label)) = capability
+                            && target_kind != kind
+                        {
+                            return Err(ClientError::Protocol(format!(
+                                "This is not a {label} session."
+                            ))
                             .into());
                         }
                         let Some(opening) = trust::confirm(
@@ -2023,13 +2033,13 @@ impl<C: Connector> Chat<C> {
             workspace: canter_protocol::CreateWorkspace::for_kind(
                 ui.app().snapshot().kind(),
                 settings.cwd.clone(),
+                answer.approval_policy,
             ),
             env: Some(self.env.clone()),
             model: settings.model.clone(),
             reasoning_effort: (settings.reasoning_effort
                 != canter_protocol::ReasoningEffort::Unknown)
                 .then_some(settings.reasoning_effort),
-            approval_policy: answer.approval_policy,
             input: Some(vec![UserInput::Text {
                 text: format!("Implement this plan and verify the result.{checklist}\n\n{plan}"),
             }]),
@@ -2099,10 +2109,10 @@ impl<C: Connector> Chat<C> {
             workspace: canter_protocol::CreateWorkspace::for_kind(
                 ui.app().snapshot().kind(),
                 settings.cwd.clone(),
+                settings.approval_policy,
             ),
             env: Some(self.env.clone()),
             model: settings.model.clone(),
-            approval_policy: settings.approval_policy,
             reasoning_effort: (settings.reasoning_effort
                 != canter_protocol::ReasoningEffort::Unknown)
                 .then_some(settings.reasoning_effort),

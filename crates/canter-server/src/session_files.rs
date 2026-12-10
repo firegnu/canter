@@ -83,7 +83,7 @@ impl UploadRoot {
         self.base.join(&self.relative).join(id)
     }
 
-    fn chats(&self) -> Self {
+    fn sibling(&self, suffix: &str) -> Self {
         let name = self
             .relative
             .file_name()
@@ -91,7 +91,7 @@ impl UploadRoot {
             .as_bytes();
         let prefix = name.strip_suffix(b"uploads").expect("upload root suffix");
         let mut name = OsStr::from_bytes(prefix).to_os_string();
-        name.push("chats");
+        name.push(suffix);
         Self {
             base: self.base.clone(),
             relative: self.relative.with_file_name(name),
@@ -99,7 +99,7 @@ impl UploadRoot {
     }
 
     pub(super) async fn chat_paths(&self, id: &str) -> io::Result<(String, PathBuf)> {
-        let root = self.chats();
+        let root = self.sibling("chats");
         let uploads = self.relative.clone();
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -114,6 +114,27 @@ impl UploadRoot {
                 .map_err(|_| io::Error::other("Chat directory is not UTF-8"))?;
             // Only the configured base may be an OS alias. Never resolve a replacement upload-root symlink as a permitted location.
             Ok((cwd, root.base.canonicalize()?.join(uploads).join(id)))
+        })
+        .await?
+    }
+
+    pub(super) async fn work_skills(&self, id: &str) -> io::Result<PathBuf> {
+        let root = self.sibling("work-skills");
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let parent = root.open(true)?;
+            ensure_directory(&parent, id.as_ref())?;
+            let session = open_directory(&parent, id.as_ref())?;
+            for (name, body) in [
+                ("docx", include_str!("../../canter/skills/docx/SKILL.md")),
+                ("pptx", include_str!("../../canter/skills/pptx/SKILL.md")),
+                ("xlsx", include_str!("../../canter/skills/xlsx/SKILL.md")),
+            ] {
+                ensure_directory(&session, name.as_ref())?;
+                let directory = open_directory(&session, name.as_ref())?;
+                install_work_skill(&directory, body)?;
+            }
+            Ok(root.session_path(&id))
         })
         .await?
     }
@@ -137,6 +158,38 @@ impl UploadRoot {
         }
         Ok(dir)
     }
+}
+
+fn install_work_skill(directory: &File, body: &str) -> io::Result<()> {
+    const NAME: &str = "SKILL.md";
+    match statat(directory, NAME, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => return Ok(()),
+        Ok(_) => return Err(io::Error::other("Expected a regular Work skill file")),
+        Err(rustix::io::Errno::NOENT) => {}
+        Err(error) => return Err(error.into()),
+    }
+    let staging = format!(".skill-{}", uuid::Uuid::new_v4());
+    let mut file = File::from(openat(
+        directory,
+        staging.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let mut publish = || -> io::Result<()> {
+        std::io::Write::write_all(&mut file, body.as_bytes())?;
+        file.sync_all()?;
+        renameat_with(
+            directory,
+            staging.as_str(),
+            directory,
+            NAME,
+            RenameFlags::NOREPLACE,
+        )?;
+        directory.sync_all()
+    };
+    publish().inspect_err(|_| {
+        let _ = unlinkat(directory, staging.as_str(), AtFlags::empty());
+    })
 }
 
 fn ensure_directory(parent: &File, name: &OsStr) -> io::Result<()> {
@@ -376,7 +429,8 @@ async fn receive(
 // preserves an upload while the daemon atomically moves its session into trash.
 pub(super) fn cleanup_orphans(app: &App) -> io::Result<()> {
     cleanup_root(app, &app.upload_root)?;
-    cleanup_root(app, &app.upload_root.chats())
+    cleanup_root(app, &app.upload_root.sibling("chats"))?;
+    cleanup_root(app, &app.upload_root.sibling("work-skills"))
 }
 
 fn cleanup_root(app: &App, storage: &UploadRoot) -> io::Result<()> {

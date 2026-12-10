@@ -4,9 +4,10 @@ import type { CodeKind } from "./CodeKind";
 import type { PermissionMode } from "./PermissionMode";
 import type { ReasoningEffort } from "./ReasoningEffort";
 import type { UserInput } from "./UserInput";
+import type { WorkKind } from "./WorkKind";
 
 /**
- * POST /v1/sessions. Code (the default) requires cwd. Chat ignores cwd and uses a server-owned directory.
+ * POST /v1/sessions. Code (the default) and Work require cwd. Chat ignores cwd and uses a server-owned directory.
  * Do not log this body: env may contain credentials.
  */
 export type SessionCreateParams = {
@@ -21,4 +22,8 @@ restrictedMode?: boolean, tags?: { [key in string]: string }, additionalDirector
 /**
  * Omitted uses the server's default session environment; an empty map stays empty.
  */
-env?: { [key in string]: string }, model: string, reasoningEffort?: ReasoningEffort | null, approvalPolicy: PermissionMode, input?: Array<UserInput> | null, name?: string | null, clientName: string, } & ({ kind: ChatKind, cwd?: string, } | { kind?: CodeKind, cwd: string, });
+env?: { [key in string]: string }, model: string, reasoningEffort?: ReasoningEffort | null, input?: Array<UserInput> | null, name?: string | null, clientName: string, } & ({ kind: ChatKind, cwd?: string, approvalPolicy: PermissionMode, } | { kind: WorkKind, cwd: string,
+/**
+ * Omit to use autoReview.
+ */
+approvalPolicy?: PermissionMode, } | { kind?: CodeKind, cwd: string, approvalPolicy: PermissionMode, });

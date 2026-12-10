@@ -285,7 +285,7 @@ impl Shared {
         let mut context = old.context.clone();
         context.mcp_tools = config.mcp_tools;
         context.lsp = config.lsp;
-        context.restrict_chat(&mut config.options);
+        context.apply_session_kind(&mut config.options);
         let mut tools = old
             .tools
             .clone()

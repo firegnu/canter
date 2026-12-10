@@ -380,7 +380,7 @@ PATCH 没带档位时将 Unknown 写成 `high`；换模型时先按有效值判�
 
 `GET /v1/sessions/{id}/skills` 返回打开会话时固定的技能，按名字排序，一次全部返回：
 `{ "data": [{ "name": "tdd", "description": "Test-first development", "path": "/work/.agents/skills/tdd/SKILL.md", "source": "project", "modelInvocation": true }] }`。
-`source` 为 `global` / `project`，`path` 是 SKILL.md 的绝对路径；项目同名技能覆盖全局。
+`source` 为 `global`、`project` 或 Work 会话的 `bundled`，`path` 是 SKILL.md 的绝对路径。同名时项目技能优先，其次是全局技能，最后是程序自带的技能。
 `modelInvocation: false` 表示技能禁止模型自行使用，但仍供 `/skills` 显示。
 GET 不重新扫描，不发事件；修改技能在下次打开会话时才生效。未打开时返回
 `session_not_resumed`，不存在时返回 `session_not_found`。该列表不存盘，读取错误只在
@@ -801,6 +801,18 @@ no settings change, even while exec is running; clients can watch and interrupt 
 `canter exec` checks the feature before sending session requests, follows the
 server's sandbox setting unless `--yolo` disables it for this opening, and exposes the JSONL result and exit-code contract
 documented in `docs/DESIGN.md` under P2-30.
+
+## Work 会话（P2-332，`workSessions`）
+
+客户端看到 `/v1/info.features` 包含 `workSessions` 才提供 Work 入口。以下请求在用户选的文件夹中建立会话，该文件夹可以是普通目录。目录信任和沙箱沿用 Code 的规则。Work 创建请求省略 `approvalPolicy` 时使用 `autoReview`，显式指定时使用指定值。
+
+```json
+{"kind":"work","cwd":"/home/user/documents","model":"","clientName":"example"}
+```
+
+创建响应、快照和列表摘要均返回 `kind: "work"`，fork 继承种类和工作目录。终端用 `canter work` 在当前目录打开，远程用 `canter work --server <name> --cwd <absolute-path>`。状态栏显示 work，`/new` 延续 Work，`/resume` 只列 Work 会话。
+
+Work 使用与 Code 相同的工具。系统提示要求新建产出文件，并在改动已有文件前列出数量和例子，通过 `ask_user` 等待同意。会话读取文件夹指令，跳过全局指令和所有钩子。`GET /v1/sessions/{id}/skills` 可以返回来源为 `bundled` 的 docx、xlsx、pptx。同名技能按所选文件夹、用户主目录、程序自带的顺序取第一份。
 
 ## 聊天会话（P2-330，`chatSessions`）
 
