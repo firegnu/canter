@@ -20,6 +20,9 @@ mod memory;
 #[path = "support/images.rs"]
 mod images;
 
+#[path = "support/workspace_changes.rs"]
+mod workspace_changes;
+
 struct ScriptModel {
     scripts: Mutex<VecDeque<Vec<ModelEvent>>>,
     requests: Mutex<Vec<Request>>,

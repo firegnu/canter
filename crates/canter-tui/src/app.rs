@@ -5368,7 +5368,7 @@ impl App {
             return None;
         }
         let error_shown = self.errors_shown.contains(&turn.id);
-        let rows = cells::turn_end(turn, error_shown, &self.snapshot.settings.cwd, width);
+        let rows = cells::turn_end(turn, error_shown, &self.snapshot, width);
         let next = Place {
             turn: at.turn + 1,
             ..Place::default()
@@ -6867,7 +6867,12 @@ impl App {
             };
             append_notices(&mut rows, &mut parts, &mut tail, at);
             if turn.status != TurnStatus::InProgress {
-                let end = cells::turn_end(turn, self.errors_shown.contains(&turn.id), cwd, width);
+                let end = cells::turn_end(
+                    turn,
+                    self.errors_shown.contains(&turn.id),
+                    &self.snapshot,
+                    width,
+                );
                 if !end.is_empty() {
                     let part = (Part::At(at), Kind::End);
                     push_part(&mut rows, &mut parts, &mut tail, part, end);

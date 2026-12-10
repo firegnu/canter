@@ -190,6 +190,29 @@ impl Body {
     fn item(&mut self, item: &Item, cwd: &str, feedback: Option<&str>) {
         let assistant = "Assistant";
         match item {
+            Item::WorkspaceChanges {
+                created,
+                modified,
+                deleted,
+                complete,
+                ..
+            } => {
+                let mut lines = Vec::new();
+                for (paths, label) in [
+                    (created, "New"),
+                    (modified, "Modified"),
+                    (deleted, "Deleted"),
+                ] {
+                    for path in paths {
+                        let path = crate::text::visible(path).replace('\n', "\\n");
+                        lines.push(format!("- {label} {}", code_span(&path)));
+                    }
+                }
+                if !complete {
+                    lines.push(crate::cells::SCAN_INCOMPLETE.to_owned());
+                }
+                self.block("Workspace changes", &lines.join("\n"));
+            }
             Item::HookContext { .. } => {
                 self.block("Context", &sanitize(&item.hook_context_message().unwrap()))
             }
