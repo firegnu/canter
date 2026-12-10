@@ -795,7 +795,7 @@ fn previously_read() -> bool {
     true
 }
 
-/// Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read.
+/// Unread and waiting-approval counts over all retained schedule runs.
 #[derive(Debug, Copy, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduleInboxCounts {

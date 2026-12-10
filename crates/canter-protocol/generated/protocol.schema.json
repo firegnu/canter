@@ -9511,7 +9511,7 @@
           "default": 0
         }
       },
-      "description": "Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read."
+      "description": "Unread and waiting-approval counts over all retained schedule runs."
     },
     "ScheduleEvent": {
       "type": "object",
@@ -9694,7 +9694,7 @@
         "timezone",
         "data"
       ],
-      "description": "Counts returned by POST /v1/scheduleRuns/{id}/read and POST /v1/scheduleRuns/read."
+      "description": "Unread and waiting-approval counts over all retained schedule runs."
     }
   }
 }
