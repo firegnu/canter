@@ -714,6 +714,9 @@ async fn exec_resumes_by_id_and_last_only_in_the_current_directory() {
     assert!(output.status.success(), "{output:?}");
     let params = serde_json::from_value(json!({"cwd":world.root.path().join("extra"),"env":{},"model":"fake","approvalPolicy":"alwaysAsk","clientName":"test"})).unwrap();
     client.create_session(&params).await.unwrap();
+    // A newer Work session in the same folder must not be continued by exec --last.
+    let params = serde_json::from_value(json!({"kind":"work","cwd":world.root.path().join("project").canonicalize().unwrap(),"env":{},"model":"fake","clientName":"test"})).unwrap();
+    client.create_session(&params).await.unwrap();
     let output = world.cli(&["exec", "--last", "Third task"], "").await;
     assert!(output.status.success(), "{output:?}");
     let snapshot = client.read_session(&id).await.unwrap().session;

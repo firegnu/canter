@@ -211,7 +211,10 @@ async fn run_inner(
                 .await
                 .map_err(|error| error.to_string())?
                 .into_iter()
-                .find(|session| cwd.is_empty() || session.cwd == cwd)
+                .find(|session| {
+                    session.kind == canter_protocol::SessionKind::Code
+                        && (cwd.is_empty() || session.cwd == cwd)
+                })
                 .ok_or("no session found in the current directory")?
                 .id,
         )
