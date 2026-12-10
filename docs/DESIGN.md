@@ -127,6 +127,7 @@ P2-299：终端的工作区查询统一移到服务端的会话级只读 `/v1/se
      - 列目录（P2-312）：为 rein 新会话选择工作目录新增只读的 `GET /v1/directories`，只列子目录名和完整路径，不读文件内容，沿用「不增加通用文件读写接口」的约定。
      - P2-313 为列目录增加 git 等信息、只查目录本身和在 HOME 下按名字搜索；为 rein 选择工作目录时新建项目增加 `POST /v1/directories`，只建一层空目录，不写文件内容、不删除、不改名。现有令牌已能让 agent 运行 shell，仍沿用「不增加通用文件读写接口」的约定。
      - P2-314 为 rein 远程查看文件新增只读的 `workspace/file`（能力名 `workspaceFile`），只读会话 cwd 和加进来的目录，拒绝受保护路径。同一令牌已能让 agent 读取这些文件，接口只提供已有读取范围内的内容，不写文件。
+     - P2-331 为 rein 和远程客户端取回二进制文件，在 Codex 协议之外新增 `GET /v1/sessions/{id}/workspace/download`（`workspaceDownload`），沿用 `workspace/file` 的读取范围，按原始字节下载。
      - P2-321 为 rein 项目内搜索新增只读的 `workspace/search`（能力名 `workspaceSearch`）。范围、忽略规则和受保护路径沿用 `/entries`、`/file`，不写文件。
      - P2-316 为 rein 新增 `workspaceGit`，提供暂存、取消暂存、可回收的撤销、提交、推送和只读上游查询。客户端自动轮询的只读查询继续使用原有 Git 加固。写操作由用户点选，按会话完整环境和用户的 Git 配置、钩子执行，相当于用户自己在那台机器上跑 Git。同一令牌已能让 agent 在 yolo 下做同样的事，不加配置开关，以后区分权限归 P2-309。
      - P2-317 为 rein 新增按路径列分支、列举和建删 worktree 的 `gitWorktrees`。查询使用只读 Git 加固，建删按 P2-316 的写操作环境执行，采用第 14 条默认会话环境，沿用现有沙箱。

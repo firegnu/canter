@@ -308,6 +308,17 @@
         "binary"
       ]
     },
+    "WorkspaceDownloadParams": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
     "WorkspaceSearchParams": {
       "type": "object",
       "properties": {
@@ -5812,6 +5823,11 @@
       "type": "object",
       "properties": {
         "uploadMaxBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "downloadMaxBytes": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0

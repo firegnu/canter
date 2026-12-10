@@ -45,6 +45,190 @@ async fn get(test: &BtwTest, url: String) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn workspace_download_returns_original_bytes_with_attachment_headers() {
+    let test = BtwTest::new().await;
+    let id = test.create().await;
+    let base = format!("{}/workspace/download", test.url(&id));
+    let bytes = [0, 255, 128, b'\n'].repeat(4096);
+    for (name, mime) in [
+        (
+            "报表 1.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        ),
+        (
+            "notes.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+        ("manual.pdf", "application/pdf"),
+        ("photo.PNG", "image/png"),
+        ("raw.unknown-extension", "application/octet-stream"),
+    ] {
+        fs::write(test.root.path().join(name), &bytes).unwrap();
+        let url = reqwest::Url::parse_with_params(&base, &[("path", name)]).unwrap();
+        let response = test
+            .client
+            .get(url)
+            .header("accept-encoding", "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        assert_eq!(response.headers()["content-type"], mime);
+        assert_eq!(response.content_length(), Some(bytes.len() as u64));
+        let disposition = response.headers()["content-disposition"].to_str().unwrap();
+        assert!(disposition.starts_with("attachment; "));
+        if name.is_ascii() {
+            assert!(disposition.contains(&format!("filename=\"{name}\"")));
+        } else {
+            assert!(disposition.contains("filename*=UTF-8''%E6%8A%A5%E8%A1%A8%201.xlsx"));
+        }
+        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+    }
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_download_rejects_files_above_the_advertised_limit() {
+    let test = BtwTest::new().await;
+    let id = test.create().await;
+    let info = get(&test, "http://localhost/v1/info".into()).await;
+    assert_eq!(info["limits"]["downloadMaxBytes"], 104857600);
+    assert!(
+        info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("workspaceDownload"))
+    );
+
+    fs::File::create(test.root.path().join("large"))
+        .unwrap()
+        .set_len(104857601)
+        .unwrap();
+    let response = test
+        .client
+        .get(format!("{}/workspace/download?path=large", test.url(&id)))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap(),
+        json!({"code":"invalid_request","message":"file exceeds the download limit of 104857600 bytes"})
+    );
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_download_uses_workspace_file_access_rules() {
+    use std::os::unix::fs::symlink;
+    let test = BtwTest::new().await;
+    let cwd = test.root.path().join("home");
+    let extra = test.root.path().join("extra");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir(&extra).unwrap();
+    fs::write(extra.join("empty"), []).unwrap();
+    symlink(test.root.path().join("file.txt"), cwd.join("outside")).unwrap();
+    symlink(&test.app.home, cwd.join(".canter")).unwrap();
+    fs::write(test.app.home.join("private"), "fixture").unwrap();
+    let created = session(&test, &cwd).await;
+    let url = test.url(&created.session.id);
+    test.client
+        .patch(&url)
+        .json(&json!({"addDirectories":[extra]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let base = format!("{url}/workspace/download");
+    let file = extra.join("empty");
+    let url = reqwest::Url::parse_with_params(&base, &[("path", file.to_str().unwrap())]).unwrap();
+    let empty = test
+        .client
+        .get(url)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(empty.content_length(), Some(0));
+    assert!(empty.bytes().await.unwrap().is_empty());
+    for (path, message) in [
+        ("../file.txt", "outside the workspace"),
+        ("outside", "outside the workspace"),
+        (".canter/private", "protected path"),
+        (".", "not a file"),
+        ("missing", "file not found"),
+        ("", "path is required"),
+    ] {
+        let url = reqwest::Url::parse_with_params(&base, &[("path", path)]).unwrap();
+        let response = test.client.get(url).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(
+            response.json::<serde_json::Value>().await.unwrap(),
+            json!({"code":"invalid_request","message":message}),
+            "{path}"
+        );
+    }
+    test.finish().await;
+}
+
+#[tokio::test]
+async fn workspace_download_authenticates_remote_chat_file_requests() {
+    let test = BtwTest::new().await;
+    let chat: SessionCreateResponse = test.client.post("http://localhost/v1/sessions")
+        .json(&json!({"kind":"chat","cwd":"","model":"","approvalPolicy":"allowAll","clientName":"test",
+            "env":{"HOME":test.root.path().join("home"),"CANTER_HOME":test.app.home}}))
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    let bytes = b"%PDF-1.7\n%\xff\xfe\n";
+    fs::write(
+        Path::new(&chat.session.settings.cwd).join("report.pdf"),
+        bytes,
+    )
+    .unwrap();
+
+    let token = crate::remote_tokens::add(&test.app.home, "phone").unwrap();
+    let (remote, mut listeners) =
+        crate::remote::Remote::bind(test.app.home.clone(), &json!({"listen":["127.0.0.1:0"]}))
+            .await;
+    let listener = listeners.pop().unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = remote.router(router(test.app.clone()));
+    let stop = test.stop.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
+            .unwrap();
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let url = format!(
+        "http://{address}/v1/sessions/{}/workspace/download?path=report.pdf",
+        chat.session.id
+    );
+    assert_eq!(
+        client.get(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = client
+        .get(&url)
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(response.content_length(), Some(bytes.len() as u64));
+    assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+    test.finish().await;
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn workspace_file_reads_a_range_from_the_session_cwd() {
     let test = BtwTest::new().await;
     let cwd = test.root.path();

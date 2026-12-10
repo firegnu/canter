@@ -1,6 +1,8 @@
 use super::*;
 mod file;
 pub(super) use file::file;
+mod download;
+pub(super) use download::download;
 mod search;
 pub(super) use search::search;
 mod git;

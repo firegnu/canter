@@ -92,6 +92,13 @@ pub struct WorkspaceFileParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WorkspaceDownloadParams {
+    #[serde(default)]
+    #[schemars(!default)]
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceFile {
     pub path: String,

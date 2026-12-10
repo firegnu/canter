@@ -35,6 +35,7 @@ pub mod routes {
     pub const WORKSPACE_REVIEW: &str = "/v1/sessions/{id}/workspace/review";
     pub const WORKSPACE_ENTRIES: &str = "/v1/sessions/{id}/workspace/entries";
     pub const WORKSPACE_FILE: &str = "/v1/sessions/{id}/workspace/file";
+    pub const WORKSPACE_DOWNLOAD: &str = "/v1/sessions/{id}/workspace/download";
     pub const WORKSPACE_SEARCH: &str = "/v1/sessions/{id}/workspace/search";
     pub const WORKSPACE_STAGE: &str = "/v1/sessions/{id}/workspace/stage";
     pub const WORKSPACE_UNSTAGE: &str = "/v1/sessions/{id}/workspace/unstage";
@@ -354,6 +355,10 @@ pub struct InfoResponse {
 pub struct InfoLimits {
     #[ts(type = "number")]
     pub upload_max_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    #[ts(optional, type = "number")]
+    pub download_max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

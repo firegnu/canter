@@ -485,9 +485,16 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::SCHEDULE_RUNS, get(schedules::runs))
         .fallback(|| async { ApiError::invalid() })
         .method_not_allowed_fallback(|| async { ApiError::invalid() })
-        .with_state(app)
+        .with_state(app.clone())
         .merge(accounts)
         .layer(tower_http::compression::CompressionLayer::new())
+        // Downloads carry the original file bytes and their exact Content-Length.
+        .route(
+            routes::WORKSPACE_DOWNLOAD,
+            get(workspace::download)
+                .fallback(|| async { ApiError::invalid() })
+                .with_state(app),
+        )
 }
 
 async fn goal(
@@ -616,6 +623,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         home: Some(app.session_environment.home.clone()),
         limits: Some(InfoLimits {
             upload_max_bytes: session_files::MAX_BYTES,
+            download_max_bytes: Some(session_files::MAX_BYTES),
         }),
         features: Some(vec![
             "schedules".into(),
@@ -626,6 +634,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "sessionFiles".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),
+            "workspaceDownload".into(),
             "workspaceSearch".into(),
             "workspaceGit".into(),
             "workspaceDiscardExpect".into(),

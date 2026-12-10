@@ -220,6 +220,7 @@ fn info_with_session_files(limit: u64) -> InfoResponse {
         features: Some(vec!["sessionFiles".into(), "imageData".into()]),
         limits: Some(InfoLimits {
             upload_max_bytes: limit,
+            download_max_bytes: None,
         }),
         server_version: "test".into(),
         protocol_version: 1,
