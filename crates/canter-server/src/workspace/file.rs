@@ -46,7 +46,7 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidRequest, message)
 }
 
-fn read_error(error: io::Error) -> ApiError {
+pub(super) fn read_error(error: io::Error) -> ApiError {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => invalid("file not found"),
         io::ErrorKind::PermissionDenied if error.raw_os_error().is_none() => {
@@ -80,14 +80,28 @@ pub(super) fn resolve_inside(
     Ok(physical)
 }
 
+pub(super) fn open_workspace_file(
+    session: &Session,
+    settings: &SessionSettings,
+    path: &str,
+) -> Result<(PathBuf, File, u64), ApiError> {
+    let requested = Path::new(&settings.cwd).join(path);
+    let physical = resolve_inside(session, settings, &requested)?;
+    let file = open_regular(&physical)?;
+    let meta = file.metadata().map_err(read_error)?;
+    if !meta.is_file() {
+        return Err(invalid("not a file"));
+    }
+    Ok((requested, file, meta.len()))
+}
+
 fn read_file(
     session: &Session,
     settings: &SessionSettings,
     params: WorkspaceFileParams,
     cancel: &CancellationToken,
 ) -> Result<WorkspaceFile, ApiError> {
-    let requested = Path::new(&settings.cwd).join(&params.path);
-    let physical = resolve_inside(session, settings, &requested)?;
+    let (requested, file, size) = open_workspace_file(session, settings, &params.path)?;
     let mut display = PathBuf::new();
     for component in requested.components() {
         match component {
@@ -98,12 +112,7 @@ fn read_file(
             part => display.push(part),
         }
     }
-    let file = open_regular(&physical)?;
-    let meta = file.metadata().map_err(read_error)?;
-    if !meta.is_file() {
-        return Err(invalid("not a file"));
-    }
-    let mut file = file.take(meta.len());
+    let mut file = file.take(size);
     let mut probe = Vec::new();
     file.by_ref()
         .take(untracked::BINARY_PROBE as u64)
@@ -115,7 +124,7 @@ fn read_file(
         text: None,
         start_line: 1,
         end_line: None,
-        total_bytes: meta.len(),
+        total_bytes: size,
         total_lines: None,
         truncated: false,
         binary,

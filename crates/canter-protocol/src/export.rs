@@ -20,6 +20,7 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         WorkspaceEntriesBatch,
         WorkspaceFileParams,
         WorkspaceFile,
+        WorkspaceDownloadParams,
         WorkspaceSearchParams,
         WorkspaceSearch,
         AccountReadParams,

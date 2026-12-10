@@ -93,6 +93,7 @@ canter remote token remove <客户端名>
 Unix socket 和已认证的 TCP 请求遵循同一规则，TCP 认证失败的 401 响应不压缩。
 
 所有 `text/event-stream` 事件流均不压缩，以便逐条交付事件和心跳。新增流式事件接口必须使用这个 content-type。
+`workspace/download` 也跳过 gzip，以保留文件字节和 `Content-Length`。
 服务端不支持压缩的请求体。
 
 ### Accounts (P2-203)
@@ -185,7 +186,7 @@ No API-key, device-code, or externally supplied token login variant is exposed.
 - `features`：可选字符串数组，每项是一项扩展能力（如 `review`、`addDirectories`、
   `managedClients`、`subagentTools`、`workspaceQueries`、`directoryListing`、`directoryDetails`、`directorySearch`、`directoryCreate`）。本版服务端总是给出；旧服务端省略或为 null，
   客户端缺少某项时不调用对应接口，按各节写的旧服务端行为处理。
-- `limits`：可选对象。`sessionFiles` 服务端用 `limits.uploadMaxBytes` 给出单个上传文件的字节上限，本版为 104857600（100 MiB）。旧服务端可省略 `limits`。
+- `limits`：可选对象。`limits.uploadMaxBytes` 是 `sessionFiles` 单个上传文件的字节上限，`limits.downloadMaxBytes` 是 `workspaceDownload` 单个下载文件的字节上限，本版均为 104857600（100 MiB）。旧服务端可省略下载上限或整个 `limits`。
 - `instance`：运行中服务端的实例标识，与 `server.json` 的 `instance` 一致；重启后改变，用于判断是否连回同一服务端。
 - `home`：passwd 中服务端用户的 HOME，供客户端缩写服务端路径。这两个字段在旧服务端可省略/null，本版总是返回；`home` 不随会话的 `env` 或配置覆盖改变。
 - `serverVersion`：运行中服务端程序的版本。`server.json` 里同一个值叫 `version`：
@@ -878,6 +879,7 @@ documented in `docs/DESIGN.md` under P2-30.
 | `GET /review?target=...&clientName=...` | 原样组装的 `SessionInputParams`。`target` 缺省/空字符串为未提交改动，否则为 PR 编号或 GitHub PR HTTPS URL；`clientName` 必填。只准备输入，不开始审查；客户端仍通过原有 `/input` 提交，仍要求 `review` 能力。 |
 | `GET /entries` | 一次遍历的 SSE 流，每个 `data` 为 `WorkspaceEntriesBatch`（见下）。 |
 | `GET /file?path=...&startLine=...&endLine=...` | `workspaceFile` 能力。返回单个普通文件的 `WorkspaceFile`，行范围可省略。 |
+| `GET /download?path=...` | `workspaceDownload` 能力。返回单个普通文件的完整原始字节。 |
 | `GET /search?q=...&caseSensitive=...` | `workspaceSearch` 能力。按文字搜索文件内容，一次返回 JSON 格式的 `WorkspaceSearch`。 |
 
 `workspaceSearch`（P2-321）去掉 `q` 的首尾空白，按字面子串逐行匹配。默认使用 Unicode 简单大小写折叠，传 `caseSensitive=true` 可精确区分大小写。以 LF 分行，去掉行尾的 CR，非 UTF-8 字节按替换字符解码。空白查询返回 HTTP 400、`invalid_request`、`query must not be empty`。
@@ -901,6 +903,14 @@ documented in `docs/DESIGN.md` under P2-30.
 | 400 | `invalid_request` | `invalid line range`（行号无效，或结束行小于起始行）。 |
 | 404 / 409 | `session_not_found` / `session_not_resumed` | 沿用工作区查询的会话错误。 |
 | 500 | `internal` | 整次查询超过 5 秒时为 `reading file timed out`，其他读取失败返回通用错误。 |
+
+`workspaceDownload`（P2-331）适用于已打开的 coding 和聊天会话。客户端在 `/v1/info.features` 包含 `workspaceDownload` 时显示下载。请求为 `GET /v1/sessions/{id}/workspace/download?path=...`，必填的 `path` 是相对会话 cwd 或绝对的文件路径。用查询参数编码传文件名（字面的 `+` 编为 `%2B`）。目录范围、符号链接解析和受保护路径规则与 `/file` 相同。
+
+成功返回 HTTP 200，响应体是原始字节。`Content-Length` 是实际返回的文件字节数，空文件为 0。`Content-Type` 按请求文件名的扩展名确定，未知类型用 `application/octet-stream`。
+
+`Content-Disposition: attachment` 的 `filename` 给出 ASCII 文件名或兼容名。原名含非 ASCII 字符或需要转义时，额外给出 `filename*=UTF-8''...`，客户端应优先使用该值。例如 `报表.xlsx` 对应 `filename*=UTF-8''%E6%8A%A5%E8%A1%A8.xlsx`。[RFC 6266 §4.3](https://www.rfc-editor.org/rfc/rfc6266#section-4.3)、[RFC 5987 §3.2.1](https://www.rfc-editor.org/rfc/rfc5987#section-3.2.1)
+
+超过 `limits.downloadMaxBytes` 时，服务端在发送文件内容前返回 HTTP 413、`invalid_request` 和 `file exceeds the download limit of 104857600 bytes`。路径错误沿用上表的 HTTP 400 和对应消息。TCP 请求缺少有效 Bearer 令牌返回 401 `unauthorized`，会话不存在返回 404 `session_not_found`，尚未重新打开返回 409 `session_not_resumed`，其他读取失败返回 500 `internal`。
 
 分支、改动数、diff、review 和 status 只查询 cwd 所在的仓库，支持 git worktree。git 仍清空继承环境，仅从会话环境取 PATH，保留原来的配置、hooks、fsmonitor、filter、external diff/textconv 等加固；改动数/status 的 2 秒以及 diff/review 的 15 秒超时不变。PR 准备的 `gh` 在服务端运行，使用会话环境及该环境中的登录，原有 `GIT_*`、`GH_DEBUG` 清理不变；没有安装或没有登录时返回原错误，不尝试客户端登录。review 文本、数据分隔、统计和截断预算不变。
 
