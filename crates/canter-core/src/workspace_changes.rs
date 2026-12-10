@@ -44,6 +44,8 @@ struct Scan {
     // Includes the current directory until its final entry has been read.
     // A missing path beneath one of these may just be beyond the cutoff.
     pending: BTreeSet<PathBuf>,
+    // Directories that could not be read in full; what lies beneath them is unknown.
+    unreadable: BTreeSet<PathBuf>,
 }
 
 impl Scan {
@@ -51,6 +53,7 @@ impl Scan {
         let mut scan = Self {
             files: BTreeMap::new(),
             pending: BTreeSet::from([PathBuf::new()]),
+            unreadable: BTreeSet::new(),
         };
         if let Ok(result) = tokio::time::timeout(TIME_LIMIT, scan.walk(cwd, limit)).await {
             result?;
@@ -60,8 +63,24 @@ impl Scan {
 
     async fn walk(&mut self, cwd: &Path, mut remaining: usize) -> io::Result<()> {
         while let Some(dir) = self.pending.first().cloned() {
-            let mut entries = tokio::fs::read_dir(cwd.join(&dir)).await?;
-            while let Some(entry) = entries.next_entry().await? {
+            let mut entries = match tokio::fs::read_dir(cwd.join(&dir)).await {
+                Ok(entries) => entries,
+                // Only the folder itself being unreadable is an error.
+                Err(error) if dir.as_os_str().is_empty() => return Err(error),
+                Err(_) => {
+                    self.skip(dir);
+                    continue;
+                }
+            };
+            loop {
+                let entry = match entries.next_entry().await {
+                    Ok(Some(entry)) => entry,
+                    Ok(None) => break,
+                    Err(_) => {
+                        self.unreadable.insert(dir.clone());
+                        break;
+                    }
+                };
                 if remaining == 0 {
                     return Ok(());
                 }
@@ -70,16 +89,26 @@ impl Scan {
                 if name == ".DS_Store" {
                     continue;
                 }
-                let metadata = entry.metadata().await?;
+                let metadata = match entry.metadata().await {
+                    Ok(metadata) => metadata,
+                    // Removed while scanning: it is simply not there.
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(_) => {
+                        self.unreadable.insert(dir.clone());
+                        continue;
+                    }
+                };
                 let path = dir.join(&name);
                 if metadata.is_dir() && name != ".git" {
                     self.pending.insert(path);
                 } else if metadata.is_file() {
-                    let path = path.into_os_string().into_string().map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidData, "file path is not UTF-8")
-                    })?;
-                    self.files
-                        .insert(path, (metadata.len(), metadata.modified()?));
+                    let (Ok(path), Ok(modified)) =
+                        (path.into_os_string().into_string(), metadata.modified())
+                    else {
+                        self.unreadable.insert(dir.clone());
+                        continue;
+                    };
+                    self.files.insert(path, (metadata.len(), modified));
                 }
             }
             self.pending.remove(&dir);
@@ -87,12 +116,18 @@ impl Scan {
         Ok(())
     }
 
+    /// Stops reading a directory, leaving what lies beneath it unknown.
+    fn skip(&mut self, dir: PathBuf) {
+        self.pending.remove(&dir);
+        self.unreadable.insert(dir);
+    }
+
     fn known_absent(&self, path: &str) -> bool {
         !self.files.contains_key(path)
             && !Path::new(path)
                 .ancestors()
                 .skip(1)
-                .any(|dir| self.pending.contains(dir))
+                .any(|dir| self.pending.contains(dir) || self.unreadable.contains(dir))
     }
 
     fn compare(&self, after: &Self) -> Option<Item> {
@@ -111,7 +146,10 @@ impl Scan {
             .filter(|p| after.known_absent(p))
             .cloned()
             .collect();
-        let complete = self.pending.is_empty() && after.pending.is_empty();
+        let complete = self.pending.is_empty()
+            && after.pending.is_empty()
+            && self.unreadable.is_empty()
+            && after.unreadable.is_empty();
         if complete && created.is_empty() && modified.is_empty() && deleted.is_empty() {
             return None;
         }
@@ -168,5 +206,33 @@ mod tests {
         assert!(!complete);
         assert_eq!(created, paths[1..]);
         assert!(deleted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unreadable_subdirectory_marks_scan_incomplete_but_keeps_other_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("inside"), "").unwrap();
+        std::fs::write(dir.path().join("old"), "").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let before = Scan::capture(dir.path(), ENTRY_LIMIT).await;
+        std::fs::write(dir.path().join("new"), "").unwrap();
+        let after = Scan::capture(dir.path(), ENTRY_LIMIT).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let Some(Item::WorkspaceChanges {
+            complete,
+            created,
+            modified,
+            deleted,
+            ..
+        }) = before.unwrap().compare(&after.unwrap())
+        else {
+            panic!("expected a comparison")
+        };
+        assert!(!complete);
+        assert_eq!(created, ["new"]);
+        assert!(modified.is_empty() && deleted.is_empty());
     }
 }
