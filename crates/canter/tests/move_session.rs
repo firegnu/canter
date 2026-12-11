@@ -643,6 +643,7 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
         let dir = local_srv.root.path().join("work");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("draft"), "base").unwrap();
+        fs::write(dir.join("only-here"), "base").unwrap();
         cwd = dir.display().to_string();
         local_srv.local_client().trust_folder(&cwd).await.unwrap();
     }
@@ -803,6 +804,9 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
             fs::write(dir.join(name), "local copy").unwrap();
             fs::write(remote_chat_dir.join(name), "remote copy").unwrap();
         }
+        for name in ["a-local-new", "only-here", "z-last"] {
+            fs::write(dir.join(name), "keep this local copy").unwrap();
+        }
         canter::remotes::add(
             &local_srv.state_dir(),
             "5090".into(),
@@ -824,7 +828,7 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
             .stdin
             .take()
             .unwrap()
-            .write_all(b"k\ni\n")
+            .write_all(b"k\nk\ni\na\n")
             .await
             .unwrap();
         let result = child.wait_with_output().await.unwrap();
@@ -837,6 +841,21 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
         );
         assert_eq!(fs::read(dir.join("draft")).unwrap(), b"local copy");
         assert_eq!(fs::read(dir.join("notes")).unwrap(), b"remote copy");
+        assert!(prompts.contains("Added on the target only"), "{prompts}");
+        assert!(prompts.contains("Delete the target-only path"), "{prompts}");
+        assert!(prompts.contains("Changed on the target only"), "{prompts}");
+        assert!(
+            prompts.contains("Discard target edits and restore the pre-move version"),
+            "{prompts}"
+        );
+        assert!(prompts.contains("all remaining paths [a]"), "{prompts}");
+        assert!(
+            !prompts.contains("target path changed: z-last"),
+            "{prompts}"
+        );
+        for name in ["a-local-new", "only-here", "z-last"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep this local copy");
+        }
     }
 
     local_srv.stop().await;

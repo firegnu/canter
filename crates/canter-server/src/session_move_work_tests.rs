@@ -213,3 +213,112 @@ async fn work_rechecks_target_after_review_and_rolls_back_on_bad_tail() {
     a.finish().await;
     b.finish().await;
 }
+
+#[tokio::test]
+async fn review_work_conflicts_describe_each_side_of_the_move() {
+    let a = server().await;
+    let b = server().await;
+    let dir = a.root.path().join("work");
+    fs::create_dir(&dir).unwrap();
+    for name in ["draft", "removed-here", "modified-there", "removed-there"] {
+        fs::write(dir.join(name), "before the move").unwrap();
+    }
+    let id = a.create_work(&dir).await.id;
+    let (prep, import) = stage(&a, &b, &id).await;
+    let active = activate(&a, &b, &id, &prep, &import).await;
+    let moved = Path::new(active["session"]["settings"]["cwd"].as_str().unwrap());
+    fs::write(dir.join("draft"), "local edit").unwrap();
+    fs::write(dir.join("new-here"), "local addition").unwrap();
+    fs::remove_file(dir.join("removed-here")).unwrap();
+    fs::remove_file(dir.join("modified-there")).unwrap();
+    fs::write(moved.join("modified-there"), "source edit").unwrap();
+    fs::write(dir.join("removed-there"), "keep this?").unwrap();
+    fs::remove_file(moved.join("removed-there")).unwrap();
+    let (_, import) = stage(&b, &a, &id).await;
+    assert_eq!(
+        import["workConflictDetails"],
+        json!({
+            "draft": {"local":"modified","incoming":"unchanged"},
+            "new-here": {"local":"added","incoming":"unchanged"},
+            "removed-here": {"local":"deleted","incoming":"unchanged"},
+            "modified-there": {"local":"deleted","incoming":"modified"},
+            "removed-there": {"local":"modified","incoming":"deleted"}
+        })
+    );
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn review_work_directory_choices_cannot_discard_source_entries() {
+    let a = server().await;
+    let b = server().await;
+    let dir = a.root.path().join("work");
+    fs::create_dir_all(dir.join("first")).unwrap();
+    fs::create_dir(dir.join("second")).unwrap();
+    let id = a.create_work(&dir).await.id;
+    let (prep, import) = stage(&a, &b, &id).await;
+    let active = activate(&a, &b, &id, &prep, &import).await;
+    let moved = Path::new(active["session"]["settings"]["cwd"].as_str().unwrap());
+    fs::remove_dir(dir.join("first")).unwrap();
+    fs::write(moved.join("first/new"), "new on source").unwrap();
+    fs::write(dir.join("second/local"), "target addition").unwrap();
+    fs::remove_dir(moved.join("second")).unwrap();
+    fs::write(moved.join("second"), "source replaced directory").unwrap();
+
+    let (prep, import) = stage(&b, &a, &id).await;
+    let tail = post(
+        &b,
+        &format!("{id}/move/confirm"),
+        json!({"moveId":prep["moveId"],"target":"local"}),
+    )
+    .await;
+    let mut params =
+        json!({"importId":import["importId"],"from":"source","tailEvents":tail["tailEvents"]});
+    for (choices, blocked) in [
+        (
+            json!({"first":"keepLocal","second/local":"useIncoming"}),
+            ["first", "first/new"],
+        ),
+        (
+            json!({"first":"useIncoming","second/local":"keepLocal"}),
+            ["second", "second/local"],
+        ),
+    ] {
+        params["workChoices"] = choices;
+        let response = a
+            .client
+            .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+            .json(&params)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let reason = response.json::<Value>().await.unwrap();
+        assert_eq!(reason["code"], "invalid_decision");
+        let message = reason["message"].as_str().unwrap();
+        assert!(
+            blocked.iter().all(|p| message.contains(&format!("{p:?}"))),
+            "{message}"
+        );
+        assert!(!dir.join("first").exists());
+        assert_eq!(
+            fs::read(dir.join("second/local")).unwrap(),
+            b"target addition"
+        );
+        assert_eq!(fs::read(moved.join("first/new")).unwrap(), b"new on source");
+        assert_eq!(
+            fs::read(moved.join("second")).unwrap(),
+            b"source replaced directory"
+        );
+    }
+    params["workChoices"] = json!({"first":"useIncoming","second/local":"useIncoming"});
+    post(&a, &format!("{id}/move/activate"), params).await;
+    assert_eq!(fs::read(dir.join("first/new")).unwrap(), b"new on source");
+    assert_eq!(
+        fs::read(dir.join("second")).unwrap(),
+        b"source replaced directory"
+    );
+    a.finish().await;
+    b.finish().await;
+}

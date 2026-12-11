@@ -1733,7 +1733,7 @@ enum Message {
     MoveChoice {
         path: String,
         prompt: crate::session_move::MovePrompt,
-        reply: tokio::sync::oneshot::Sender<Option<bool>>,
+        reply: tokio::sync::oneshot::Sender<crate::session_move::MoveDecision>,
     },
     MoveFinished {
         existing_clone: Option<String>,
@@ -1846,7 +1846,7 @@ fn terminal_event(app: &mut App, frame: u64, at: i64, event: TermEvent) -> Optio
 /// Carries out what the user asked for, without blocking the screen, except
 /// for switching to another session.
 struct Chat<C> {
-    move_reply: Option<tokio::sync::oneshot::Sender<Option<bool>>>,
+    move_reply: Option<tokio::sync::oneshot::Sender<crate::session_move::MoveDecision>>,
     session_file: Option<crate::session_file::SessionFile>,
     connector: Arc<C>,
     client: Client,
@@ -2308,7 +2308,9 @@ impl<C: Connector> Chat<C> {
                             prompt,
                             reply,
                         });
-                        answer.await.unwrap_or(None)
+                        answer
+                            .await
+                            .unwrap_or(crate::session_move::MoveDecision::Cancel)
                     }
                 },
             )
@@ -2647,7 +2649,7 @@ impl<C: Connector> Chat<C> {
             } => {
                 self.move_reply = Some(reply);
                 use crate::commands::{CHOOSE, Choice, Chooser};
-                use crate::session_move::MovePrompt;
+                use crate::session_move::{MoveDecision, MovePrompt};
                 let (title, no, yes) = match prompt {
                     MovePrompt::Directory => (
                         "Confirm target directory",
@@ -2659,30 +2661,34 @@ impl<C: Connector> Chat<C> {
                         "Stay on the source server",
                         "Move into a new worktree",
                     ),
-                    MovePrompt::WorkConflict => (
-                        "This path changed on the target",
-                        "Keep the target version",
-                        "Use the incoming version",
-                    ),
+                    MovePrompt::WorkConflict(text) => (text.title, text.keep, text.apply),
                 };
+                let mut choices = vec![
+                    Choice {
+                        label: no.into(),
+                        about: String::new(),
+                        action: Action::MoveDecision(MoveDecision::Keep),
+                    },
+                    Choice {
+                        label: yes.into(),
+                        about: String::new(),
+                        action: Action::MoveDecision(MoveDecision::Apply),
+                    },
+                ];
+                if matches!(prompt, MovePrompt::WorkConflict(_)) {
+                    choices.push(Choice {
+                        label: "Keep the target state for all remaining paths".into(),
+                        about: String::new(),
+                        action: Action::MoveDecision(MoveDecision::KeepRemaining),
+                    });
+                }
                 app.choose(Chooser {
                     title,
                     detail: path,
-                    back: Some(Action::MoveDecision(None)),
+                    back: Some(Action::MoveDecision(MoveDecision::Cancel)),
                     keys: CHOOSE,
                     selected: 0,
-                    choices: vec![
-                        Choice {
-                            label: no.into(),
-                            about: String::new(),
-                            action: Action::MoveDecision(Some(false)),
-                        },
-                        Choice {
-                            label: yes.into(),
-                            about: String::new(),
-                            action: Action::MoveDecision(Some(true)),
-                        },
-                    ],
+                    choices,
                 });
             }
             Message::MoveProgress(text) => app.set_move_status(Some(text)),

@@ -10229,6 +10229,12 @@
             "type": "string"
           }
         },
+        "workConflictDetails": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkConflictDetail"
+          }
+        },
         "workspacePath": {
           "type": [
             "string",
@@ -10258,6 +10264,45 @@
         "model",
         "moveBack",
         "expiresAt"
+      ]
+    },
+    "WorkConflictDetail": {
+      "type": "object",
+      "properties": {
+        "local": {
+          "$ref": "#/$defs/WorkLocalChange"
+        },
+        "incoming": {
+          "$ref": "#/$defs/WorkIncomingChange"
+        }
+      },
+      "required": [
+        "local",
+        "incoming"
+      ]
+    },
+    "WorkLocalChange": {
+      "type": "string",
+      "enum": [
+        "added",
+        "modified",
+        "deleted"
+      ]
+    },
+    "WorkIncomingChange": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unchanged",
+            "deleted"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "modified",
+          "description": "The source has a new or modified entry."
+        }
       ]
     },
     "SessionMoveConfirmParams": {

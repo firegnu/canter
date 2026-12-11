@@ -6,6 +6,7 @@ use axum::body::Bytes;
 use canter_protocol::{
     BackgroundCommand, MoveReason, SessionMoveActivateParams, SessionMoveCancelParams,
     SessionMoveConfirmParams, SessionMovePrepareParams, SessionMoveReclaimParams, SessionSnapshot,
+    WorkConflictChoice, WorkConflictDetail, WorkIncomingChange, WorkLocalChange,
 };
 use futures_util::StreamExt;
 use std::{
@@ -205,7 +206,7 @@ where
     R: Future<Output = bool>,
 {
     move_session_with_prompt(source, target, request, on_progress, move |path, prompt| {
-        let answer = (prompt != MovePrompt::WorkConflict)
+        let answer = (!matches!(prompt, MovePrompt::WorkConflict(_)))
             .then(|| choose(path, prompt == MovePrompt::NewWorktree));
         async move {
             match answer {
@@ -221,7 +222,87 @@ where
 pub enum MovePrompt {
     Directory,
     NewWorktree,
-    WorkConflict,
+    WorkConflict(WorkConflictPrompt),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WorkConflictPrompt {
+    pub title: &'static str,
+    pub keep: &'static str,
+    pub apply: &'static str,
+}
+
+impl WorkConflictPrompt {
+    fn new(detail: Option<&WorkConflictDetail>) -> Self {
+        use WorkIncomingChange as Source;
+        use WorkLocalChange as Target;
+        let Some(detail) = detail else {
+            return Self {
+                title: "Target changed · Source changes unknown",
+                keep: "Keep the target state",
+                apply: "Match the source (may overwrite or delete this path)",
+            };
+        };
+        let (title, apply) = match (detail.local, detail.incoming) {
+            (Target::Added, Source::Unchanged) => {
+                ("Added on the target only", "Delete the target-only path")
+            }
+            (Target::Modified, Source::Unchanged) => (
+                "Changed on the target only",
+                "Discard target edits and restore the pre-move version",
+            ),
+            (Target::Deleted, Source::Unchanged) => {
+                ("Deleted on the target only", "Restore the pre-move version")
+            }
+            (Target::Added, Source::Modified) => (
+                "Added on the target · Source copy changed",
+                "Replace with the source copy",
+            ),
+            (Target::Modified, Source::Modified) => (
+                "Modified on both machines",
+                "Replace with the changed source version",
+            ),
+            (Target::Deleted, Source::Modified) => (
+                "Deleted on the target · Source copy changed",
+                "Restore the changed source version",
+            ),
+            (Target::Added, Source::Deleted) => (
+                "Added on the target · Deleted on the source",
+                "Delete the target addition",
+            ),
+            (Target::Modified, Source::Deleted) => (
+                "Modified on the target · Deleted on the source",
+                "Delete the modified target path",
+            ),
+            (Target::Deleted, Source::Deleted) => {
+                ("Deleted on both machines", "Apply the source deletion")
+            }
+        };
+        let keep = if detail.local == Target::Deleted {
+            "Keep the path deleted"
+        } else {
+            "Keep the target version"
+        };
+        Self { title, keep, apply }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveDecision {
+    Cancel,
+    Keep,
+    Apply,
+    KeepRemaining,
+}
+
+impl From<Option<bool>> for MoveDecision {
+    fn from(answer: Option<bool>) -> Self {
+        match answer {
+            Some(true) => Self::Apply,
+            Some(false) => Self::Keep,
+            None => Self::Cancel,
+        }
+    }
 }
 
 pub async fn move_session_with_prompt<F, C, R>(
@@ -234,7 +315,8 @@ pub async fn move_session_with_prompt<F, C, R>(
 where
     F: FnMut(MoveProgress) + Send + 'static,
     C: FnMut(String, MovePrompt) -> R,
-    R: Future<Output = Option<bool>>,
+    R: Future,
+    R::Output: Into<MoveDecision>,
 {
     let progress = Arc::new(Mutex::new(on_progress));
     let mut include_git_history = false;
@@ -282,7 +364,8 @@ async fn move_once<F, C, R>(
 where
     F: FnMut(MoveProgress) + Send + 'static,
     C: FnMut(String, MovePrompt) -> R,
-    R: Future<Output = Option<bool>>,
+    R: Future,
+    R::Output: Into<MoveDecision>,
 {
     let report = |event: MoveProgress| {
         if let Ok(mut cb) = progress.lock() {
@@ -539,11 +622,22 @@ where
                 if imported.work_conflicts.is_empty() {
                     return false;
                 }
-                for path in &imported.work_conflicts {
-                    let choice = match choose(path.clone(), MovePrompt::WorkConflict).await {
-                        Some(true) => canter_protocol::WorkConflictChoice::UseIncoming,
-                        Some(false) => canter_protocol::WorkConflictChoice::KeepLocal,
-                        None => return false,
+                for (index, path) in imported.work_conflicts.iter().enumerate() {
+                    let prompt = WorkConflictPrompt::new(imported.work_conflict_details.get(path));
+                    let choice = match choose(path.clone(), MovePrompt::WorkConflict(prompt))
+                        .await
+                        .into()
+                    {
+                        MoveDecision::Apply => WorkConflictChoice::UseIncoming,
+                        MoveDecision::Keep => WorkConflictChoice::KeepLocal,
+                        MoveDecision::Cancel => return false,
+                        MoveDecision::KeepRemaining => {
+                            for remaining in &imported.work_conflicts[index..] {
+                                work_choices
+                                    .insert(remaining.clone(), WorkConflictChoice::KeepLocal);
+                            }
+                            break;
+                        }
                     };
                     work_choices.insert(path.clone(), choice);
                 }
@@ -556,7 +650,7 @@ where
             } else {
                 return false;
             };
-            if path.is_empty() || choose(path.clone(), prompt).await != Some(true) {
+            if path.is_empty() || choose(path.clone(), prompt).await.into() != MoveDecision::Apply {
                 return false;
             }
             accepted_directory = Some(path);
@@ -883,6 +977,7 @@ mod tests {
                         kind: SessionKind::Chat,
                         model: "m".into(),
                         work_conflicts: vec![],
+                        work_conflict_details: Default::default(),
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })
@@ -1046,6 +1141,7 @@ mod tests {
                         kind: SessionKind::Chat,
                         model: "m".into(),
                         work_conflicts: vec![],
+                        work_conflict_details: Default::default(),
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })

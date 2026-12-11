@@ -1432,7 +1432,7 @@ pub(super) async fn import(
     let move_back =
         verify_target_slot(&app, &session_id, &manifest.child_ids, &staging_dir).await?;
 
-    let mut work_conflicts = Vec::new();
+    let mut work_conflict_details = std::collections::BTreeMap::new();
     let (workspace_path, workspace_action) = if manifest.kind == SessionKind::Code {
         let (path, action) = git::placement(&app, &session_id, &staging_dir, move_back).await?;
         (Some(path), action)
@@ -1449,7 +1449,7 @@ pub(super) async fn import(
         } else {
             (!conflicts.is_empty()).then_some(MoveReason::WorkspaceChanged)
         };
-        work_conflicts = conflicts;
+        work_conflict_details = conflicts;
         (Some(path), action)
     } else {
         (None, None)
@@ -1502,7 +1502,8 @@ pub(super) async fn import(
         move_back,
         workspace_path,
         workspace_action,
-        work_conflicts,
+        work_conflicts: work_conflict_details.keys().cloned().collect(),
+        work_conflict_details,
         expires_at: expires_at_ms,
     }))
 }

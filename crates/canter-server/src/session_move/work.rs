@@ -409,18 +409,42 @@ pub(super) fn placement(
     id: &str,
     stage: &Path,
     back: bool,
-) -> Result<(String, Vec<String>)> {
-    incoming(stage)?;
+) -> Result<(String, BTreeMap<String, WorkConflictDetail>)> {
+    let data = incoming(stage)?;
     if !back {
-        return Ok((destination(app, id)?.display().to_string(), vec![]));
+        return Ok((destination(app, id)?.display().to_string(), BTreeMap::new()));
     }
     let (old, _, now, _lock) = local(app, id)?;
-    let conflicts = differences(&old.snapshot.files, &now);
+    let incoming_changes = data.changed_paths(&old.snapshot);
+    let mut details = BTreeMap::new();
+    for path in differences(&old.snapshot.files, &now) {
+        let local = if !now.contains_key(&path) {
+            WorkLocalChange::Deleted
+        } else if old.snapshot.files.contains_key(&path) {
+            WorkLocalChange::Modified
+        } else {
+            WorkLocalChange::Added
+        };
+        let incoming = if !incoming_changes.contains(&path) {
+            WorkIncomingChange::Unchanged
+        } else if data.snapshot.files.contains_key(&path) {
+            WorkIncomingChange::Modified
+        } else {
+            WorkIncomingChange::Deleted
+        };
+        details.insert(path, WorkConflictDetail { local, incoming });
+    }
     write_json(&stage.join(REVIEW), &now).map_err(io_error)?;
-    Ok((
-        old.root.display().to_string(),
-        conflicts.into_iter().collect(),
-    ))
+    Ok((old.root.display().to_string(), details))
+}
+
+impl Incoming {
+    fn changed_paths(&self, old: &Snapshot) -> BTreeSet<String> {
+        match &self.delta {
+            Some(delta) if delta.since == old.id => delta.paths.clone(),
+            _ => differences(&old.files, &self.snapshot.files),
+        }
+    }
 }
 
 fn desired_tree(
@@ -430,10 +454,7 @@ fn desired_tree(
     choices: &BTreeMap<String, WorkConflictChoice>,
 ) -> Result<Tree> {
     let incoming = &data.snapshot.files;
-    let changed_paths = match &data.delta {
-        Some(delta) if delta.since == old.id => delta.paths.clone(),
-        _ => differences(&old.files, incoming),
-    };
+    let changed_paths = data.changed_paths(old);
     let mut result = current.clone();
     for path in changed_paths.iter().chain(choices.keys()) {
         if choices.get(path) == Some(&WorkConflictChoice::KeepLocal) {
@@ -445,36 +466,29 @@ fn desired_tree(
             result.remove(path);
         }
     }
-    // A retained file or deletion also retains its type: incoming descendants
-    // cannot be installed underneath it. A retained child needs its directories.
-    result.retain(|path, _| {
-        Path::new(path)
-            .ancestors()
-            .skip(1)
-            .filter_map(Path::to_str)
-            .all(|parent| {
-                choices.get(parent) != Some(&WorkConflictChoice::KeepLocal)
-                    || current.get(parent) == Some(&Entry::Directory)
-            })
-    });
+    // Fill missing directories for retained children, but never replace a file
+    // or undo an explicit deletion to make the choices fit.
     let paths: Vec<_> = result.keys().cloned().collect();
     for path in paths {
         let mut p = path.as_str();
         while let Some((parent, _)) = p.rsplit_once('/') {
-            result.insert(parent.to_owned(), Entry::Directory);
+            match result.get(parent) {
+                Some(Entry::Directory) => {}
+                None if !choices.contains_key(parent) => {
+                    result.insert(parent.to_owned(), Entry::Directory);
+                }
+                _ => {
+                    return Err(MoveHttpError::new(
+                        StatusCode::CONFLICT,
+                        ErrorCode::InvalidDecision,
+                        None,
+                        format!(
+                            "{path:?} needs {parent:?} to be a directory. The current choices leave it absent or as a file. Retry the move with compatible choices for these paths."
+                        ),
+                    ));
+                }
+            }
             p = parent;
-        }
-    }
-    for (path, choice) in choices {
-        let expected = if *choice == WorkConflictChoice::KeepLocal {
-            current
-        } else {
-            incoming
-        };
-        if result.get(path) != expected.get(path) {
-            return Err(changed(
-                "The choices for a directory and its contents conflict. Review the paths again.",
-            ));
         }
     }
     Ok(result)
