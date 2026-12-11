@@ -1,10 +1,12 @@
 # 任务：Work 会话搬到另一台机器（第三步：文件夹打包、搬回比对清单）
 
-2026-12-11，canter/main 写。派出前主控按 P2-334、P2-335 合并后的实际接口再核一遍本文件。
+2026-12-11，canter/main 写；P2-335 合并后主控按实际接口核对补齐；交给 canter/dev-p2-336（Codex，gpt-6.2-astra / xhigh）。
+路由：重 / 交叉审查要 / 影响面：碰要害（路由：重（置信 1.0）、要、碰要害）；交叉审查交 Claude Code（review-claude，opus[1m] / xhigh）。
 类型：功能变更
 依据：rein 需求第 32 条（P3-114）评估第 ③ 步，canter 主控和 rein 主控 12-11 已对齐。本件让 Work 会话能搬：整个文件夹进包，搬回时按清单比对，冲突列出来让用户选。
 提示：围绕已确认的使用目标完成变更，优先沿用现有机制（P2-334 的包和各步、P2-335 的 `~/canter-moved` 和搬回时的两个选项）。
-依赖：P2-334、P2-335
+你是被委派的 agent：照本文件做，不要再开别的 agent。
+依赖：P2-334、P2-335（都已合并）
 执行：派出
 优先：高
 
@@ -17,7 +19,9 @@
 
 ## 先读
 
-- `docs/任务/P2-334-会话搬到另一台机器.md`、`docs/任务/P2-335-Code会话搬到另一台机器.md`（要做的、完成记录）和它们写进 DESIGN、协议 README 的那一节。
+- `docs/任务/P2-334-会话搬到另一台机器.md`、`docs/任务/P2-335-Code会话搬到另一台机器.md`（要做的、完成记录）和两份交叉审查记录（哪些坑踩过）。
+- `docs/DESIGN.md`、`crates/canter-protocol/README.md` 里「会话搬到另一台机器」一节（含 Code 部分）。
+- `crates/canter-server/src/session_move/`（`mod.rs`、`bundle.rs`、`git.rs`）和 `crates/canter-tui/src/session_move.rs`（终端和命令行共用的搬运步骤）。
 - `docs/任务/P2-332-Work会话.md`、`P2-333-每轮改了哪些文件.md`：Work 会话怎么认、每轮扫描的上限。
 
 ## 在哪里干活
@@ -32,6 +36,16 @@
 - **搬回**：用 B 的现状比 B 导入时的清单，得出这段时间新建、改动、删除了什么；用 A 的现状比 A 搬走时的清单，A 上被动过的文件列成冲突，不悄悄覆盖，让用户逐个选。没冲突的照 B 的结果改到 A。
 - 文件夹里的符号链接、读不了的文件怎么处理你定，写进 DESIGN；原则是不跟着链接搬出文件夹以外的东西。
 
+## 接上 P2-334、P2-335 的地方（12-11 主控按合并后的代码核对）
+
+- **现在挡着 Work 的地方**：`crates/canter-server/src/session_move/mod.rs` 里预检和准备按 `SessionKind::Work` 回 `kindNotSupported`，生效时对 Work 回 `capabilityMissing`；`crates/canter-core/src/session_move.rs` 的 `try_begin_move` 现在是「非 Work」。本件放开 Work，Chat、Code 的行为不变。
+- **包**：照 P2-335 的做法在 `session_move/bundle.rs` 加放文件夹的分区，清单 `requiredCapabilities` 写 `sessionMoveWork`，旧目标据此回 `capabilityMissing`。现有上限照用：压缩后 256 MiB、解压后 1 GiB、最多 10,000 项；文件多或大的文件夹会碰到，回 `tooLarge` 并说清是哪一个上限。
+- **目标机器放哪、首次确认**：受管根目录用 P2-335 已有的那个（默认 `~/canter-moved`，服务端 `session_env.CANTER_MOVED_DIR` 可改），不另起配置。首次放置要用户确认目录的，沿用 P2-335 的 `workspacePath`、`workspaceAction: "directoryConfirmationRequired"`、生效时 `acceptedDirectory` 那一套，不另造一套。
+- **A 搬走时的清单要落盘**：照 P2-335 的出发记录那样写在会话目录里（不进包、写完同步到盘），服务端重启后搬回照样能比对。
+- **搬回时的冲突**：P2-335 的 Code 是整体判断「A 被动过」后给两个选项；Work 按对齐结论要逐个文件列冲突让用户选。接口形状你定，写进 README 步骤表；能复用 P2-335 的 `workspaceChanged` 和生效参数的就复用。没冲突的文件照 B 的结果改到 A。
+- **P2-335 审查的教训**：搬回写 A 之前要先确认不会覆盖 A 上搬走后才出现、或被改过的文件（P2-335 曾漏掉被 git 忽略的文件）。Work 没有 git 的忽略规则，按清单比对时 A 上搬走后新出现的文件也算「A 被动过」。
+- **框架已有的保证不能退**：生效与取消互斥、生效由不随请求结束的任务完成、冻结即有过期或回滚、确认失败先查 A、`tailEvents` 必填。打包、算哈希、写回文件夹耗时长，要放在这些保证之内做。
+
 ## 要做的
 
 1. **协议**：能力名 `sessionMoveWork`；搬回时冲突列表和逐个选择的接口（形状你定）；README 在 P2-334 那一节补 Work 的部分。新类型进 generated schema / TypeScript。
@@ -43,8 +57,8 @@
 
 - 用户验收：
   - 用户原话：「不能破坏现有的逻辑，尤其是 coding 的能力」，没点搬的人完全不受影响；「我回来之后可能又把远程接手的这个又转回我本机上」。
-  - 主控建议的验收场景（待用户确认）：在一个普通文件夹里 `canter work`，做一轮，`/move 5090`；在那边让它生成一个 Excel、删一个文件；`/move local` 搬回，本机文件夹里有那个 Excel、那个文件没了。另试一次：搬走后在本机改一个文件，搬回时这个文件列成冲突让选。
-- 验证只做这些：针对这件活的测试（文件夹搬过去内容一致；超上限回 `tooLarge`；搬回时新建、改动、删除都带回；A 上被动过的列成冲突、不覆盖；按用户的选择处理；符号链接不带出文件夹以外的东西；没点搬的会话和以前一样），加上改到的包各自全部测试跑一次，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`。觉得不够，在回复里说，不要自己加。
+  - 主控建议的验收场景（用户 12-11 确认）：在一个普通文件夹里 `canter work`，做一轮，`/move 5090`；在那边让它生成一个 Excel、删一个文件；`/move local` 搬回，本机文件夹里有那个 Excel、那个文件没了。另试一次：搬走后在本机改一个文件，搬回时这个文件列成冲突让选。
+- 验证只做这些：针对这件活的测试（文件夹搬过去内容一致；超上限回 `tooLarge`；搬回时新建、改动、删除都带回；A 上被动过的列成冲突、不覆盖；按用户的选择处理；符号链接不带出文件夹以外的东西；A 上搬走后新出现的文件也不被覆盖；A 的服务端重启后搬回照样能比对；没点搬的会话（含 Chat、Code 的搬运）和以前一样），加上改到的包各自全部测试跑一次，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`。觉得不够，在回复里说，不要自己加。
 
 ## 不要做
 
