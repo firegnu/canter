@@ -1,6 +1,7 @@
 //! Session move endpoints, staging lifecycle, and move-back replacement.
 mod bundle;
 mod git;
+mod work;
 
 use super::{ApiError, ApiPath, App, agent_sessions};
 use axum::{
@@ -32,11 +33,11 @@ use tokio::{
 };
 
 pub(crate) use bundle::MAX_BUNDLE_BYTES;
-use bundle::{BundleManifest, MAX_UNCOMPRESSED_BYTES, PackError, PackInput, Section, UnpackError};
+use bundle::{BundleManifest, MAX_UNCOMPRESSED_BYTES, PackInput, Section, UnpackError};
 
 const DEFAULT_TTL: Duration = Duration::from_secs(600);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const SUPPORTED_CAPABILITIES: &[&str] = &["sessionMoveCode"];
+const SUPPORTED_CAPABILITIES: &[&str] = &["sessionMoveCode", "sessionMoveWork"];
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 pub(crate) struct MoveManager {
@@ -357,6 +358,30 @@ fn staging_root(home: &Path) -> PathBuf {
     home.join("move-staging")
 }
 
+fn managed_root(app: &App) -> Result<PathBuf, &'static str> {
+    let path = app
+        .resolve_environment(None)
+        .get("CANTER_MOVED_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(&app.session_environment.home).join("canter-moved"));
+    if !path.is_absolute() {
+        return Err("CANTER_MOVED_DIR must be an absolute path.");
+    }
+    Ok(path)
+}
+
+fn available_workspace(root: &Path, id: &str) -> Option<PathBuf> {
+    (0..1000)
+        .map(|n| {
+            if n == 0 {
+                root.join(id)
+            } else {
+                root.join(format!("{id}-{n}"))
+            }
+        })
+        .find(|path| fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+}
+
 fn ensure_staging_root(home: &Path) -> io::Result<PathBuf> {
     let dir = staging_root(home);
     fs::DirBuilder::new()
@@ -599,13 +624,6 @@ async fn evaluate_eligibility(
     }
 
     let kind = root_snapshot.kind();
-    if kind == SessionKind::Work {
-        return Ok(Eligibility::Ineligible {
-            reason: MoveReason::KindNotSupported,
-            message: "Work sessions cannot be moved yet.".into(),
-            background_commands: Vec::new(),
-        });
-    }
     if kind == SessionKind::Code
         && let Err(error) = git::check(app, &root_snapshot.settings.cwd).await
     {
@@ -633,7 +651,7 @@ pub(super) async fn check(
     let family = agent_sessions::Family::lock(&app, &id, operation).await?;
     match evaluate_eligibility(&app, &id, &family).await? {
         Eligibility::Eligible { kind, .. } => Ok(Json(SessionMoveCheckResponse {
-            required_capability: (kind == SessionKind::Code).then(|| "sessionMoveCode".into()),
+            required_capability: bundle::capability(kind).map(str::to_owned),
             eligible: true,
             reason: None,
             message: None,
@@ -696,13 +714,6 @@ fn ineligible_from_readiness(
             MoveReason::BackgroundCommands,
             "Stop running background commands before moving this session.".into(),
             readiness.background_commands,
-        ));
-    }
-    if readiness.kind == SessionKind::Work {
-        return Some((
-            MoveReason::KindNotSupported,
-            "Work sessions cannot be moved yet.".into(),
-            Vec::new(),
         ));
     }
     None
@@ -844,8 +855,7 @@ pub(super) async fn prepare(
                 match root_session.try_begin_move(target.clone(), false).await {
                     Ok(ok) => ok,
                     Err(readiness) => {
-                        // Check children first when the root failed only due to kindNotSupported,
-                        // preserving runtime-reason precedence (e.g. subagentsRunning).
+                        // Report a blocking child before the generic root readiness failure.
                         if readiness.kind != SessionKind::Chat
                             && readiness.parent.is_none()
                             && readiness.moved_out_target.is_none()
@@ -1002,7 +1012,7 @@ pub(super) async fn prepare(
             };
             sequences.push((child.clone(), seq));
         }
-        let git_files = if kind == SessionKind::Code {
+        let (git_files, work_cwd) = if kind != SessionKind::Chat {
             let cwd = if let Some(session) = &opened_root {
                 session.snapshot().await.session.settings.cwd
             } else {
@@ -1012,11 +1022,18 @@ pub(super) async fn prepare(
                     .settings
                     .cwd
             };
-            Some(git::prepare(&app, &id, &cwd, params.include_git_history).await?)
+            if kind == SessionKind::Work {
+                (None, Some(PathBuf::from(cwd)))
+            } else {
+                (
+                    Some(git::prepare(&app, &id, &cwd, params.include_git_history).await?),
+                    None,
+                )
+            }
         } else {
-            None
+            (None, None)
         };
-        Ok::<_, MoveHttpError>((sequences, git_files))
+        Ok::<_, MoveHttpError>((sequences, git_files, work_cwd))
     })
     .await
     .unwrap_or_else(|_| {
@@ -1026,7 +1043,7 @@ pub(super) async fn prepare(
             vec![],
         ))
     });
-    let (child_sequences, git_files) = match prep {
+    let (child_sequences, git_files, work_cwd) = match prep {
         Ok(value) => value,
         Err(error) => {
             rollback_prepare(&app, &id, &child_ids, &move_id, Some(&bundle_path)).await;
@@ -1044,11 +1061,10 @@ pub(super) async fn prepare(
         last_event_seq,
         model,
         child_ids: child_ids.clone(),
-        required_capabilities: if kind == SessionKind::Code {
-            vec!["sessionMoveCode".into()]
-        } else {
-            vec![]
-        },
+        required_capabilities: bundle::capability(kind)
+            .map(str::to_owned)
+            .into_iter()
+            .collect(),
         sandbox_enabled,
     };
     let max_bytes = app.moves.max_bundle_bytes;
@@ -1071,87 +1087,45 @@ pub(super) async fn prepare(
         }
     };
 
-    let pack_result = if let Some(session) = opened_root {
-        let bundle_path_clone = bundle_path.clone();
-        let manifest_clone = manifest.clone();
-        session
-            .with_move_pack_lock(move |store, sid, locked_seq| {
-                let mut manifest = manifest_clone;
-                manifest.last_event_seq = locked_seq;
-                let session_dir = store.session_dir(sid).map_err(CoreError::from)?;
-                let input = PackInput {
-                    manifest: &manifest,
-                    session_dir: &session_dir,
-                    child_dirs: &child_dirs,
-                    uploads_dir: Some(&uploads_dir),
-                    child_uploads: &child_uploads,
-                    chat_dir: chat_dir.as_deref(),
-                    git_dir: git_files.as_ref().map(|files| files.path()),
-                };
-                match bundle::pack_bundle(&bundle_path_clone, &input, max_bytes) {
-                    Ok(size) => Ok((size, locked_seq)),
-                    Err(PackError::TooLarge) => Err(CoreError {
-                        code: ErrorCode::InvalidRequest,
-                        message: format!(
-                            "Session bundle exceeds the move limit of {max_bytes} bytes"
-                        ),
-                    }),
-                    Err(PackError::Io) => Err(CoreError {
-                        code: ErrorCode::Internal,
-                        message: "Failed to pack session bundle".into(),
-                    }),
-                }
-            })
-            .await
+    let dest = bundle_path.clone();
+    let pack = move |store: &Store, sid: &str, seq: u64| {
+        let mut manifest = manifest;
+        manifest.last_event_seq = seq;
+        let session_dir = store.session_dir(sid).map_err(CoreError::from)?;
+        let input = PackInput {
+            manifest: &manifest,
+            session_dir: &session_dir,
+            child_dirs: &child_dirs,
+            uploads_dir: Some(&uploads_dir),
+            child_uploads: &child_uploads,
+            chat_dir: chat_dir.as_deref(),
+            work_cwd: work_cwd.as_deref(),
+            git_dir: git_files.as_ref().map(|files| files.path()),
+        };
+        Ok(bundle::pack_bundle(&dest, &input, max_bytes).map(|(size, record)| (size, seq, record)))
+    };
+    let packed = if let Some(session) = opened_root {
+        session.with_move_pack_lock(pack).await
     } else {
         let store = app.store.clone();
         let sid = id.clone();
-        let bundle_path_clone = bundle_path.clone();
-        tokio::task::spawn_blocking(move || {
-            let session_dir = store.session_dir(&sid).map_err(CoreError::from)?;
-            let input = PackInput {
-                manifest: &manifest,
-                session_dir: &session_dir,
-                child_dirs: &child_dirs,
-                uploads_dir: Some(&uploads_dir),
-                child_uploads: &child_uploads,
-                chat_dir: chat_dir.as_deref(),
-                git_dir: git_files.as_ref().map(|files| files.path()),
-            };
-            match bundle::pack_bundle(&bundle_path_clone, &input, max_bytes) {
-                Ok(size) => Ok((size, manifest.last_event_seq)),
-                Err(PackError::TooLarge) => Err(CoreError {
-                    code: ErrorCode::InvalidRequest,
-                    message: format!("Session bundle exceeds the move limit of {max_bytes} bytes"),
-                }),
-                Err(PackError::Io) => Err(CoreError {
+        tokio::task::spawn_blocking(move || pack(&store, &sid, last_event_seq))
+            .await
+            .unwrap_or_else(|_| {
+                Err(CoreError {
                     code: ErrorCode::Internal,
                     message: "Failed to pack session bundle".into(),
-                }),
-            }
-        })
-        .await
-        .map_err(|_| CoreError {
-            code: ErrorCode::Internal,
-            message: "Failed to pack session bundle".into(),
-        })?
+                })
+            })
     };
-
-    let (size_bytes, final_seq) = match pack_result {
+    let (size_bytes, final_seq, work_record) = match packed
+        .map_err(MoveHttpError::from)
+        .and_then(|result| result.map_err(|e| e.into_http(max_bytes, kind)))
+    {
         Ok(result) => result,
         Err(error) => {
             rollback_prepare(&app, &id, &child_ids, &move_id, Some(&bundle_path)).await;
-            if error.code == ErrorCode::InvalidRequest
-                && error.message.contains("exceeds the move limit")
-            {
-                return Err(MoveHttpError::new(
-                    StatusCode::PAYLOAD_TOO_LARGE,
-                    ErrorCode::InvalidRequest,
-                    Some(MoveReason::TooLarge),
-                    error.message,
-                ));
-            }
-            return Err(error.into());
+            return Err(error);
         }
     };
 
@@ -1160,6 +1134,13 @@ pub(super) async fn prepare(
     {
         let mut state = app.moves.inner.lock().await;
         if let Some(export) = state.exports.get_mut(&move_id) {
+            if let Some(record) = work_record
+                && let Err(error) = work::publish_departure(record)
+            {
+                drop(state);
+                rollback_prepare(&app, &id, &child_ids, &move_id, Some(&bundle_path)).await;
+                return Err(error);
+            }
             export.size_bytes = size_bytes;
             export.packed_event_seq = final_seq;
             export.child_sequences = child_sequences;
@@ -1365,6 +1346,12 @@ pub(super) async fn import(
     .await
     .map_err(|_| MoveHttpError::internal())?
     .map_err(|error| match error {
+        UnpackError::EntryLimit => MoveHttpError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::InvalidRequest,
+            Some(MoveReason::TooLarge),
+            "Work bundle exceeds the 10,000 entry limit.",
+        ),
         UnpackError::TooLarge => MoveHttpError::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             ErrorCode::InvalidRequest,
@@ -1445,8 +1432,24 @@ pub(super) async fn import(
     let move_back =
         verify_target_slot(&app, &session_id, &manifest.child_ids, &staging_dir).await?;
 
+    let mut work_conflicts = Vec::new();
     let (workspace_path, workspace_action) = if manifest.kind == SessionKind::Code {
         let (path, action) = git::placement(&app, &session_id, &staging_dir, move_back).await?;
+        (Some(path), action)
+    } else if manifest.kind == SessionKind::Work {
+        let app = app.clone();
+        let sid = session_id.clone();
+        let stage = staging_dir.clone();
+        let (path, conflicts) =
+            tokio::task::spawn_blocking(move || work::placement(&app, &sid, &stage, move_back))
+                .await
+                .map_err(|_| MoveHttpError::internal())??;
+        let action = if !move_back {
+            Some(MoveReason::DirectoryConfirmationRequired)
+        } else {
+            (!conflicts.is_empty()).then_some(MoveReason::WorkspaceChanged)
+        };
+        work_conflicts = conflicts;
         (Some(path), action)
     } else {
         (None, None)
@@ -1499,6 +1502,7 @@ pub(super) async fn import(
         move_back,
         workspace_path,
         workspace_action,
+        work_conflicts,
         expires_at: expires_at_ms,
     }))
 }
@@ -2137,14 +2141,7 @@ pub(super) async fn activate(
                     (cwd, uploads_canonical.into_os_string().into_string().ok())
                 }
                 SessionKind::Code => (workspace.as_ref().unwrap().cwd.clone(), None),
-                SessionKind::Work => {
-                    return Err(MoveHttpError::new(
-                        StatusCode::BAD_REQUEST,
-                        ErrorCode::InvalidRequest,
-                        Some(MoveReason::CapabilityMissing),
-                        "Target server cannot activate this session kind yet.",
-                    ));
-                }
+                SessionKind::Work => (String::new(), None),
             };
 
             let store = app.store.clone();
@@ -2156,15 +2153,30 @@ pub(super) async fn activate(
             let to_clone = to.clone();
             let prices = app.metadata().2.prices;
 
+            let work_app = app.clone();
             let installed = tokio::task::spawn_blocking(move || {
-                install_staged_import(
+                let work = if kind == SessionKind::Work {
+                    Some(work::install(
+                        &work_app,
+                        &sid,
+                        &staging_clone,
+                        move_back,
+                        &params,
+                    )?)
+                } else {
+                    None
+                };
+                let cwd = work
+                    .as_ref()
+                    .map_or(new_cwd.as_str(), |workspace| workspace.cwd.as_str());
+                let result = install_staged_import(
                     &store,
                     &upload_root,
                     &sid,
                     kind,
                     &children_clone,
                     &staging_clone,
-                    &new_cwd,
+                    cwd,
                     uploads_dir_str.as_deref(),
                     model_override.as_deref(),
                     sandbox_enabled,
@@ -2172,7 +2184,11 @@ pub(super) async fn activate(
                     &prices,
                     &from_clone,
                     to_clone.as_deref(),
-                )
+                );
+                if let Some(work) = work {
+                    work.finish(result.is_ok())?;
+                }
+                result
             })
             .await
             .map_err(|_| MoveHttpError::internal())

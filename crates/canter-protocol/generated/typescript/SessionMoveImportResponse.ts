@@ -2,7 +2,7 @@
 import type { MoveReason } from "./MoveReason";
 import type { SessionKind } from "./SessionKind";
 
-export type SessionMoveImportResponse = { importId: string, sessionId: string, kind: SessionKind, model: string, moveBack: boolean, workspacePath?: string, workspaceAction?: MoveReason,
+export type SessionMoveImportResponse = { importId: string, sessionId: string, kind: SessionKind, model: string, moveBack: boolean, workConflicts?: Array<string>, workspacePath?: string, workspaceAction?: MoveReason,
 /**
  * Unix time in milliseconds when this staged import expires if not activated.
  */

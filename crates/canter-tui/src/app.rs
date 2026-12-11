@@ -176,7 +176,7 @@ pub enum Action {
     /// mode, and switch to it.
     NewSession,
     ForkSession,
-    MoveDecision(bool),
+    MoveDecision(Option<bool>),
     MoveSession {
         existing_clone: Option<String>,
         target: String,

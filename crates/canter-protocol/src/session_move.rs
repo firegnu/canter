@@ -110,6 +110,9 @@ pub struct SessionMoveImportResponse {
     pub kind: SessionKind,
     pub model: String,
     pub move_back: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub work_conflicts: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub workspace_path: Option<String>,
@@ -142,6 +145,13 @@ pub struct SessionMoveConfirmResponse {
     pub tail_events: Vec<Event>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WorkConflictChoice {
+    KeepLocal,
+    UseIncoming,
+}
+
 /// POST /v1/sessions/{id}/move/activate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +166,9 @@ pub struct SessionMoveActivateParams {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional = nullable)]
     pub new_worktree: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(optional = nullable)]
+    pub work_choices: std::collections::BTreeMap<String, WorkConflictChoice>,
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

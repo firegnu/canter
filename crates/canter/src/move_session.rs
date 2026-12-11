@@ -5,7 +5,7 @@ use std::io::Write;
 
 use canter_protocol::MoveReason;
 use canter_tui::session_move::{
-    MoveProgress, MoveRequest, continue_command, move_session_with_choice,
+    MoveProgress, MovePrompt, MoveRequest, continue_command, move_session_with_prompt,
 };
 
 use crate::Context;
@@ -118,7 +118,7 @@ pub async fn run(args: Args, context: Context) -> Result<String, String> {
     };
 
     let mut last_phase = String::new();
-    let outcome = move_session_with_choice(&source.client, &target.client, request, move |progress| {
+    let outcome = move_session_with_prompt(&source.client, &target.client, request, move |progress| {
         let line = progress.to_string();
         let phase = match progress {
             MoveProgress::Transferring { transferred, total }
@@ -132,16 +132,33 @@ pub async fn run(args: Args, context: Context) -> Result<String, String> {
             last_phase = phase;
             let _ = writeln!(std::io::stderr(), "{line}");
         }
-    }, |path,changed| async move {
+    }, |path, prompt| async move {
         tokio::task::spawn_blocking(move || {
-            if changed {
-                eprintln!("The original workspace changed. Stay on the source, or move to a new worktree at {path}?");
-            } else {eprintln!("Move the session into {path}?");}
+            match prompt {
+                MovePrompt::WorkConflict => {
+                    eprintln!("The target path changed: {path}");
+                    loop {
+                        eprint!("Keep the target version [k], use the incoming version [i], or cancel [q]? ");
+                        std::io::stderr().flush().ok()?;
+                        let mut reply = String::new();
+                        if std::io::stdin().read_line(&mut reply).ok()? == 0 { return None; }
+                        match reply.trim().to_ascii_lowercase().as_str() {
+                            "k" => return Some(false),
+                            "i" => return Some(true),
+                            "q" => return None,
+                            _ => continue,
+                        }
+                    }
+                }
+                MovePrompt::NewWorktree => eprintln!("The original workspace changed. Stay on the source, or move to a new worktree at {path}?"),
+                MovePrompt::Directory => eprintln!("Move the session into {path}?"),
+            }
             eprint!("Enter y to move, or press Enter to stay on the source [y/N]: ");
-            let _=std::io::stderr().flush();
-            let mut reply=String::new();
-            std::io::stdin().read_line(&mut reply).is_ok() && matches!(reply.trim().to_ascii_lowercase().as_str(),"y"|"yes")
-        }).await.unwrap_or(false)
+            std::io::stderr().flush().ok()?;
+            let mut reply = String::new();
+            std::io::stdin().read_line(&mut reply).ok()?;
+            Some(matches!(reply.trim().to_ascii_lowercase().as_str(), "y"|"yes"))
+        }).await.unwrap_or(None)
     })
     .await
     .map_err(|failure| {

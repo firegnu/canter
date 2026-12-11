@@ -204,6 +204,38 @@ where
     C: FnMut(String, bool) -> R,
     R: Future<Output = bool>,
 {
+    move_session_with_prompt(source, target, request, on_progress, move |path, prompt| {
+        let answer = (prompt != MovePrompt::WorkConflict)
+            .then(|| choose(path, prompt == MovePrompt::NewWorktree));
+        async move {
+            match answer {
+                Some(answer) => Some(answer.await),
+                None => None,
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MovePrompt {
+    Directory,
+    NewWorktree,
+    WorkConflict,
+}
+
+pub async fn move_session_with_prompt<F, C, R>(
+    source: &Client,
+    target: &Client,
+    request: MoveRequest,
+    on_progress: F,
+    mut choose: C,
+) -> Result<MoveOutcome, MoveFailure>
+where
+    F: FnMut(MoveProgress) + Send + 'static,
+    C: FnMut(String, MovePrompt) -> R,
+    R: Future<Output = Option<bool>>,
+{
     let progress = Arc::new(Mutex::new(on_progress));
     let mut include_git_history = false;
     let mut retried_workspace = false;
@@ -249,8 +281,8 @@ async fn move_once<F, C, R>(
 ) -> Result<MoveOutcome, MoveFailure>
 where
     F: FnMut(MoveProgress) + Send + 'static,
-    C: FnMut(String, bool) -> R,
-    R: Future<Output = bool>,
+    C: FnMut(String, MovePrompt) -> R,
+    R: Future<Output = Option<bool>>,
 {
     let report = |event: MoveProgress| {
         if let Ok(mut cb) = progress.lock() {
@@ -494,17 +526,44 @@ where
         }
     };
 
-    let new_worktree = imported.workspace_action == Some(MoveReason::WorkspaceChanged);
+    let new_worktree = imported.kind == canter_protocol::SessionKind::Code
+        && imported.workspace_action == Some(MoveReason::WorkspaceChanged);
+    let mut work_choices = std::collections::BTreeMap::new();
     let mut accepted_directory = None;
     if let Some(reason) = imported.workspace_action {
         let path = imported.workspace_path.clone().unwrap_or_default();
-        let allowed = matches!(
-            reason,
-            MoveReason::WorkspaceChanged | MoveReason::DirectoryConfirmationRequired
-        ) && !path.is_empty()
-            && tokio::time::timeout(Duration::from_secs(600), choose(path.clone(), new_worktree))
-                .await
-                .unwrap_or(false);
+        let allowed = tokio::time::timeout(Duration::from_secs(600), async {
+            if reason == MoveReason::WorkspaceChanged
+                && imported.kind == canter_protocol::SessionKind::Work
+            {
+                if imported.work_conflicts.is_empty() {
+                    return false;
+                }
+                for path in &imported.work_conflicts {
+                    let choice = match choose(path.clone(), MovePrompt::WorkConflict).await {
+                        Some(true) => canter_protocol::WorkConflictChoice::UseIncoming,
+                        Some(false) => canter_protocol::WorkConflictChoice::KeepLocal,
+                        None => return false,
+                    };
+                    work_choices.insert(path.clone(), choice);
+                }
+                return true;
+            }
+            let prompt = if new_worktree {
+                MovePrompt::NewWorktree
+            } else if reason == MoveReason::DirectoryConfirmationRequired {
+                MovePrompt::Directory
+            } else {
+                return false;
+            };
+            if path.is_empty() || choose(path.clone(), prompt).await != Some(true) {
+                return false;
+            }
+            accepted_directory = Some(path);
+            true
+        })
+        .await
+        .unwrap_or(false);
         if !allowed {
             let cancel = target
                 .move_import_cancel(&imported.import_id, Some(&request.session_id))
@@ -525,7 +584,6 @@ where
                 "Move cancelled. Continue on the source server.",
             ));
         }
-        accepted_directory = Some(path);
     }
 
     // 5. Confirm on source (session becomes read-only `movedOut`).
@@ -591,6 +649,7 @@ where
         import_id: imported.import_id.clone(),
         accepted_directory,
         new_worktree,
+        work_choices,
         existing_clone: request.existing_clone,
         from: request.source_name.clone(),
         to: Some(request.target_name.clone()),
@@ -823,6 +882,7 @@ mod tests {
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
                         model: "m".into(),
+                        work_conflicts: vec![],
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })
@@ -985,6 +1045,7 @@ mod tests {
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
                         model: "m".into(),
+                        work_conflicts: vec![],
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })
@@ -1044,6 +1105,7 @@ mod tests {
                 &SessionMoveActivateParams {
                     accepted_directory: None,
                     new_worktree: false,
+                    work_choices: Default::default(),
                     existing_clone: None,
                     import_id: "imp2".into(),
                     from: "local".into(),

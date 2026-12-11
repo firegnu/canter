@@ -1732,8 +1732,8 @@ enum Message {
     MoveProgress(String),
     MoveChoice {
         path: String,
-        changed: bool,
-        reply: tokio::sync::oneshot::Sender<bool>,
+        prompt: crate::session_move::MovePrompt,
+        reply: tokio::sync::oneshot::Sender<Option<bool>>,
     },
     MoveFinished {
         existing_clone: Option<String>,
@@ -1846,7 +1846,7 @@ fn terminal_event(app: &mut App, frame: u64, at: i64, event: TermEvent) -> Optio
 /// Carries out what the user asked for, without blocking the screen, except
 /// for switching to another session.
 struct Chat<C> {
-    move_reply: Option<tokio::sync::oneshot::Sender<bool>>,
+    move_reply: Option<tokio::sync::oneshot::Sender<Option<bool>>>,
     session_file: Option<crate::session_file::SessionFile>,
     connector: Arc<C>,
     client: Client,
@@ -2292,23 +2292,23 @@ impl<C: Connector> Chat<C> {
             };
             let progress_sender = sender.clone();
             let choice_sender = sender.clone();
-            let result = crate::session_move::move_session_with_choice(
+            let result = crate::session_move::move_session_with_prompt(
                 &source,
                 &target_client,
                 request,
                 move |progress| {
                     let _ = progress_sender.send(Message::MoveProgress(progress.to_string()));
                 },
-                move |path, changed| {
+                move |path, prompt| {
                     let choice_sender = choice_sender.clone();
                     async move {
                         let (reply, answer) = tokio::sync::oneshot::channel();
                         let _ = choice_sender.send(Message::MoveChoice {
                             path,
-                            changed,
+                            prompt,
                             reply,
                         });
-                        answer.await.unwrap_or(false)
+                        answer.await.unwrap_or(None)
                     }
                 },
             )
@@ -2642,36 +2642,45 @@ impl<C: Connector> Chat<C> {
             }
             Message::MoveChoice {
                 path,
-                changed,
+                prompt,
                 reply,
             } => {
                 self.move_reply = Some(reply);
                 use crate::commands::{CHOOSE, Choice, Chooser};
+                use crate::session_move::MovePrompt;
+                let (title, no, yes) = match prompt {
+                    MovePrompt::Directory => (
+                        "Confirm target directory",
+                        "Stay on the source server",
+                        "Move to this directory",
+                    ),
+                    MovePrompt::NewWorktree => (
+                        "The original workspace changed",
+                        "Stay on the source server",
+                        "Move into a new worktree",
+                    ),
+                    MovePrompt::WorkConflict => (
+                        "This path changed on the target",
+                        "Keep the target version",
+                        "Use the incoming version",
+                    ),
+                };
                 app.choose(Chooser {
-                    title: if changed {
-                        "The original workspace changed"
-                    } else {
-                        "Confirm target directory"
-                    },
+                    title,
                     detail: path,
-                    back: Some(Action::MoveDecision(false)),
+                    back: Some(Action::MoveDecision(None)),
                     keys: CHOOSE,
                     selected: 0,
                     choices: vec![
                         Choice {
-                            label: "Stay on the source server".into(),
+                            label: no.into(),
                             about: String::new(),
-                            action: Action::MoveDecision(false),
+                            action: Action::MoveDecision(Some(false)),
                         },
                         Choice {
-                            label: if changed {
-                                "Move into a new worktree"
-                            } else {
-                                "Move to this directory"
-                            }
-                            .into(),
+                            label: yes.into(),
                             about: String::new(),
-                            action: Action::MoveDecision(true),
+                            action: Action::MoveDecision(Some(true)),
                         },
                     ],
                 });

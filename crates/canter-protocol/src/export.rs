@@ -160,6 +160,7 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         SessionMoveImportResponse,
         SessionMoveConfirmParams,
         SessionMoveConfirmResponse,
+        WorkConflictChoice,
         SessionMoveActivateParams,
         SessionMoveActivateResponse,
         SessionMoveCancelParams,

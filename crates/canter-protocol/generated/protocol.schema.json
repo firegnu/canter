@@ -10223,6 +10223,12 @@
         "moveBack": {
           "type": "boolean"
         },
+        "workConflicts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "workspacePath": {
           "type": [
             "string",
@@ -10294,6 +10300,13 @@
         "target"
       ]
     },
+    "WorkConflictChoice": {
+      "type": "string",
+      "enum": [
+        "keepLocal",
+        "useIncoming"
+      ]
+    },
     "SessionMoveActivateParams": {
       "type": "object",
       "properties": {
@@ -10314,6 +10327,12 @@
         },
         "newWorktree": {
           "type": "boolean"
+        },
+        "workChoices": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/WorkConflictChoice"
+          }
         },
         "from": {
           "type": "string"
