@@ -489,11 +489,7 @@ impl Store {
 
     /// Resolve a saved image filename within its owning session directory.
     pub fn image_path(&self, id: &str, name: &str) -> Result<PathBuf, StoreError> {
-        let mut components = std::path::Path::new(name).components();
-        if !name.starts_with("image-")
-            || !matches!(components.next(), Some(std::path::Component::Normal(_)))
-            || components.next().is_some()
-        {
+        if !name.starts_with("image-") || name.contains(['/', '\0']) {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid image filename").into(),
             );

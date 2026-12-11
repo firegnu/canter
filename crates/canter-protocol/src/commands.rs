@@ -29,6 +29,7 @@ pub struct GoalResponse {
 
 pub mod routes {
     pub const SESSION_FILES: &str = "/v1/sessions/{id}/files";
+    pub const SESSION_IMAGE: &str = "/v1/sessions/{id}/images/{name}";
     pub const WORKSPACE_SUMMARY: &str = "/v1/sessions/{id}/workspace/summary";
     pub const WORKSPACE_DIFF: &str = "/v1/sessions/{id}/workspace/diff";
     pub const WORKSPACE_STATUS: &str = "/v1/sessions/{id}/workspace/status";

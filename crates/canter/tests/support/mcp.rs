@@ -159,6 +159,93 @@ async fn rpc(
 }
 
 #[tokio::test]
+async fn session_images_serves_pasted_read_and_mcp_images_by_event_filename() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use canter_protocol::{Item, ToolContentItem, UserInput};
+
+    let picture = |format| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(16, 16)
+            .write_to(&mut bytes, format)
+            .unwrap();
+        bytes.into_inner()
+    };
+    let pasted = picture(image::ImageFormat::Png);
+    let file = picture(image::ImageFormat::Gif);
+    let screenshot = picture(image::ImageFormat::WebP);
+    let http = HttpMcp::start(&["screenshot"]).await;
+    http.state.lock().unwrap().result = Some(json!({"content":[{
+        "type":"image", "mimeType":"image/webp", "data":STANDARD.encode(&screenshot)
+    }]}));
+    let mut fixture = Fixture::start_with_mcp(
+        vec![
+            call_with_arguments(&["read"], r#"{"path":"picture.bin"}"#),
+            call(&["mcp__remote__screenshot"]),
+            text_reply(),
+        ],
+        "deepseek-flash",
+        None,
+        json!({}),
+        json!({"remote":http.config()}),
+    )
+    .await;
+    fs::write(fixture.root.path().join("work/picture.bin"), &file).unwrap();
+    let created: SessionCreateResponse = fixture.request(Method::POST, "/v1/sessions", json!({
+        "cwd":fixture.root.path().join("work"), "env":{"HOME":fixture.root.path().join("home")},
+        "model":"deepseek-flash", "approvalPolicy":"allowAll", "clientName":"test"
+    })).await.json().await.unwrap();
+    let id = created.session.id;
+    fixture.request(Method::POST, &format!("/v1/sessions/{id}/input"), json!({
+        "input":[{"type":"image","url":format!("data:image/png;base64,{}", STANDARD.encode(&pasted))}],
+        "clientName":"test"
+    })).await.error_for_status().unwrap();
+
+    let events = complete(&fixture, &id, created.event_seq).await;
+    let mut copies = Vec::new();
+    for event in &events {
+        match &event.payload {
+            EventPayload::TurnCompleted { turn } => {
+                let UserInput::LocalImage { path, .. } = &turn.input[0] else {
+                    panic!("expected saved user image")
+                };
+                copies.push((path, "image/png", pasted.as_slice()));
+            }
+            EventPayload::ItemCompleted { item, .. } => {
+                let (items, mime, bytes) = match item {
+                    Item::FileRead { content_items, .. } => {
+                        (content_items, "image/gif", file.as_slice())
+                    }
+                    Item::McpToolCall { content_items, .. } => {
+                        (content_items, "image/webp", screenshot.as_slice())
+                    }
+                    _ => continue,
+                };
+                let [ToolContentItem::LocalImage { path, .. }] = items.as_slice() else {
+                    panic!("expected saved {mime} tool image")
+                };
+                copies.push((path, mime, bytes));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(copies.len(), 3);
+    for (path, mime, bytes) in copies {
+        let response = fixture
+            .client
+            .get(format!("http://localhost/v1/sessions/{id}/images/{path}"))
+            .header("accept-encoding", "gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{mime}");
+        assert_eq!(response.headers()["content-type"], mime);
+        assert_eq!(response.content_length(), Some(bytes.len() as u64));
+        assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+    }
+    fixture.stop().await;
+}
+
+#[tokio::test]
 async fn image_downscale_mcp_saves_a_smaller_copy() {
     use base64::Engine;
     let http = HttpMcp::start(&["screenshot"]).await;

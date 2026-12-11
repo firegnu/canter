@@ -272,6 +272,55 @@ async fn local_token_commands_store_only_private_hashes_and_preserve_other_clien
 }
 
 #[tokio::test]
+async fn session_images_advertises_and_authenticates_remote_reads() {
+    let server = Server::start(Some(json!(true))).await;
+    let token = server.token("phone").await;
+    let info: Value = server
+        .tcp
+        .get(server.url("/v1/info"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("sessionImages"))
+    );
+
+    let id = server.create().await;
+    let bytes = b"GIF87a";
+    fs::write(
+        server
+            .root
+            .path()
+            .join("state/sessions")
+            .join(&id)
+            .join("image-old.gif"),
+        bytes,
+    )
+    .unwrap();
+    let url = server.url(&format!("/v1/sessions/{id}/images/image-old.gif"));
+    let denied = server.tcp.get(&url).send().await.unwrap();
+    assert_eq!(denied.status(), 401);
+    assert_eq!(
+        denied.json::<Value>().await.unwrap()["code"],
+        "unauthorized"
+    );
+
+    let response = server.tcp.get(url).bearer_auth(token).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["content-type"], "image/gif");
+    assert_eq!(response.content_length(), Some(bytes.len() as u64));
+    assert_eq!(response.bytes().await.unwrap().as_ref(), bytes);
+    server.stop().await;
+}
+
+#[tokio::test]
 async fn tcp_requires_authentication_before_routing_or_processing_bodies() {
     let server = Server::start(Some(json!(true))).await;
     let token = server.token("phone").await;

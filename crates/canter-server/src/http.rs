@@ -48,6 +48,9 @@ pub(crate) mod cleanup;
 #[path = "session_files.rs"]
 pub(crate) mod session_files;
 
+#[path = "session_images.rs"]
+mod session_images;
+
 #[path = "session_move/mod.rs"]
 pub(crate) mod session_move;
 
@@ -555,6 +558,12 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
                 .fallback(|| async { ApiError::invalid() })
                 .with_state(app.clone()),
         )
+        .route(
+            routes::SESSION_IMAGE,
+            get(session_images::read)
+                .fallback(|| async { ApiError::invalid() })
+                .with_state(app.clone()),
+        )
         // Move bundles are already gzip-compressed with an exact Content-Length.
         .route(
             routes::SESSION_MOVE_BUNDLE,
@@ -737,6 +746,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "chatSessions".into(),
             "workSessions".into(),
             "sessionFiles".into(),
+            "sessionImages".into(),
             "workspaceQueries".into(),
             "workspaceFile".into(),
             "workspaceDownload".into(),
