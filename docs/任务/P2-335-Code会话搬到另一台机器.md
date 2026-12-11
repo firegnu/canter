@@ -95,3 +95,10 @@
 导入选目录时，以及生效持有索引锁、即将运行 `read-tree -u -m` 时，都按 A 的忽略规则检查两棵工作树之间新增、变类型的路径。检查涵盖挡住上级目录的文件，以及将被替换的目录里的忽略文件。发现冲突即返回 `workspaceChanged`，用户可留在 B 或搬到 A 的新 worktree。测试验证了两种选择均保留 A 的原文件，也验证了同目录里无关的忽略文件不会挡住搬回。在不区分大小写的卷上，Git 默认的字面路径查询会漏掉同一文件的另一种拼写，现按仓库的 `core.ignoreCase` 设置匹配。
 
 5 项直接相关的服务端和 CLI 测试全部通过，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 和 `git diff --check` 均通过。其余审查意见依主控判断留待合并后处理。
+
+## 主控审查（12-11，canter/main）
+
+- 看了 diff：对现有代码只放开 git 进程封装的可见性、`try_begin_move` 由「只 Chat」放宽为「非 Work」、`/v1/info` 加 `sessionMoveCode`、测试结构体补字段；旧测试只改了主控批准的一条断言（非 git 目录的 Code 预检回 `gitUnsupported`）。
+- 交叉审查（Claude Code，opus[1m] / xhigh）结论可以合并、没有必须改；建议改 1（搬回原目录会覆盖 A 上被忽略的文件，实测确认、找不回）用户 12-11 同意合并前修，`d7e4af4` 修掉，主控核对了 diff：导入选目录和原地写入前都查，撞上回 `workspaceChanged`。建议改 2、3 和可以不改 1–3 记进 HANDOFF；本件顺带修掉的 P2-334 三项遗留从 HANDOFF 删掉。
+- 合并前全套：`cargo nextest run --all-targets` 第一次 1 项失败（`schedules_tests::history_cap_preserves_active_waiting_run_and_prevents_overlap`，34 秒，本件没碰定时任务），单独复跑 0.7 秒通过；`--no-fail-fast` 重跑全套 2429 通过、50 跳过；`cargo test --doc --workspace` 通过。
+- 结果：返工 1 次
