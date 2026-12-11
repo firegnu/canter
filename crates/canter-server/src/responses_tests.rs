@@ -379,6 +379,7 @@ async fn two_tool_loops_pause_at_last_disconnect_replay_privately_and_resume() {
         registry_changed: Default::default(),
         managed: Default::default(),
         schedules: Default::default(),
+        moves: Default::default(),
         pauses: Default::default(),
         draining: Default::default(),
         stopped: CancellationToken::new(),

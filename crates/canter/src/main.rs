@@ -108,6 +108,12 @@ async fn run(arguments: Vec<std::ffi::OsString>, parsed: Result<Command, String>
                 .map(|output| print!("{output}")),
             Err(error) => Err(error),
         },
+        Ok(Command::Move(args)) => match context() {
+            Ok(context) => canter::move_session::run(args, context)
+                .await
+                .map(|output| print!("{output}")),
+            Err(error) => Err(error),
+        },
         Ok(Command::Usage) => match context() {
             Ok(context) => canter::usage(context)
                 .await

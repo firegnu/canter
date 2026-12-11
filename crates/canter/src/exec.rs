@@ -177,6 +177,7 @@ async fn run_inner(
     let mut client = connection.client.with_sandbox_disabled(args.yolo);
     let connector = crate::ServerConnector {
         state_dir: context.state_dir.clone(),
+        executable: context.executable.clone(),
         sandbox_disabled: args.yolo,
         remote: context
             .server

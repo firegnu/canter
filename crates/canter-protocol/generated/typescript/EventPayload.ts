@@ -25,7 +25,7 @@ import type { SessionStatus } from "./SessionStatus";
 import type { TokenUsage } from "./TokenUsage";
 import type { Turn } from "./Turn";
 
-export type EventPayload = { "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.kind", kind: SessionKind, } | { "type": "session.parent", parent: SessionParent, } | { "type": "session.scheduled", schedule: SessionSchedule, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
+export type EventPayload = { "type": "session.sandboxUpdated", pendingEnabled: boolean | null, } | { "type": "session.moving", moving: boolean, target?: string, } | { "type": "session.movedOut", target: string, } | { "type": "session.movedIn", from: string, } | { "type": "session.moveReclaimed" } | { "type": "session.promptSuggestion", turnId: string | null, text: string, } | { "type": "session.promptSuggestionsReduced" } | { "type": "session.kind", kind: SessionKind, } | { "type": "session.parent", parent: SessionParent, } | { "type": "session.scheduled", schedule: SessionSchedule, } | { "type": "telemetry.compaction", turnId: string, itemId: string, trigger?: CompactionTrigger,
 /**
  * Summary request shape: `prefix` or `transcript`; absent in older events.
  */

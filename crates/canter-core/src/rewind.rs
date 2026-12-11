@@ -49,6 +49,7 @@ struct Boundary {
     users: usize,
     skills: usize,
     changes: usize,
+    predates_move: bool,
 }
 
 #[derive(Default)]
@@ -64,7 +65,16 @@ impl Checkpoints {
             users,
             skills,
             changes: self.changes.len(),
+            predates_move: false,
         });
+    }
+    pub fn move_boundary(&mut self) {
+        for boundary in &mut self.boundaries {
+            boundary.predates_move = true;
+        }
+        for change in &mut self.changes {
+            change.inactive = true;
+        }
     }
     pub fn clear_boundaries(&mut self) {
         self.boundaries.clear();
@@ -108,6 +118,9 @@ impl Checkpoints {
         }
     }
     fn files(&self, boundary: &Boundary) -> BTreeMap<String, (FileChange, FileChange)> {
+        if boundary.predates_move {
+            return BTreeMap::new();
+        }
         let mut files = BTreeMap::new();
         for change in self.changes[boundary.changes..]
             .iter()
@@ -212,24 +225,30 @@ impl State {
                 "choose files, conversation, or both",
             ));
         }
-        self.rewind
-            .boundaries
-            .iter()
-            .find(|b| b.turn_id == params.before_turn_id)
-            .filter(|_| {
-                self.journal
-                    .snapshot
-                    .turns
-                    .iter()
-                    .any(|turn| turn.id == params.before_turn_id && rewind_input(turn).is_some())
-            })
-            .cloned()
-            .ok_or_else(|| {
-                CoreError::new(
-                    ErrorCode::TurnMismatch,
-                    "turn is unavailable or predates the latest compaction",
-                )
-            })
+        let boundary =
+            self.rewind
+                .boundaries
+                .iter()
+                .find(|b| b.turn_id == params.before_turn_id)
+                .filter(|_| {
+                    self.journal.snapshot.turns.iter().any(|turn| {
+                        turn.id == params.before_turn_id && rewind_input(turn).is_some()
+                    })
+                })
+                .cloned()
+                .ok_or_else(|| {
+                    CoreError::new(
+                        ErrorCode::TurnMismatch,
+                        "turn is unavailable or predates the latest compaction",
+                    )
+                })?;
+        if boundary.predates_move && params.rewind_files && !params.rewind_conversation {
+            return Err(CoreError::new(
+                ErrorCode::InvalidRequest,
+                "Files cannot be rewound to a turn before this session was moved; rewind conversation only",
+            ));
+        }
+        Ok(boundary)
     }
 }
 
@@ -411,7 +430,8 @@ impl Session {
             ));
         }
         let boundary = state.rewind_boundary(&params)?;
-        let files = if params.rewind_files {
+        let rewind_files = params.rewind_files && !boundary.predates_move;
+        let files = if rewind_files {
             plan(state, &boundary).await?
         } else {
             Vec::new()
@@ -444,9 +464,9 @@ impl Session {
         let mut report = vec![format!(
             "Rewind before {}: {}.",
             params.before_turn_id,
-            if params.rewind_files && params.rewind_conversation {
+            if rewind_files && params.rewind_conversation {
                 "conversation and files"
-            } else if params.rewind_files {
+            } else if rewind_files {
                 "files only"
             } else {
                 "conversation only"
@@ -529,6 +549,7 @@ impl Session {
             state.restate_plan_mode().await?;
             state.restate_goal().await?;
             state.restate_directories().await?;
+            state.restate_move_notice().await?;
             state.restate_background_notices(removed).await?;
         }
         Ok(SessionRewindResponse {

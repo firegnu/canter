@@ -399,6 +399,17 @@ impl Family {
         self.0.iter().map(|member| member.id.clone()).collect()
     }
 
+    pub(super) fn root_operation(&self) -> Arc<SessionGuard> {
+        self.0[0].operation.clone()
+    }
+
+    pub(super) fn operation_for(&self, id: &str) -> Option<Arc<SessionGuard>> {
+        self.0
+            .iter()
+            .find(|member| member.id == id)
+            .map(|member| member.operation.clone())
+    }
+
     pub(super) fn has_opened_session(&self) -> bool {
         self.0.iter().any(|member| member.session.is_some())
     }

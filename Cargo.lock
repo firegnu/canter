@@ -551,6 +551,7 @@ dependencies = [
  "chrono",
  "croner",
  "eventsource-stream",
+ "flate2",
  "futures-util",
  "ignore",
  "jiff 1.1.1",

@@ -79,11 +79,15 @@ impl UploadRoot {
         }
     }
 
-    fn session_path(&self, id: &str) -> PathBuf {
+    pub(super) fn session_path(&self, id: &str) -> PathBuf {
         self.base.join(&self.relative).join(id)
     }
 
-    fn sibling(&self, suffix: &str) -> Self {
+    pub(super) fn root_path(&self) -> PathBuf {
+        self.base.join(&self.relative)
+    }
+
+    pub(super) fn sibling(&self, suffix: &str) -> Self {
         let name = self
             .relative
             .file_name()
@@ -139,7 +143,7 @@ impl UploadRoot {
         .await?
     }
 
-    fn open(&self, create: bool) -> io::Result<File> {
+    pub(super) fn open(&self, create: bool) -> io::Result<File> {
         if create {
             fs::DirBuilder::new()
                 .recursive(true)
@@ -355,9 +359,28 @@ pub(super) async fn store(
         return Err(too_large(limit));
     }
     let operation = app.session_locks.lock(id).await;
-    app.session_locked(id, operation.clone())
+    let session = app
+        .session_locked(id, operation.clone())
         .await
         .map_err(IntoResponse::into_response)?;
+    if app.moves.is_moving(id).await {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This session is currently being moved.",
+        )
+        .into_response());
+    }
+    let readiness = session.move_readiness().await;
+    if let Some(target) = readiness.moved_out_target {
+        return Err(ApiError::session_moved(target.as_deref()).into_response());
+    }
+    if readiness.moving {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This session is currently being moved.",
+        )
+        .into_response());
+    }
     let root = app.upload_root.clone();
     let directory = root.base.join(&root.relative).join(id);
     let id = id.to_owned();

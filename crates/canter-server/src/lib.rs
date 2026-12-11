@@ -172,6 +172,7 @@ async fn serve_with_lsp(
         registry_changed: Default::default(),
         managed: Default::default(),
         schedules: Default::default(),
+        moves: Default::default(),
         #[cfg(test)]
         pauses: Default::default(),
         draining: Default::default(),
@@ -206,8 +207,10 @@ async fn serve_with_lsp(
             error.0.message
         );
     }
+    http::session_move::cleanup_staging_dir(&app.home);
     http::cleanup::start(Arc::downgrade(&app));
     http::schedules::start(Arc::downgrade(&app));
+    http::session_move::start_reaper(Arc::downgrade(&app));
     let shutdown = app.clone();
     let watcher = reload.watch(Arc::downgrade(&app));
     let home = lease.home.clone();

@@ -26,6 +26,20 @@ pub enum EventPayload {
     /// Live sandbox selection, never persisted or used as a replay cursor.
     #[serde(rename = "session.sandboxUpdated")]
     SessionSandboxUpdated { pending_enabled: Option<bool> },
+    /// Live move-in-progress state, never persisted or used as a replay cursor.
+    #[serde(rename = "session.moving")]
+    SessionMoving {
+        moving: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        target: Option<String>,
+    },
+    #[serde(rename = "session.movedOut")]
+    SessionMovedOut { target: String },
+    #[serde(rename = "session.movedIn")]
+    SessionMovedIn { from: String },
+    #[serde(rename = "session.moveReclaimed")]
+    SessionMoveReclaimed,
     /// Live only; seq is zero and does not advance the durable cursor.
     #[serde(rename = "session.promptSuggestion")]
     SessionPromptSuggestion {
@@ -201,6 +215,7 @@ impl EventPayload {
             Self::SessionPromptSuggestion { .. }
                 | Self::SessionPromptSuggestionsReduced
                 | Self::SessionSandboxUpdated { .. }
+                | Self::SessionMoving { .. }
         )
     }
 }

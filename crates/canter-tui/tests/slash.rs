@@ -448,7 +448,7 @@ fn review_command_dispatches_and_hides_assembled_prompt() {
 }
 
 /// Every command, in the list's order (by name), with what the list says about it.
-const COMMANDS: [(&str, &str); 40] = [
+const COMMANDS: [(&str, &str); 41] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -486,6 +486,10 @@ const COMMANDS: [(&str, &str); 40] = [
     ("/memory", "View, edit, and delete memories"),
     ("/mode", "Change the permission mode"),
     ("/model", "Change the model"),
+    (
+        "/move",
+        "Move this session to another server or back to local",
+    ),
     ("/new", "Start a new session"),
     ("/permissions", "View and delete command and file rules"),
     ("/plan", "Enter or leave read-only Plan mode"),

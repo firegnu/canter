@@ -205,6 +205,7 @@ impl ScheduleFixture {
                 Some(tz) => schedules::Scheduler::with_clock_and_timezone(clock.clone(), tz),
                 None => schedules::Scheduler::with_clock(clock.clone()),
             },
+            moves: Default::default(),
             pauses: Default::default(),
             draining: Default::default(),
             stopped: CancellationToken::new(),

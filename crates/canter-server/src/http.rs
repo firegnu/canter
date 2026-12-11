@@ -48,6 +48,9 @@ pub(crate) mod cleanup;
 #[path = "session_files.rs"]
 pub(crate) mod session_files;
 
+#[path = "session_move/mod.rs"]
+pub(crate) mod session_move;
+
 #[path = "managed.rs"]
 mod managed;
 
@@ -66,6 +69,10 @@ pub(crate) mod schedules;
 #[cfg(test)]
 #[path = "schedules_tests.rs"]
 mod schedules_tests;
+
+#[cfg(test)]
+#[path = "session_move_tests.rs"]
+mod session_move_tests;
 
 pub(crate) struct App {
     pub remote: Option<Arc<crate::remote::Remote>>,
@@ -86,6 +93,7 @@ pub(crate) struct App {
     pub registry_changed: Notify,
     pub managed: managed::Clients,
     pub schedules: schedules::Scheduler,
+    pub moves: session_move::MoveManager,
     #[cfg(test)]
     pub pauses: tests::session_management::registry::Pauses,
     pub draining: RwLock<bool>,
@@ -319,7 +327,18 @@ impl App {
         if let Some(session) = self.opened_session(id).await {
             return Ok(session);
         }
-        self.disk_snapshot(id, operation).await?;
+        let snapshot = self.disk_snapshot(id, operation).await?.session;
+        if let Some(move_info) = &snapshot.move_state
+            && move_info.state == SessionMoveState::MovedOut
+        {
+            return Err(ApiError::session_moved(move_info.target.as_deref()));
+        }
+        if self.moves.is_moving(id).await {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This session is currently being moved.",
+            ));
+        }
         Err(ApiError::new(
             ErrorCode::SessionNotResumed,
             "resume the session first: POST /v1/sessions/{id}/resume",
@@ -463,6 +482,17 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
         .route(routes::SESSION, get(read).patch(update).delete(close))
         .route(routes::SESSION_TRASH, post(trash))
         .route(routes::SESSION_FORK, post(fork))
+        .route(routes::SESSION_MOVE_CHECK, get(session_move::check))
+        .route(routes::SESSION_MOVE_PREPARE, post(session_move::prepare))
+        .route(routes::SESSION_MOVE_IMPORT, post(session_move::import))
+        .route(
+            routes::SESSION_MOVE_IMPORT_CANCEL,
+            post(session_move::import_cancel),
+        )
+        .route(routes::SESSION_MOVE_CONFIRM, post(session_move::confirm))
+        .route(routes::SESSION_MOVE_ACTIVATE, post(session_move::activate))
+        .route(routes::SESSION_MOVE_CANCEL, post(session_move::cancel))
+        .route(routes::SESSION_MOVE_RECLAIM, post(session_move::reclaim))
         .route(routes::SESSION_AGENTS, get(agents))
         .route(routes::SESSION_AGENT_STOP, post(stop_agent))
         .route(routes::GOAL, get(goal).post(set_goal).delete(clear_goal))
@@ -523,6 +553,13 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
             routes::WORKSPACE_DOWNLOAD,
             get(workspace::download)
                 .fallback(|| async { ApiError::invalid() })
+                .with_state(app.clone()),
+        )
+        // Move bundles are already gzip-compressed with an exact Content-Length.
+        .route(
+            routes::SESSION_MOVE_BUNDLE,
+            get(session_move::bundle)
+                .fallback(|| async { ApiError::invalid() })
                 .with_state(app),
         )
 }
@@ -570,13 +607,25 @@ async fn resume_goal(
 }
 
 #[derive(Debug)]
-pub(crate) struct ApiError(pub(crate) ErrorResponse);
+pub(crate) struct ApiError(pub(crate) ErrorResponse, pub(crate) Option<MoveReason>);
 impl ApiError {
-    fn new(code: ErrorCode, message: &str) -> Self {
-        Self(ErrorResponse {
-            code,
-            message: message.into(),
-        })
+    pub(crate) fn new(code: ErrorCode, message: &str) -> Self {
+        Self(
+            ErrorResponse {
+                code,
+                message: message.into(),
+            },
+            None,
+        )
+    }
+    pub(crate) fn session_moved(target: Option<&str>) -> Self {
+        Self(
+            ErrorResponse {
+                code: ErrorCode::Conflict,
+                message: canter_core::session_move::moved_out_message(target),
+            },
+            Some(MoveReason::SessionMoved),
+        )
     }
     fn invalid() -> Self {
         Self::new(ErrorCode::InvalidRequest, "invalid request")
@@ -587,10 +636,16 @@ impl ApiError {
 }
 impl From<CoreError> for ApiError {
     fn from(error: CoreError) -> Self {
-        Self(ErrorResponse {
-            code: error.code,
-            message: error.message,
-        })
+        let reason = (error.code == ErrorCode::Conflict
+            && error.message.starts_with("This session was moved to "))
+        .then_some(MoveReason::SessionMoved);
+        Self(
+            ErrorResponse {
+                code: error.code,
+                message: error.message,
+            },
+            reason,
+        )
     }
 }
 impl IntoResponse for ApiError {
@@ -606,7 +661,21 @@ impl IntoResponse for ApiError {
             | ErrorCode::Conflict => StatusCode::CONFLICT,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        (status, Json(self.0)).into_response()
+        if let Some(reason) = self.1 {
+            (
+                status,
+                Json(SessionMoveError {
+                    code: self.0.code,
+                    message: self.0.message,
+                    reason: Some(reason),
+                    available_models: Vec::new(),
+                    background_commands: Vec::new(),
+                }),
+            )
+                .into_response()
+        } else {
+            (status, Json(self.0)).into_response()
+        }
     }
 }
 
@@ -644,18 +713,21 @@ where
 
 async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiError> {
     let store = app.store.clone();
-    let sessions = tokio::task::spawn_blocking(move || store.list())
+    let mut sessions = tokio::task::spawn_blocking(move || store.list())
         .await
         .map_err(|_| ApiError::internal())?
         .map_err(CoreError::from)?;
+    app.moves.overlay_summaries(&app, &mut sessions).await;
     Ok(Json(InfoResponse {
         instance: Some(app.instance.clone()),
         home: Some(app.session_environment.home.clone()),
         limits: Some(InfoLimits {
             upload_max_bytes: session_files::MAX_BYTES,
             download_max_bytes: Some(session_files::MAX_BYTES),
+            move_bundle_max_bytes: Some(app.moves.max_bundle_bytes),
         }),
         features: Some(vec![
+            "sessionMove".into(),
             "schedules".into(),
             "scheduleOnce".into(),
             "schedulesInbox".into(),
@@ -1235,12 +1307,15 @@ async fn read(
     ApiPath(id): ApiPath<String>,
 ) -> Result<Json<SessionReadResponse>, ApiError> {
     let operation = app.session_locks.lock(&id).await;
-    let response = if let Some(session) = app.opened_session(&id).await {
+    let mut response = if let Some(session) = app.opened_session(&id).await {
         drop(operation);
         session.snapshot().await
     } else {
         app.disk_snapshot(&id, operation).await?
     };
+    app.moves
+        .overlay_snapshot(&app, &mut response.session)
+        .await;
     Ok(Json(response))
 }
 
@@ -1260,6 +1335,12 @@ async fn resume(
         // Opening settings and the returned snapshot belong to this resume.
         // Keep deletion from closing/moving its session halfway through.
         let operation = app.session_locks.lock(&id).await;
+        if app.moves.is_moving(&id).await {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This session is currently being moved.",
+            ));
+        }
         if let Some(session) = app.opened_session(&id).await {
             let snapshot = session.snapshot().await.session;
             #[cfg(test)]
@@ -1307,7 +1388,36 @@ async fn resume(
             response
         } else {
             let snapshot = app.disk_snapshot(&id, operation.clone()).await?.session;
+            if let Some(move_info) = &snapshot.move_state
+                && move_info.state == SessionMoveState::MovedOut
+            {
+                return Err(ApiError::session_moved(move_info.target.as_deref()));
+            }
+            if app.moves.is_moving(&id).await {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "This session is currently being moved.",
+                ));
+            }
             let kind = snapshot.kind();
+            let moved_sandbox = if !params.sandbox_disabled && snapshot.moved_from.is_some() {
+                let store = app.store.clone();
+                let sid = id.clone();
+                #[cfg(test)]
+                app.moves
+                    .move_in_resume_checks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let first_after_move = tokio::task::spawn_blocking(move || {
+                    session_move::is_first_resume_after_move_in(&store, &sid)
+                })
+                .await
+                .map_err(|_| ApiError::internal())?;
+                first_after_move
+                    .then_some(snapshot.settings.sandbox_enabled)
+                    .flatten()
+            } else {
+                None
+            };
             #[cfg(test)]
             app.pauses.hit(&id, "trust").await;
             let trust = app.session_trust(kind, snapshot.settings.cwd).await?;
@@ -1319,6 +1429,9 @@ async fn resume(
                 !trust.trusted || params.restricted_mode,
                 params.sandbox_disabled,
             );
+            if let Some(enabled) = moved_sandbox {
+                runtime.sandbox_override = Some(enabled);
+            }
             app.prepare_session_files(&id, kind, &mut runtime).await?;
             let (session, reasoning_warning) = Session::open_for_resume(
                 app.store.clone(),
@@ -1331,9 +1444,11 @@ async fn resume(
             #[cfg(test)]
             app.pauses.hit(&id, "configure").await;
             app.configure_session(&session, config.revision).await?;
-            session
-                .set_sandbox_disabled(params.sandbox_disabled, config.options.sandbox)
-                .await?;
+            if moved_sandbox.is_none() {
+                session
+                    .set_sandbox_disabled(params.sandbox_disabled, config.options.sandbox)
+                    .await?;
+            }
             let response = session.snapshot().await;
             if let Some(message) = reasoning_warning {
                 session.opening_warning(message).await?;
@@ -1793,6 +1908,12 @@ async fn trash(
             return Err(ApiError::new(ErrorCode::Conflict, "server is stopping"));
         }
         let operation = app.session_locks.lock(&id).await;
+        if app.moves.is_moving(&id).await {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "Cannot delete this session while it is being moved.",
+            ));
+        }
         let family = agent_sessions::Family::lock(&app, &id, operation.clone()).await?;
         if family.len() > 1 {
             family.trash(&app).await?;
@@ -1942,7 +2063,7 @@ async fn events(
         .map(|value| value.to_str())
         .transpose()
         .map_err(|_| ApiError::invalid())?;
-    let after = resume_after(params.after, last).map_err(ApiError)?;
+    let after = resume_after(params.after, last).map_err(|error| ApiError(error, None))?;
     let mut subscription =
         EventReader::new(app.clone(), params.session, after, params.observe).await?;
     let stream = async_stream::stream! {
@@ -2024,7 +2145,12 @@ async fn rewind(
         }
         let operation = app.session_locks.lock(&id).await;
         if app.opened_session(&id).await.is_none() {
-            app.disk_snapshot(&id, operation.clone()).await?;
+            let snapshot = app.disk_snapshot(&id, operation.clone()).await?.session;
+            if let Some(move_info) = &snapshot.move_state
+                && move_info.state == SessionMoveState::MovedOut
+            {
+                return Err(ApiError::session_moved(move_info.target.as_deref()));
+            }
         }
         let family = agent_sessions::Family::lock(&app, &id, operation).await?;
         Ok(Json(family.rewind(&app, params).await?))

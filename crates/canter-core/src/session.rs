@@ -63,6 +63,8 @@ pub(crate) struct State {
     pub permission_policy: watch::Sender<AgentPolicy>,
     pub inherited_policy: Option<watch::Receiver<AgentPolicy>>,
     pub fork_notice: Option<Message>,
+    pub move_notice: Option<Message>,
+    pub moving: bool,
     /// A non-interactive turn leaves automation paused until the next input.
     pub automatic_turns_paused: bool,
     pub lsp_delivery: crate::lsp::Delivery,
@@ -264,6 +266,8 @@ impl State {
             .0,
             inherited_policy: None,
             fork_notice: None,
+            move_notice: None,
+            moving: false,
             automatic_turns_paused: false,
             lsp_delivery: Default::default(),
             goal_running: false,
@@ -806,6 +810,29 @@ impl State {
         if self.journal.failed {
             return Err(CoreError::internal());
         }
+        if let Some(move_info) = &self.journal.snapshot.move_state {
+            match move_info.state {
+                SessionMoveState::MovedOut => {
+                    return Err(CoreError::new(
+                        ErrorCode::Conflict,
+                        &crate::session_move::moved_out_message(move_info.target.as_deref()),
+                    ));
+                }
+                SessionMoveState::Moving => {
+                    return Err(CoreError::new(
+                        ErrorCode::Conflict,
+                        "This session is currently being moved.",
+                    ));
+                }
+                SessionMoveState::Unknown => {}
+            }
+        }
+        if self.moving {
+            return Err(CoreError::new(
+                ErrorCode::Conflict,
+                "This session is currently being moved.",
+            ));
+        }
         if self.closing || self.journal.snapshot.status == SessionStatus::Closed {
             return Err(CoreError::new(ErrorCode::SessionClosed, "session closed"));
         }
@@ -1085,6 +1112,10 @@ impl Session {
         }
         state.fork_notice = entries.iter().rev().find_map(|entry| match entry {
             HistoryEntry::ForkNotice { message } => Some(message.clone()),
+            _ => None,
+        });
+        state.move_notice = entries.iter().rev().find_map(|entry| match entry {
+            HistoryEntry::MoveNotice { message } => Some(message.clone()),
             _ => None,
         });
         if let Some(lsp) = tools.lsp() {

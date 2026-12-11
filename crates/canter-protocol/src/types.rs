@@ -146,6 +146,12 @@ pub struct SessionSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub schedule: Option<crate::SessionSchedule>,
+    #[serde(rename = "move", default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub move_state: Option<crate::SessionMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved_from: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub agent: Option<AgentState>,
@@ -199,6 +205,8 @@ impl SessionSnapshot {
             sandbox_pending: None,
             parent: None,
             schedule: None,
+            move_state: None,
+            moved_from: None,
             agent: None,
             language_servers: Vec::new(),
             id: id.into(),
@@ -238,6 +246,8 @@ impl SessionSnapshot {
             kind: self.kind(),
             parent: self.parent.clone(),
             schedule: self.schedule.clone(),
+            move_state: self.move_state.clone(),
+            moved_from: self.moved_from.clone(),
             agent_status: self.agent.as_ref().map(|agent| agent.status),
             id: self.id.clone(),
             cwd: self.settings.cwd.clone(),
@@ -321,6 +331,12 @@ pub struct SessionSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub schedule: Option<crate::SessionSchedule>,
+    #[serde(rename = "move", default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub move_state: Option<crate::SessionMove>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub moved_from: Option<String>,
     pub id: String,
     #[serde(default)]
     pub cwd: String,

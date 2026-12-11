@@ -38,6 +38,7 @@ jiff.workspace = true
 plist = "=1.10.1"
 base64 = "=0.23.1"
 ring = "=0.17.14"
+flate2.workspace = true
 subtle = "=2.6.1"
 socket2 = "=0.6.5"
 uuid = { version = "=1.26.1", features = ["v4"] }

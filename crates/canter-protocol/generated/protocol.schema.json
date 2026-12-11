@@ -1164,6 +1164,73 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.moving"
+            },
+            "moving": {
+              "type": "boolean"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "moving"
+          ],
+          "description": "Live move-in-progress state, never persisted or used as a replay cursor."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.movedOut"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.movedIn"
+            },
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.moveReclaimed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "session.promptSuggestion"
             },
             "turnId": {
@@ -4617,6 +4684,73 @@
           "properties": {
             "type": {
               "type": "string",
+              "const": "session.moving"
+            },
+            "moving": {
+              "type": "boolean"
+            },
+            "target": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "moving"
+          ],
+          "description": "Live move-in-progress state, never persisted or used as a replay cursor."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.movedOut"
+            },
+            "target": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "target"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.movedIn"
+            },
+            "from": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "from"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "session.moveReclaimed"
+            }
+          },
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
               "const": "session.promptSuggestion"
             },
             "turnId": {
@@ -5520,6 +5654,22 @@
             }
           ]
         },
+        "move": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionMove"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "movedFrom": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "agent": {
           "anyOf": [
             {
@@ -5650,6 +5800,32 @@
         "lastEventSeq"
       ]
     },
+    "SessionMove": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/SessionMoveState"
+        },
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ]
+    },
+    "SessionMoveState": {
+      "type": "string",
+      "enum": [
+        "moving",
+        "movedOut",
+        "unknown"
+      ],
+      "description": "Live or durable outbound move status on a session snapshot or summary."
+    },
     "AgentState": {
       "type": "object",
       "properties": {
@@ -5739,6 +5915,22 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "move": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionMove"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "movedFrom": {
+          "type": [
+            "string",
+            "null"
           ]
         },
         "id": {
@@ -5870,6 +6062,11 @@
           "minimum": 0
         },
         "downloadMaxBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "moveBundleMaxBytes": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -9886,6 +10083,319 @@
         "data"
       ],
       "description": "Unread and waiting-approval counts over all retained schedule runs."
+    },
+    "MoveReason": {
+      "type": "string",
+      "enum": [
+        "busy",
+        "pendingRequest",
+        "backgroundCommands",
+        "subagentsRunning",
+        "kindNotSupported",
+        "gitUnsupported",
+        "tooLarge",
+        "modelUnavailable",
+        "capabilityMissing",
+        "sessionMoved",
+        "sessionExists",
+        "historyDiverged",
+        "subagentSession",
+        "invalidBundle",
+        "moveNotFound",
+        "unknown"
+      ],
+      "description": "Machine-readable reason codes for session move prechecks, errors, and read-only refusals."
+    },
+    "SessionMoveCheckResponse": {
+      "type": "object",
+      "properties": {
+        "eligible": {
+          "type": "boolean"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backgroundCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BackgroundCommand"
+          }
+        }
+      },
+      "required": [
+        "eligible"
+      ],
+      "description": "GET /v1/sessions/{id}/move/check. Cheap readiness check without packing the bundle."
+    },
+    "SessionMovePrepareParams": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "POST /v1/sessions/{id}/move/prepare."
+    },
+    "SessionMovePrepareResponse": {
+      "type": "object",
+      "properties": {
+        "moveId": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "lastEventSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "expiresAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Unix time in milliseconds when this prepared bundle expires if unconfirmed."
+        }
+      },
+      "required": [
+        "moveId",
+        "sizeBytes",
+        "lastEventSeq",
+        "expiresAt"
+      ]
+    },
+    "SessionMoveImportParams": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "Query parameters for POST /v1/sessions/move/import."
+    },
+    "SessionMoveImportResponse": {
+      "type": "object",
+      "properties": {
+        "importId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SessionKind"
+        },
+        "model": {
+          "type": "string"
+        },
+        "moveBack": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "integer",
+          "format": "int64",
+          "description": "Unix time in milliseconds when this staged import expires if not activated."
+        }
+      },
+      "required": [
+        "importId",
+        "sessionId",
+        "kind",
+        "model",
+        "moveBack",
+        "expiresAt"
+      ]
+    },
+    "SessionMoveConfirmParams": {
+      "type": "object",
+      "properties": {
+        "moveId": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "moveId",
+        "target"
+      ],
+      "description": "POST /v1/sessions/{id}/move/confirm."
+    },
+    "SessionMoveConfirmResponse": {
+      "type": "object",
+      "properties": {
+        "eventSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "target": {
+          "type": "string"
+        },
+        "tailEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "description": "Events committed on the source after the packed bundle (e.g. `session.movedOut` and `closed`),\nforwarded to target activation so move-back preserves already-emitted event sequence numbers."
+        }
+      },
+      "required": [
+        "eventSeq",
+        "target"
+      ]
+    },
+    "SessionMoveActivateParams": {
+      "type": "object",
+      "properties": {
+        "importId": {
+          "type": "string"
+        },
+        "from": {
+          "type": "string"
+        },
+        "to": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tailEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "description": "Required source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`."
+        }
+      },
+      "required": [
+        "importId",
+        "from",
+        "tailEvents"
+      ],
+      "description": "POST /v1/sessions/{id}/move/activate."
+    },
+    "SessionMoveActivateResponse": {
+      "type": "object",
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/SessionSnapshot"
+        },
+        "eventSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "session",
+        "eventSeq"
+      ]
+    },
+    "SessionMoveCancelParams": {
+      "type": "object",
+      "properties": {
+        "moveId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "moveId"
+      ],
+      "description": "POST /v1/sessions/{id}/move/cancel."
+    },
+    "SessionMoveCancelResponse": {
+      "type": "object"
+    },
+    "SessionMoveReclaimParams": {
+      "type": "object",
+      "properties": {
+        "moveId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "description": "POST /v1/sessions/{id}/move/reclaim."
+    },
+    "SessionMoveReclaimResponse": {
+      "type": "object",
+      "properties": {
+        "eventSeq": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "eventSeq"
+      ]
+    },
+    "SessionMoveError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "availableModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "backgroundCommands": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BackgroundCommand"
+          }
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "description": "Structured error body for session move endpoints and moved-out session refusals."
     }
   }
 }
