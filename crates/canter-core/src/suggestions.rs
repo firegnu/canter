@@ -63,6 +63,7 @@ fn eligible(shared: &Shared, state: &State) -> bool {
         && state.btw.is_none()
         && state.active.is_none()
         && !state.closing
+        && !state.moving
         && !state.journal.snapshot.settings.plan_mode
         && state.journal.snapshot.parent.is_none()
         && state.requests.is_empty()
@@ -204,6 +205,21 @@ impl Session {
             .turn_cost(turn_id)
     }
 
+    /// Waits for any in-flight prompt suggestion (and its usage accounting) to finish.
+    pub async fn wait_pending_suggestion(&self) {
+        let done = {
+            let state = self.shared.state.lock().await;
+            state
+                .suggestions
+                .active
+                .as_ref()
+                .map(|active| active.done.clone())
+        };
+        if let Some(mut done) = done {
+            let _ = done.wait_for(|done| *done).await;
+        }
+    }
+
     pub(crate) async fn suggest_example(&self) {
         if self.shared.runtime().context.restricted_mode {
             return;
@@ -211,6 +227,7 @@ impl Session {
         let mut state = self.shared.state.lock().await;
         if !self.shared.next_options().prompt_suggestions
             || state.closing
+            || state.moving
             || state.suggestions.example_started
             || state.suggestions.active.is_some()
             || state.btw.is_some()

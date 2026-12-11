@@ -1400,9 +1400,13 @@ async fn resume(
                 ));
             }
             let kind = snapshot.kind();
-            let moved_sandbox = if !params.sandbox_disabled {
+            let moved_sandbox = if !params.sandbox_disabled && snapshot.moved_from.is_some() {
                 let store = app.store.clone();
                 let sid = id.clone();
+                #[cfg(test)]
+                app.moves
+                    .move_in_resume_checks
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let first_after_move = tokio::task::spawn_blocking(move || {
                     session_move::is_first_resume_after_move_in(&store, &sid)
                 })

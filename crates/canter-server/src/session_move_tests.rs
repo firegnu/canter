@@ -20,6 +20,11 @@ enum ScriptedReply {
     Text(String),
     ToolCalls(Vec<ToolCall>),
     Hold(Arc<Notify>),
+    HoldWithUsage {
+        started: Arc<Notify>,
+        gate: Arc<Notify>,
+        text: String,
+    },
 }
 
 impl ScriptedModel {
@@ -42,6 +47,22 @@ impl ScriptedModel {
             .lock()
             .unwrap()
             .push_back(ScriptedReply::Hold(gate));
+    }
+
+    fn push_hold_with_usage(
+        &self,
+        started: Arc<Notify>,
+        gate: Arc<Notify>,
+        text: impl Into<String>,
+    ) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(ScriptedReply::HoldWithUsage {
+                started,
+                gate,
+                text: text.into(),
+            });
     }
 
     fn last_request(&self) -> Option<Request> {
@@ -85,6 +106,29 @@ impl Model for ScriptedModel {
                         _ = cancel.cancelled() => {}
                     }
                 }
+                ScriptedReply::HoldWithUsage {
+                    started,
+                    gate,
+                    text,
+                } => {
+                    started.notify_one();
+                    tokio::select! {
+                        _ = gate.notified() => {
+                            yield Ok(ModelEvent::TextDelta {
+                                item_id: "m1".into(),
+                                delta: text,
+                            });
+                            yield Ok(ModelEvent::Usage(canter_model::Usage {
+                                input_tokens: 10,
+                                output_tokens: 5,
+                                total_tokens: 15,
+                                ..Default::default()
+                            }));
+                            yield Ok(ModelEvent::Finished(FinishReason::Stop));
+                        }
+                        _ = cancel.cancelled() => {}
+                    }
+                }
             }
         })
     }
@@ -116,6 +160,16 @@ impl MoveServer {
         max_bundle_bytes: u64,
         sandbox: bool,
     ) -> Self {
+        Self::start_with_options(models, ttl, max_bundle_bytes, sandbox, false).await
+    }
+
+    async fn start_with_options(
+        models: Vec<String>,
+        ttl: Duration,
+        max_bundle_bytes: u64,
+        sandbox: bool,
+        prompt_suggestions: bool,
+    ) -> Self {
         let root = tempfile::Builder::new()
             .prefix("canter-move-")
             .tempdir_in("/tmp")
@@ -145,6 +199,7 @@ impl MoveServer {
             options: CoreOptions {
                 image_models: models,
                 sandbox,
+                prompt_suggestions,
                 request_time: || 1_700_000_000_000,
                 ..Default::default()
             },
@@ -511,7 +566,12 @@ async fn chat_move_round_trip_with_uploads_images_readonly_and_continuous_seq() 
     let activated: SessionMoveActivateResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
-        .json(&json!({"importId": imported.import_id, "from": "Mac", "to": "5090"}))
+        .json(&json!({
+            "importId": imported.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": confirmed.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -675,19 +735,28 @@ async fn chat_move_round_trip_with_uploads_images_readonly_and_continuous_seq() 
     assert!(import_back.move_back);
     assert_eq!(import_back.session_id, id);
 
-    b.client
+    let conf_back: SessionMoveConfirmResponse = b
+        .client
         .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
         .json(&json!({"moveId": prep_back.move_id, "target": "Mac"}))
         .send()
         .await
         .unwrap()
         .error_for_status()
+        .unwrap()
+        .json()
+        .await
         .unwrap();
 
     let act_back: SessionMoveActivateResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
-        .json(&json!({"importId": import_back.import_id, "from": "5090", "to": "Mac"}))
+        .json(&json!({
+            "importId": import_back.import_id,
+            "from": "5090",
+            "to": "Mac",
+            "tailEvents": conf_back.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -1308,7 +1377,7 @@ async fn rework_1_import_cancel_rejects_already_activated_including_after_restar
         .json()
         .await
         .unwrap();
-    let _conf: SessionMoveConfirmResponse = a
+    let conf: SessionMoveConfirmResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
         .json(&json!({"moveId": prep.move_id, "target": "5090"}))
@@ -1323,7 +1392,12 @@ async fn rework_1_import_cancel_rejects_already_activated_including_after_restar
     let _act: SessionMoveActivateResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
-        .json(&json!({"importId": imp.import_id, "from": "Mac", "to": "5090"}))
+        .json(&json!({
+            "importId": imp.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -1784,7 +1858,7 @@ async fn rework_9_import_and_activate_reject_when_target_trash_has_same_id() {
         .json()
         .await
         .unwrap();
-    let _conf1: SessionMoveConfirmResponse = a
+    let conf1: SessionMoveConfirmResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
         .json(&json!({"moveId": prep1.move_id, "target": "5090"}))
@@ -1799,7 +1873,12 @@ async fn rework_9_import_and_activate_reject_when_target_trash_has_same_id() {
     let _act1: SessionMoveActivateResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
-        .json(&json!({"importId": imp1.import_id, "from": "Mac", "to": "5090"}))
+        .json(&json!({
+            "importId": imp1.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf1.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -1884,11 +1963,28 @@ async fn rework_9_import_and_activate_reject_when_target_trash_has_same_id() {
         .json()
         .await
         .unwrap();
+    let conf2: SessionMoveConfirmResponse = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep2.move_id, "target": "Mac"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     fs::create_dir_all(a.app.home.join("trash").join(&id)).unwrap();
     let act3_resp = a
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
-        .json(&json!({"importId": imp3.import_id, "from": "5090", "to": "Mac"}))
+        .json(&json!({
+            "importId": imp3.import_id,
+            "from": "5090",
+            "to": "Mac",
+            "tailEvents": conf2.tail_events
+        }))
         .send()
         .await
         .unwrap();
@@ -1964,7 +2060,7 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
         .json()
         .await
         .unwrap();
-    let _conf1: SessionMoveConfirmResponse = a
+    let conf1: SessionMoveConfirmResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id1}/move/confirm"))
         .json(&json!({"moveId": prep1.move_id, "target": "5090"}))
@@ -1979,7 +2075,12 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
     let _act1: SessionMoveActivateResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id1}/move/activate"))
-        .json(&json!({"importId": imp1.import_id, "from": "Mac", "to": "5090"}))
+        .json(&json!({
+            "importId": imp1.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf1.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -2050,7 +2151,7 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
         .json()
         .await
         .unwrap();
-    let _conf2: SessionMoveConfirmResponse = a
+    let conf2: SessionMoveConfirmResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id2}/move/confirm"))
         .json(&json!({"moveId": prep2.move_id, "target": "5090"}))
@@ -2065,7 +2166,12 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
     let _act2: SessionMoveActivateResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id2}/move/activate"))
-        .json(&json!({"importId": imp2.import_id, "from": "Mac", "to": "5090"}))
+        .json(&json!({
+            "importId": imp2.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf2.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -2132,7 +2238,7 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
         .json()
         .await
         .unwrap();
-    let _conf3: SessionMoveConfirmResponse = b
+    let conf3: SessionMoveConfirmResponse = b
         .client
         .post(format!("http://localhost/v1/sessions/{id3}/move/confirm"))
         .json(&json!({"moveId": prep3.move_id, "target": "Mac"}))
@@ -2147,7 +2253,12 @@ async fn rework_13_first_resume_after_move_preserves_source_sandbox_and_respects
     let _act3: SessionMoveActivateResponse = a
         .client
         .post(format!("http://localhost/v1/sessions/{id3}/move/activate"))
-        .json(&json!({"importId": imp3.import_id, "from": "5090", "to": "Mac"}))
+        .json(&json!({
+            "importId": imp3.import_id,
+            "from": "5090",
+            "to": "Mac",
+            "tailEvents": conf3.tail_events
+        }))
         .send()
         .await
         .unwrap()
@@ -2224,6 +2335,533 @@ async fn rework_5_cancelled_prepare_request_expires_and_unfreezes() {
     a.model.push_text("Still usable");
     let after = a.say(&id, "Hello after cancelled prepare").await;
     assert_eq!(after.turns.len(), 1);
+
+    a.finish().await;
+}
+
+#[tokio::test]
+async fn rework2_1_import_cancel_conflicts_while_activate_is_installing() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let b = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    let prep: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf: SessionMoveConfirmResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Pause activate AFTER install committed on disk and BEFORE imports.remove.
+    let pause = b.app.pauses.block(&id, "move_activate_install");
+    let b_client = b.client.clone();
+    let id_act = id.clone();
+    let imp_id = imp.import_id.clone();
+    let tail = conf.tail_events.clone();
+    let act_task = tokio::spawn(async move {
+        b_client
+            .post(format!(
+                "http://localhost/v1/sessions/{id_act}/move/activate"
+            ))
+            .json(&json!({"importId": imp_id, "from": "Mac", "to": "5090", "tailEvents": tail}))
+            .send()
+            .await
+            .unwrap()
+    });
+    pause.reached().await;
+
+    // Calling import_cancel while activate is in-flight/installed MUST return 409 Conflict (never 200 OK).
+    let cancel_during = b
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/move/import/{}/cancel?sessionId={id}",
+            imp.import_id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        cancel_during.status(),
+        StatusCode::CONFLICT,
+        "import_cancel must reject with 409 Conflict while activation is installing"
+    );
+
+    drop(pause);
+    let act_resp = act_task.await.unwrap();
+    assert_eq!(act_resp.status(), StatusCode::OK);
+
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn rework2_2_activate_rejects_missing_tail_events_and_move_back_rejects_rewritten_prefix() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let b = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+    a.model.push_text("Reply on A");
+    a.say(&id, "Hello on A").await;
+
+    let prep: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf: SessionMoveConfirmResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // 1. Activate WITHOUT tailEvents MUST be rejected with 400 invalidBundle.
+    let bad_act = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({"importId": imp.import_id, "from": "Mac", "to": "5090"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        bad_act.status(),
+        StatusCode::BAD_REQUEST,
+        "activate must reject missing tailEvents"
+    );
+    let bad_err: SessionMoveError = bad_act.json().await.unwrap();
+    assert_eq!(bad_err.reason, Some(MoveReason::InvalidBundle));
+
+    // Retry activate WITH complete tailEvents still succeeds because staged import was preserved.
+    let good_act = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({
+            "importId": imp.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf.tail_events
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(good_act.status(), StatusCode::OK);
+
+    // 2. Construct a forged bundle on B where A's SessionMovedOut seq is overwritten with
+    // SessionMovedIn (simulating a move-back whose prefix dropped A's movedOut/closed tail).
+    let a_events_before = a.app.store.events_after(&id, 0).unwrap();
+    let moved_out_idx = a_events_before
+        .iter()
+        .rposition(|e| matches!(e.payload, EventPayload::SessionMovedOut { .. }))
+        .unwrap();
+    let mut forged_events = a_events_before[..moved_out_idx].to_vec();
+    let next_seq = forged_events.last().unwrap().seq + 1;
+    forged_events.push(Event {
+        seq: next_seq,
+        session_id: id.clone(),
+        timestamp: 1_700_000_000_999,
+        payload: EventPayload::SessionMovedIn { from: "Mac".into() },
+    });
+    let b_events_path = b.app.store.session_dir(&id).unwrap().join("events.jsonl");
+    let mut forged_raw = String::new();
+    for ev in &forged_events {
+        forged_raw.push_str(&serde_json::to_string(ev).unwrap());
+        forged_raw.push('\n');
+    }
+    fs::write(&b_events_path, forged_raw).unwrap();
+
+    let prep_forged: SessionMovePrepareResponse = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "Mac"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let forged_bytes = b
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep_forged.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp_forged = a
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, forged_bytes.len())
+        .body(forged_bytes)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        imp_forged.status(),
+        StatusCode::CONFLICT,
+        "move-back import must reject bundle that rewrites A's movedOut/closed prefix"
+    );
+    let imp_err: SessionMoveError = imp_forged.json().await.unwrap();
+    assert_eq!(imp_err.reason, Some(MoveReason::HistoryDiverged));
+    // A's original frozen copy is preserved intact.
+    assert_eq!(a.app.store.events_after(&id, 0).unwrap(), a_events_before);
+
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn rework2_3_cancelled_prepare_before_export_registration_does_not_stay_moving() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_millis(60),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    let pause = a.app.pauses.block(&id, "move_prepare_after_freeze");
+    let client = a.client.clone();
+    let url = format!("http://localhost/v1/sessions/{id}/move/prepare");
+    let prepare_req = tokio::spawn(async move {
+        let _ = client
+            .post(url)
+            .json(&json!({"target": "5090"}))
+            .send()
+            .await;
+    });
+
+    pause.reached().await;
+    // Disconnect AFTER root_session.try_begin_move froze Core, BEFORE state.exports is registered!
+    prepare_req.abort();
+    let _ = prepare_req.await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    drop(pause);
+
+    // Wait briefly (longer than TTL too): Core MUST NOT stay stuck in `moving`!
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let read: SessionReadResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read.session.move_state, None,
+        "disconnecting after try_begin_move before export registration must not leave session stuck in moving"
+    );
+
+    a.model.push_text("Recovered");
+    let after = a.say(&id, "Input after aborted prepare").await;
+    assert_eq!(after.turns.len(), 1);
+
+    a.finish().await;
+}
+
+#[tokio::test]
+async fn rework2_4_move_right_after_turn_with_delayed_prompt_suggestion_usage_succeeds() {
+    let a = MoveServer::start_with_options(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+        false,
+        true,
+    )
+    .await;
+    let b = MoveServer::start_with_options(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+        false,
+        false,
+    )
+    .await;
+
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    // Turn 1 completes, immediately spawning a background prompt suggestion held on `gate`.
+    let suggestion_started = Arc::new(Notify::new());
+    let suggestion_gate = Arc::new(Notify::new());
+    a.model.push_text("Turn 1 answer");
+    a.model.push_hold_with_usage(
+        suggestion_started.clone(),
+        suggestion_gate.clone(),
+        "Ask a follow-up",
+    );
+    a.say(&id, "First turn").await;
+    tokio::time::timeout(Duration::from_secs(5), suggestion_started.notified())
+        .await
+        .expect("prompt suggestion should start right after turn");
+
+    // Start prepare immediately while the prompt suggestion is still in-flight.
+    let client_a = a.client.clone();
+    let id_prep = id.clone();
+    let prep_task = tokio::spawn(async move {
+        client_a
+            .post(format!(
+                "http://localhost/v1/sessions/{id_prep}/move/prepare"
+            ))
+            .json(&json!({"target": "5090"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<SessionMovePrepareResponse>()
+            .await
+            .unwrap()
+    });
+
+    // Give prepare time to freeze (and, before fix, prematurely pack before suggestion finishes).
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    suggestion_gate.notify_waiters();
+
+    let prep = prep_task.await.unwrap();
+    // Let any post-prepare suggestion accounting settle before confirm.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf: SessionMoveConfirmResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let act_resp = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({
+            "importId": imp.import_id,
+            "from": "Mac",
+            "to": "5090",
+            "tailEvents": conf.tail_events
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        act_resp.status(),
+        StatusCode::OK,
+        "activate must succeed when a prompt suggestion finishes right as move starts"
+    );
+
+    // Suggestion usage event must be recorded inside B's log exactly once.
+    let b_events = b.app.store.events_after(&id, 0).unwrap();
+    let btw_usage_count = b_events
+        .iter()
+        .filter(|e| matches!(e.payload, EventPayload::SessionBtwUsage { .. }))
+        .count();
+    assert_eq!(
+        btw_usage_count, 1,
+        "suggestion usage should be counted once"
+    );
+
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn rework2_5_unmoved_session_cold_resume_skips_extra_move_event_replay() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let work_dir = a.root.path().join("project");
+    fs::create_dir_all(&work_dir).unwrap();
+    let code = a.create_code(&work_dir, "allowAll").await;
+    let id = code.id.clone();
+
+    // Close the never-moved Code session so resume does a cold open from disk.
+    let close_resp = a
+        .client
+        .delete(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(close_resp.status(), StatusCode::OK);
+
+    a.app
+        .moves
+        .move_in_resume_checks
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+
+    let resume_resp = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resume_resp.status(), StatusCode::OK);
+
+    assert_eq!(
+        a.app
+            .moves
+            .move_in_resume_checks
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "cold resume of a never-moved session must not re-read events.jsonl for move-in detection"
+    );
 
     a.finish().await;
 }

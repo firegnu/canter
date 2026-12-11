@@ -43,6 +43,8 @@ pub(crate) struct MoveManager {
     pub ttl: Duration,
     pub max_bundle_bytes: u64,
     pub stream_idle_timeout: Duration,
+    #[cfg(test)]
+    pub move_in_resume_checks: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for MoveManager {
@@ -52,6 +54,8 @@ impl Default for MoveManager {
             ttl: DEFAULT_TTL,
             max_bundle_bytes: MAX_BUNDLE_BYTES,
             stream_idle_timeout: STREAM_IDLE_TIMEOUT,
+            #[cfg(test)]
+            move_in_resume_checks: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
@@ -98,6 +102,7 @@ struct StagedImport {
     child_ids: Vec<String>,
     bundle_path: PathBuf,
     staging_dir: PathBuf,
+    activating: bool,
     expires_at: Instant,
 }
 
@@ -258,7 +263,7 @@ impl MoveManager {
             let expired_import_ids: Vec<String> = state
                 .imports
                 .iter()
-                .filter(|(_, import)| import.expires_at <= now)
+                .filter(|(_, import)| !import.activating && import.expires_at <= now)
                 .map(|(id, _)| id.clone())
                 .collect();
             let mut expired_imports = Vec::new();
@@ -795,6 +800,39 @@ pub(super) async fn prepare(
         ));
     }
 
+    let move_id = uuid::Uuid::new_v4().to_string();
+    let bundle_path = {
+        let home = app.home.clone();
+        let move_id_clone = move_id.clone();
+        tokio::task::spawn_blocking(move || {
+            ensure_staging_root(&home).map(|dir| dir.join(format!("export-{move_id_clone}.bundle")))
+        })
+        .await
+        .map_err(|_| MoveHttpError::internal())?
+        .map_err(|_| MoveHttpError::internal())?
+    };
+
+    /// Guarantees an open root session frozen by `try_begin_move` is unfrozen if the
+    /// prepare request is dropped or fails before `PreparedExport` is registered.
+    struct FreezeGuard {
+        session: Option<canter_core::Session>,
+    }
+    impl FreezeGuard {
+        fn disarm(&mut self) {
+            self.session = None;
+        }
+    }
+    impl Drop for FreezeGuard {
+        fn drop(&mut self) {
+            if let Some(session) = self.session.take() {
+                tokio::spawn(async move {
+                    session.set_moving(false, None).await;
+                });
+            }
+        }
+    }
+    let mut freeze_guard = FreezeGuard { session: None };
+
     // For an open root session, check idle readiness and freeze atomically under ONE Core state lock.
     let (kind, model, last_event_seq, child_ids, sandbox_enabled, opened_root) =
         if let Some(root_session) = app.opened_session(&id).await {
@@ -827,14 +865,16 @@ pub(super) async fn prepare(
                         return Err(ineligible_to_http_error(reason, message, bg));
                     }
                 };
+            // Arm rollback guard immediately — zero await points between freeze and guard.
+            freeze_guard.session = Some(root_session.clone());
+            #[cfg(test)]
+            app.pauses.hit(&id, "move_prepare_after_freeze").await;
             let child_ids = match check_children_eligibility(&app, &family).await {
                 Ok(Ok(ids)) => ids,
                 Ok(Err((reason, message, bg))) => {
-                    root_session.set_moving(false, None).await;
                     return Err(ineligible_to_http_error(reason, message, bg));
                 }
                 Err(error) => {
-                    root_session.set_moving(false, None).await;
                     return Err(error);
                 }
             };
@@ -886,36 +926,13 @@ pub(super) async fn prepare(
             )
         };
 
-    let move_id = uuid::Uuid::new_v4().to_string();
-    let bundle_path = {
-        let home = app.home.clone();
-        let move_id_clone = move_id.clone();
-        match tokio::task::spawn_blocking(move || {
-            ensure_staging_root(&home).map(|dir| dir.join(format!("export-{move_id_clone}.bundle")))
-        })
-        .await
-        {
-            Ok(Ok(path)) => path,
-            _ => {
-                if let Some(root) = &opened_root {
-                    root.set_moving(false, None).await;
-                }
-                return Err(MoveHttpError::internal());
-            }
-        }
-    };
-
-    // Register BOTH moving_sessions and an expirable PreparedExport BEFORE packing starts,
-    // so if the HTTP request is cancelled mid-pack, TTL expiry always unfreezes and cleans up.
+    // Register BOTH moving_sessions and an expirable PreparedExport BEFORE waiting or packing,
+    // then hand off cleanup responsibility from FreezeGuard to TTL expiry.
     let ttl = app.moves.ttl;
     let initial_expires = Instant::now() + ttl;
     {
         let mut state = app.moves.inner.lock().await;
         if state.moving_sessions.contains_key(&id) {
-            drop(state);
-            if let Some(root) = &opened_root {
-                root.set_moving(false, None).await;
-            }
             return Err(MoveHttpError::new(
                 StatusCode::CONFLICT,
                 ErrorCode::Conflict,
@@ -944,6 +961,13 @@ pub(super) async fn prepare(
                 expires_at: initial_expires,
             },
         );
+    }
+    freeze_guard.disarm();
+
+    // Wait for any already-started background prompt suggestion to finish its usage accounting
+    // so its `SessionBtwUsage` event lands inside the packed bundle instead of in `confirm` tail.
+    if let Some(root_session) = &opened_root {
+        root_session.wait_pending_suggestion().await;
     }
 
     for child_id in &child_ids {
@@ -1382,6 +1406,7 @@ pub(super) async fn import(
                 child_ids: manifest.child_ids,
                 bundle_path,
                 staging_dir,
+                activating: false,
                 expires_at: expires_at_instant,
             },
         );
@@ -1697,23 +1722,9 @@ fn verify_move_back_dir(
         ));
     }
 
-    let moved_out_pos = existing_events
-        .iter()
-        .rposition(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
-        .ok_or_else(MoveHttpError::internal)?;
     let (incoming_events, _) = read_events_file(&incoming_dir.join("events.jsonl"), id)?;
-    let prefix_to_check = if incoming_events
-        .get(moved_out_pos)
-        .is_some_and(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
-    {
-        // Target activated with source's confirmation tail events: require the entire
-        // previously emitted log (including `session.movedOut` and `closed`) to match verbatim.
-        &existing_events[..]
-    } else {
-        &existing_events[..moved_out_pos]
-    };
-    if incoming_events.len() < prefix_to_check.len()
-        || incoming_events[..prefix_to_check.len()] != *prefix_to_check
+    if incoming_events.len() < existing_events.len()
+        || incoming_events[..existing_events.len()] != existing_events[..]
     {
         return Err(MoveHttpError::new(
             StatusCode::CONFLICT,
@@ -1920,11 +1931,50 @@ pub(super) async fn activate(
         }));
     }
 
+    if params.tail_events.is_empty()
+        || !params
+            .tail_events
+            .iter()
+            .any(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
+    {
+        return Err(MoveHttpError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            Some(MoveReason::InvalidBundle),
+            "Activation requires the source confirmation tailEvents including session.movedOut.",
+        ));
+    }
+
+    // Mark the staged import as `activating` BEFORE installing so `import_cancel` and TTL
+    // expiry are strictly mutually exclusive with installation.
+    struct ActivatingGuard {
+        app: Arc<App>,
+        import_id: Option<String>,
+    }
+    impl ActivatingGuard {
+        fn disarm(&mut self) {
+            self.import_id = None;
+        }
+    }
+    impl Drop for ActivatingGuard {
+        fn drop(&mut self) {
+            if let Some(import_id) = self.import_id.take() {
+                let app = self.app.clone();
+                tokio::spawn(async move {
+                    let mut state = app.moves.inner.lock().await;
+                    if let Some(import) = state.imports.get_mut(&import_id) {
+                        import.activating = false;
+                    }
+                });
+            }
+        }
+    }
+
     let staged_info = {
-        let state = app.moves.inner.lock().await;
+        let mut state = app.moves.inner.lock().await;
         let import = state
             .imports
-            .get(&params.import_id)
+            .get_mut(&params.import_id)
             .filter(|i| i.session_id == id)
             .ok_or_else(|| {
                 MoveHttpError::new(
@@ -1934,6 +1984,15 @@ pub(super) async fn activate(
                     "Staged session import not found or expired.",
                 )
             })?;
+        if import.activating {
+            return Err(MoveHttpError::new(
+                StatusCode::CONFLICT,
+                ErrorCode::Conflict,
+                Some(MoveReason::Busy),
+                "This session import is already being activated.",
+            ));
+        }
+        import.activating = true;
         (
             import.kind,
             import.model_override.clone(),
@@ -1942,6 +2001,10 @@ pub(super) async fn activate(
             import.bundle_path.clone(),
             import.staging_dir.clone(),
         )
+    };
+    let mut activating_guard = ActivatingGuard {
+        app: app.clone(),
+        import_id: Some(params.import_id.clone()),
     };
     let (kind, model_override, sandbox_enabled, child_ids, bundle_path, staging_dir) = staged_info;
 
@@ -2010,6 +2073,9 @@ pub(super) async fn activate(
     canter_core::usage::Ledger::replay(&events, &prices).fill_costs(&mut snapshot);
     let event_seq = snapshot.last_event_seq;
 
+    #[cfg(test)]
+    app.pauses.hit(&id, "move_activate_install").await;
+
     // Clean up staging now that activation succeeded.
     {
         let mut state = app.moves.inner.lock().await;
@@ -2030,6 +2096,7 @@ pub(super) async fn activate(
             },
         );
     }
+    activating_guard.disarm();
     let _ = tokio::fs::remove_file(&bundle_path).await;
     let _ = tokio::fs::remove_dir_all(&staging_dir).await;
     app.registry_changed.notify_waiters();
@@ -2160,33 +2227,60 @@ fn install_staged_import(
             installed.push(dst);
         }
 
-        // 7. Finalize the root session: append source confirmation tail events (if provided),
+        // 7. Finalize the root session: append required source confirmation tail events,
         // then SessionMovedIn, updated settings, warnings, closed status (if needed),
         // and model-history boundary + migration notice.
         let mut writer = store.open(session_id).map_err(CoreError::from)?;
+        if tail_events.is_empty()
+            || !tail_events
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
+        {
+            return Err(MoveHttpError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidRequest,
+                Some(MoveReason::InvalidBundle),
+                "Activation requires the source confirmation tailEvents including session.movedOut.",
+            ));
+        }
         let mut events = Vec::new();
-        if !tail_events.is_empty() {
-            for (expected_seq, event) in
-                (writer.snapshot().last_event_seq + 1..).zip(tail_events.iter())
-            {
-                let valid_payload = matches!(
-                    event.payload,
-                    EventPayload::SessionMovedOut { .. }
-                        | EventPayload::SessionStatus {
-                            status: SessionStatus::Closed,
-                            ..
-                        }
-                );
-                if event.session_id != session_id || event.seq != expected_seq || !valid_payload {
-                    return Err(MoveHttpError::new(
-                        StatusCode::BAD_REQUEST,
-                        ErrorCode::InvalidRequest,
-                        Some(MoveReason::InvalidBundle),
-                        "Invalid source confirmation tail events.",
-                    ));
-                }
-                events.push((event.payload.clone(), event.timestamp));
+        for (expected_seq, event) in
+            (writer.snapshot().last_event_seq + 1..).zip(tail_events.iter())
+        {
+            let valid_payload = matches!(
+                event.payload,
+                EventPayload::SessionMovedOut { .. }
+                    | EventPayload::SessionStatus {
+                        status: SessionStatus::Closed,
+                        ..
+                    }
+            );
+            if event.session_id != session_id || event.seq != expected_seq || !valid_payload {
+                return Err(MoveHttpError::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    Some(MoveReason::InvalidBundle),
+                    "Invalid source confirmation tail events.",
+                ));
             }
+            events.push((event.payload.clone(), event.timestamp));
+        }
+        let tail_closed = tail_events.iter().any(|event| {
+            matches!(
+                event.payload,
+                EventPayload::SessionStatus {
+                    status: SessionStatus::Closed,
+                    ..
+                }
+            )
+        });
+        if writer.snapshot().status != SessionStatus::Closed && !tail_closed {
+            return Err(MoveHttpError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidRequest,
+                Some(MoveReason::InvalidBundle),
+                "Incomplete source confirmation tailEvents: missing closed status event.",
+            ));
         }
         let ts = now_ms();
         let mut settings = writer.snapshot().settings.clone();
@@ -2218,15 +2312,6 @@ fn install_staged_import(
             ));
         }
 
-        let tail_closed = tail_events.iter().any(|event| {
-            matches!(
-                event.payload,
-                EventPayload::SessionStatus {
-                    status: SessionStatus::Closed,
-                    ..
-                }
-            )
-        });
         events.push((
             EventPayload::SessionMovedIn {
                 from: from.to_owned(),
@@ -2409,7 +2494,16 @@ pub(super) async fn import_cancel(
     app.moves.expire_stale(&app).await;
     let outcome = {
         let mut state = app.moves.inner.lock().await;
-        if let Some(import) = state.imports.remove(&import_id) {
+        if state
+            .imports
+            .get(&import_id)
+            .is_some_and(|import| import.activating)
+        {
+            Err((
+                MoveReason::Busy,
+                "This session import is currently being activated and cannot be cancelled.",
+            ))
+        } else if let Some(import) = state.imports.remove(&import_id) {
             if state
                 .importing_sessions
                 .get(&import.session_id)
