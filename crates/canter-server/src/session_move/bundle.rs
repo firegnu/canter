@@ -30,6 +30,7 @@ pub(super) enum Section {
     Uploads = 3,
     ChildUploads = 4,
     ChatDir = 5,
+    Git = 6,
 }
 
 impl Section {
@@ -40,6 +41,7 @@ impl Section {
             3 => Some(Self::Uploads),
             4 => Some(Self::ChildUploads),
             5 => Some(Self::ChatDir),
+            6 => Some(Self::Git),
             _ => None,
         }
     }
@@ -51,6 +53,7 @@ impl Section {
             Self::Uploads => "uploads",
             Self::ChildUploads => "child-uploads",
             Self::ChatDir => "chat",
+            Self::Git => "git",
         }
     }
 }
@@ -78,6 +81,7 @@ pub(super) struct PackInput<'a> {
     pub uploads_dir: Option<&'a Path>,
     pub child_uploads: &'a [(String, PathBuf)],
     pub chat_dir: Option<&'a Path>,
+    pub git_dir: Option<&'a Path>,
 }
 
 #[derive(Debug)]
@@ -276,6 +280,10 @@ pub(super) fn pack_bundle(
         )?;
     }
 
+    if let Some(dir) = input.git_dir {
+        pack_flat_dir(&mut writer, Section::Git, dir, None, &mut buffer)?;
+    }
+
     writer.write_all(&[TAG_EOF])?;
     let digest = writer.hasher.finish();
     // Write trailer digest directly to gzip stream (not hashed into itself).
@@ -467,7 +475,13 @@ pub(super) fn unpack_bundle(
             )));
         }
     }
-    if manifest.kind != SessionKind::Chat {
+    if manifest.kind == SessionKind::Work
+        || (manifest.kind == SessionKind::Code
+            && !manifest
+                .required_capabilities
+                .iter()
+                .any(|c| c == "sessionMoveCode"))
+    {
         return Err(UnpackError::CapabilityMissing(format!(
             "Target server cannot import {:?} sessions yet",
             manifest.kind
@@ -614,7 +628,10 @@ fn validate_entry_path(
                 ));
             }
         }
-        Section::Uploads | Section::ChatDir => {}
+        Section::Git if !matches!(rel, "state.json" | "workspace.bundle") => {
+            return Err(UnpackError::Invalid("Unexpected Git section entry".into()));
+        }
+        Section::Git | Section::Uploads | Section::ChatDir => {}
     }
     Ok(())
 }

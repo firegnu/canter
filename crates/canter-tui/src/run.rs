@@ -814,6 +814,7 @@ where
         sender.clone(),
     ));
     let mut chat = Chat {
+        move_reply: None,
         session_file,
         connector,
         client,
@@ -922,11 +923,12 @@ where
                     }
                 }
                 Some(Action::MoveSession {
+                    existing_clone,
                     target,
                     model,
                     stop_background,
                 }) => {
-                    chat.start_move(&mut ui, target, model, stop_background);
+                    chat.start_move(&mut ui, target, model, stop_background, existing_clone);
                 }
                 Some(Action::PickSession) => {
                     let picked = chat
@@ -1728,7 +1730,13 @@ fn leave_tab<B: FrameSync>(backend: &mut B, tab: &mut TabTitle) {
 /// What the background tasks tell the screen.
 enum Message {
     MoveProgress(String),
+    MoveChoice {
+        path: String,
+        changed: bool,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
     MoveFinished {
+        existing_clone: Option<String>,
         target: String,
         model: Option<String>,
         stop_background: bool,
@@ -1838,6 +1846,7 @@ fn terminal_event(app: &mut App, frame: u64, at: i64, event: TermEvent) -> Optio
 /// Carries out what the user asked for, without blocking the screen, except
 /// for switching to another session.
 struct Chat<C> {
+    move_reply: Option<tokio::sync::oneshot::Sender<bool>>,
     session_file: Option<crate::session_file::SessionFile>,
     connector: Arc<C>,
     client: Client,
@@ -2238,6 +2247,7 @@ impl<C: Connector> Chat<C> {
         target: String,
         model: Option<String>,
         stop_background: bool,
+        existing_clone: Option<String>,
     ) {
         if ui.app().snapshot().parent.is_some() {
             ui.app_mut()
@@ -2255,6 +2265,7 @@ impl<C: Connector> Chat<C> {
                 Ok(connected) => connected,
                 Err(error) => {
                     let _ = sender.send(Message::MoveFinished {
+                        existing_clone,
                         target,
                         model,
                         stop_background,
@@ -2275,20 +2286,35 @@ impl<C: Connector> Chat<C> {
                 session_id,
                 source_name,
                 target_name: target_name.clone(),
+                existing_clone: existing_clone.clone(),
                 model_override: model.clone(),
                 stop_background_commands: stop_background,
             };
             let progress_sender = sender.clone();
-            let result = crate::session_move::move_session(
+            let choice_sender = sender.clone();
+            let result = crate::session_move::move_session_with_choice(
                 &source,
                 &target_client,
                 request,
                 move |progress| {
                     let _ = progress_sender.send(Message::MoveProgress(progress.to_string()));
                 },
+                move |path, changed| {
+                    let choice_sender = choice_sender.clone();
+                    async move {
+                        let (reply, answer) = tokio::sync::oneshot::channel();
+                        let _ = choice_sender.send(Message::MoveChoice {
+                            path,
+                            changed,
+                            reply,
+                        });
+                        answer.await.unwrap_or(false)
+                    }
+                },
             )
             .await;
             let _ = sender.send(Message::MoveFinished {
+                existing_clone,
                 target: target_name,
                 model,
                 stop_background,
@@ -2614,8 +2640,45 @@ impl<C: Connector> Chat<C> {
             Message::NameFailed(error) => {
                 app.warning(&format!("Could not name the session: {error}"))
             }
+            Message::MoveChoice {
+                path,
+                changed,
+                reply,
+            } => {
+                self.move_reply = Some(reply);
+                use crate::commands::{CHOOSE, Choice, Chooser};
+                app.choose(Chooser {
+                    title: if changed {
+                        "The original workspace changed"
+                    } else {
+                        "Confirm target directory"
+                    },
+                    detail: path,
+                    back: Some(Action::MoveDecision(false)),
+                    keys: CHOOSE,
+                    selected: 0,
+                    choices: vec![
+                        Choice {
+                            label: "Stay on the source server".into(),
+                            about: String::new(),
+                            action: Action::MoveDecision(false),
+                        },
+                        Choice {
+                            label: if changed {
+                                "Move into a new worktree"
+                            } else {
+                                "Move to this directory"
+                            }
+                            .into(),
+                            about: String::new(),
+                            action: Action::MoveDecision(true),
+                        },
+                    ],
+                });
+            }
             Message::MoveProgress(text) => app.set_move_status(Some(text)),
             Message::MoveFinished {
+                existing_clone,
                 target,
                 model,
                 stop_background,
@@ -2646,6 +2709,7 @@ impl<C: Connector> Chat<C> {
                             && !failure.available_models.is_empty()
                         {
                             app.choose_move_model(
+                                existing_clone,
                                 target,
                                 stop_background,
                                 failure.message,
@@ -2657,6 +2721,7 @@ impl<C: Connector> Chat<C> {
                             && !stop_background
                         {
                             app.choose_move_stop_background(
+                                existing_clone,
                                 target,
                                 model,
                                 failure.background_commands,
@@ -3243,6 +3308,11 @@ impl<C: Connector> Chat<C> {
                         }
                     }
                 });
+            }
+            Action::MoveDecision(accept) => {
+                if let Some(reply) = self.move_reply.take() {
+                    let _ = reply.send(accept);
+                }
             }
             // The main loop handles these itself.
             Action::Quit

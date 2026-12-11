@@ -4,7 +4,9 @@
 use std::io::Write;
 
 use canter_protocol::MoveReason;
-use canter_tui::session_move::{MoveProgress, MoveRequest, continue_command, move_session};
+use canter_tui::session_move::{
+    MoveProgress, MoveRequest, continue_command, move_session_with_choice,
+};
 
 use crate::Context;
 
@@ -14,15 +16,16 @@ pub struct Args {
     pub to: String,
     pub model: Option<String>,
     pub stop_background: bool,
+    pub existing_clone: Option<String>,
 }
 
 pub fn parse(args: &[String]) -> Result<Args, String> {
-    let usage =
-        "use canter move <session-id> --to <server|local> [--model <model>] [--stop-background]";
+    let usage = "use canter move <session-id> --to <server|local> [--model <model>] [--stop-background] [--clone <target-directory>]";
     let mut session_id: Option<String> = None;
     let mut to: Option<String> = None;
     let mut model: Option<String> = None;
     let mut stop_background = false;
+    let mut existing_clone = None;
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
@@ -48,6 +51,14 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
                         .clone(),
                 );
             }
+            "--clone" if existing_clone.is_none() => {
+                existing_clone = Some(
+                    iter.next()
+                        .filter(|v| !v.is_empty() && !v.starts_with('-'))
+                        .ok_or("--clone needs a directory on the target server")?
+                        .clone(),
+                );
+            }
             "--stop-background" => stop_background = true,
             option if option.starts_with('-') => {
                 return Err(format!("unknown option: {option}"));
@@ -67,6 +78,7 @@ pub fn parse(args: &[String]) -> Result<Args, String> {
         to,
         model,
         stop_background,
+        existing_clone,
     })
 }
 
@@ -101,11 +113,12 @@ pub async fn run(args: Args, context: Context) -> Result<String, String> {
         source_name,
         target_name: args.to.clone(),
         model_override: args.model,
+        existing_clone: args.existing_clone,
         stop_background_commands: args.stop_background,
     };
 
     let mut last_phase = String::new();
-    let outcome = move_session(&source.client, &target.client, request, move |progress| {
+    let outcome = move_session_with_choice(&source.client, &target.client, request, move |progress| {
         let line = progress.to_string();
         let phase = match progress {
             MoveProgress::Transferring { transferred, total }
@@ -119,6 +132,16 @@ pub async fn run(args: Args, context: Context) -> Result<String, String> {
             last_phase = phase;
             let _ = writeln!(std::io::stderr(), "{line}");
         }
+    }, |path,changed| async move {
+        tokio::task::spawn_blocking(move || {
+            if changed {
+                eprintln!("The original workspace changed. Stay on the source, or move to a new worktree at {path}?");
+            } else {eprintln!("Move the session into {path}?");}
+            eprint!("Enter y to move, or press Enter to stay on the source [y/N]: ");
+            let _=std::io::stderr().flush();
+            let mut reply=String::new();
+            std::io::stdin().read_line(&mut reply).is_ok() && matches!(reply.trim().to_ascii_lowercase().as_str(),"y"|"yes")
+        }).await.unwrap_or(false)
     })
     .await
     .map_err(|failure| {

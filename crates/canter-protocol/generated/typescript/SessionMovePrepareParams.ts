@@ -3,4 +3,4 @@
 /**
  * POST /v1/sessions/{id}/move/prepare.
  */
-export type SessionMovePrepareParams = { target?: string, };
+export type SessionMovePrepareParams = { includeGitHistory?: boolean, target?: string, };

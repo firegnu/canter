@@ -175,7 +175,7 @@ impl Session {
             && readiness.background_commands.is_empty()
             && !readiness.subagent_running
             && (allow_subagent
-                || (readiness.parent.is_none() && readiness.kind == SessionKind::Chat));
+                || (readiness.parent.is_none() && readiness.kind != SessionKind::Work));
         if !eligible {
             return Err(readiness);
         }

@@ -1,5 +1,6 @@
 //! Session move endpoints, staging lifecycle, and move-back replacement.
 mod bundle;
+mod git;
 
 use super::{ApiError, ApiPath, App, agent_sessions};
 use axum::{
@@ -35,7 +36,7 @@ use bundle::{BundleManifest, MAX_UNCOMPRESSED_BYTES, PackError, PackInput, Secti
 
 const DEFAULT_TTL: Duration = Duration::from_secs(600);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
-const SUPPORTED_CAPABILITIES: &[&str] = &[];
+const SUPPORTED_CAPABILITIES: &[&str] = &["sessionMoveCode"];
 const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 pub(crate) struct MoveManager {
@@ -81,6 +82,7 @@ struct PreparedExport {
     bundle_path: PathBuf,
     size_bytes: u64,
     packed_event_seq: u64,
+    child_sequences: Vec<(String, u64)>,
     ready: bool,
     expires_at: Instant,
 }
@@ -597,15 +599,19 @@ async fn evaluate_eligibility(
     }
 
     let kind = root_snapshot.kind();
-    if kind != SessionKind::Chat {
-        let label = match kind {
-            SessionKind::Code => "Code",
-            SessionKind::Work => "Work",
-            SessionKind::Chat => unreachable!(),
-        };
+    if kind == SessionKind::Work {
         return Ok(Eligibility::Ineligible {
             reason: MoveReason::KindNotSupported,
-            message: format!("{label} sessions cannot be moved yet."),
+            message: "Work sessions cannot be moved yet.".into(),
+            background_commands: Vec::new(),
+        });
+    }
+    if kind == SessionKind::Code
+        && let Err(error) = git::check(app, &root_snapshot.settings.cwd).await
+    {
+        return Ok(Eligibility::Ineligible {
+            reason: MoveReason::GitUnsupported,
+            message: error.body.message,
             background_commands: Vec::new(),
         });
     }
@@ -626,7 +632,8 @@ pub(super) async fn check(
     let operation = app.session_locks.lock(&id).await;
     let family = agent_sessions::Family::lock(&app, &id, operation).await?;
     match evaluate_eligibility(&app, &id, &family).await? {
-        Eligibility::Eligible { .. } => Ok(Json(SessionMoveCheckResponse {
+        Eligibility::Eligible { kind, .. } => Ok(Json(SessionMoveCheckResponse {
+            required_capability: (kind == SessionKind::Code).then(|| "sessionMoveCode".into()),
             eligible: true,
             reason: None,
             message: None,
@@ -638,6 +645,7 @@ pub(super) async fn check(
             background_commands,
         } => Ok(Json(SessionMoveCheckResponse {
             eligible: false,
+            required_capability: None,
             reason: Some(reason),
             message: Some(message),
             background_commands,
@@ -690,15 +698,10 @@ fn ineligible_from_readiness(
             readiness.background_commands,
         ));
     }
-    if readiness.kind != SessionKind::Chat {
-        let label = match readiness.kind {
-            SessionKind::Code => "Code",
-            SessionKind::Work => "Work",
-            SessionKind::Chat => unreachable!(),
-        };
+    if readiness.kind == SessionKind::Work {
         return Some((
             MoveReason::KindNotSupported,
-            format!("{label} sessions cannot be moved yet."),
+            "Work sessions cannot be moved yet.".into(),
             Vec::new(),
         ));
     }
@@ -711,9 +714,10 @@ fn ineligible_to_http_error(
     background_commands: Vec<BackgroundCommand>,
 ) -> MoveHttpError {
     let (status, code) = match reason {
-        MoveReason::KindNotSupported | MoveReason::SubagentSession => {
-            (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
-        }
+        MoveReason::GitUnsupported
+        | MoveReason::InvalidBundle
+        | MoveReason::KindNotSupported
+        | MoveReason::SubagentSession => (StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest),
         _ => (StatusCode::CONFLICT, ErrorCode::Conflict),
     };
     MoveHttpError::new(status, code, Some(reason), message)
@@ -957,6 +961,7 @@ pub(super) async fn prepare(
                 bundle_path: bundle_path.clone(),
                 size_bytes: 0,
                 packed_event_seq: last_event_seq,
+                child_sequences: vec![],
                 ready: false,
                 expires_at: initial_expires,
             },
@@ -966,15 +971,68 @@ pub(super) async fn prepare(
 
     // Wait for any already-started background prompt suggestion to finish its usage accounting
     // so its `SessionBtwUsage` event lands inside the packed bundle instead of in `confirm` tail.
-    if let Some(root_session) = &opened_root {
-        root_session.wait_pending_suggestion().await;
-    }
-
-    for child_id in &child_ids {
-        if let Some(session) = app.opened_session(child_id).await {
-            session.set_moving(true, target.clone()).await;
+    let prep = tokio::time::timeout_at(initial_expires.into(), async {
+        if let Some(session) = &opened_root {
+            session.wait_pending_suggestion().await;
         }
-    }
+        let mut sequences = Vec::new();
+        for child in &child_ids {
+            let seq = if let Some(session) = app.opened_session(child).await {
+                session
+                    .try_begin_move(target.clone(), true)
+                    .await
+                    .map_err(|_| {
+                        ineligible_to_http_error(
+                            MoveReason::SubagentsRunning,
+                            "A child session is busy.".into(),
+                            vec![],
+                        )
+                    })?;
+                session.wait_pending_suggestion().await;
+                session.snapshot().await.event_seq
+            } else {
+                app.disk_snapshot(
+                    child,
+                    family
+                        .operation_for(child)
+                        .ok_or_else(MoveHttpError::internal)?,
+                )
+                .await?
+                .event_seq
+            };
+            sequences.push((child.clone(), seq));
+        }
+        let git_files = if kind == SessionKind::Code {
+            let cwd = if let Some(session) = &opened_root {
+                session.snapshot().await.session.settings.cwd
+            } else {
+                app.disk_snapshot(&id, family.root_operation())
+                    .await?
+                    .session
+                    .settings
+                    .cwd
+            };
+            Some(git::prepare(&app, &id, &cwd, params.include_git_history).await?)
+        } else {
+            None
+        };
+        Ok::<_, MoveHttpError>((sequences, git_files))
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(ineligible_to_http_error(
+            MoveReason::MoveNotFound,
+            "Session move preparation expired.".into(),
+            vec![],
+        ))
+    });
+    let (child_sequences, git_files) = match prep {
+        Ok(value) => value,
+        Err(error) => {
+            rollback_prepare(&app, &id, &child_ids, &move_id, Some(&bundle_path)).await;
+            return Err(error);
+        }
+    };
 
     #[cfg(test)]
     app.pauses.hit(&id, "move_prepare_pack").await;
@@ -986,7 +1044,11 @@ pub(super) async fn prepare(
         last_event_seq,
         model,
         child_ids: child_ids.clone(),
-        required_capabilities: Vec::new(),
+        required_capabilities: if kind == SessionKind::Code {
+            vec!["sessionMoveCode".into()]
+        } else {
+            vec![]
+        },
         sandbox_enabled,
     };
     let max_bytes = app.moves.max_bundle_bytes;
@@ -1024,6 +1086,7 @@ pub(super) async fn prepare(
                     uploads_dir: Some(&uploads_dir),
                     child_uploads: &child_uploads,
                     chat_dir: chat_dir.as_deref(),
+                    git_dir: git_files.as_ref().map(|files| files.path()),
                 };
                 match bundle::pack_bundle(&bundle_path_clone, &input, max_bytes) {
                     Ok(size) => Ok((size, locked_seq)),
@@ -1053,6 +1116,7 @@ pub(super) async fn prepare(
                 uploads_dir: Some(&uploads_dir),
                 child_uploads: &child_uploads,
                 chat_dir: chat_dir.as_deref(),
+                git_dir: git_files.as_ref().map(|files| files.path()),
             };
             match bundle::pack_bundle(&bundle_path_clone, &input, max_bytes) {
                 Ok(size) => Ok((size, manifest.last_event_seq)),
@@ -1098,6 +1162,7 @@ pub(super) async fn prepare(
         if let Some(export) = state.exports.get_mut(&move_id) {
             export.size_bytes = size_bytes;
             export.packed_event_seq = final_seq;
+            export.child_sequences = child_sequences;
             export.ready = true;
             export.expires_at = expires_at_instant;
         } else {
@@ -1324,14 +1389,20 @@ pub(super) async fn import(
     // Replay and verify the unpacked session & child sessions before accepting.
     let verify_staging = staging_dir.clone();
     let verify_manifest = manifest.clone();
+    let available_models = app.metadata().1;
+    let child_models = params
+        .model
+        .as_ref()
+        .filter(|m| !m.trim().is_empty())
+        .is_none()
+        .then(|| available_models.clone());
     let root_snapshot = tokio::task::spawn_blocking(move || {
-        verify_unpacked_session(&verify_staging, &verify_manifest)
+        verify_unpacked_session(&verify_staging, &verify_manifest, child_models.as_deref())
     })
     .await
     .map_err(|_| MoveHttpError::internal())??;
 
     // Validate model availability on this target server.
-    let available_models = app.metadata().1;
     let effective_model = params
         .model
         .as_deref()
@@ -1373,6 +1444,13 @@ pub(super) async fn import(
 
     let move_back =
         verify_target_slot(&app, &session_id, &manifest.child_ids, &staging_dir).await?;
+
+    let (workspace_path, workspace_action) = if manifest.kind == SessionKind::Code {
+        let (path, action) = git::placement(&app, &session_id, &staging_dir, move_back).await?;
+        (Some(path), action)
+    } else {
+        (None, None)
+    };
 
     let ttl = app.moves.ttl;
     let expires_at_instant = Instant::now() + ttl;
@@ -1419,6 +1497,8 @@ pub(super) async fn import(
         kind: manifest.kind,
         model: effective_model,
         move_back,
+        workspace_path,
+        workspace_action,
         expires_at: expires_at_ms,
     }))
 }
@@ -1546,6 +1626,7 @@ fn read_events_file(
 fn verify_unpacked_session(
     staging_dir: &Path,
     manifest: &BundleManifest,
+    child_models: Option<&[String]>,
 ) -> Result<SessionSnapshot, MoveHttpError> {
     let session_dir = staging_dir.join(Section::Session.subdir());
     let (_, root_snapshot) =
@@ -1594,6 +1675,20 @@ fn verify_unpacked_session(
             .join(child_id)
             .join("events.jsonl");
         let (_, child_snapshot) = read_events_file(&child_events, child_id)?;
+        if let Some(models) = child_models
+            && !models.contains(&child_snapshot.settings.model)
+        {
+            return Err(MoveHttpError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidRequest,
+                Some(MoveReason::ModelUnavailable),
+                format!(
+                    "Child session model '{}' is not available on this server.",
+                    child_snapshot.settings.model
+                ),
+            )
+            .with_models(models.to_vec()));
+        }
         let parent_ok = child_snapshot
             .parent
             .as_ref()
@@ -1776,10 +1871,24 @@ pub(super) async fn confirm(
     let target = validate_display_name(&params.target, "target")?;
     app.moves.expire_stale(&app).await;
 
+    // A disconnected client must not leave children confirmed while the parent
+    // remains writable. Hold the family locks through registration of the tail.
+    tokio::spawn(confirm_family(app, id, params.move_id, target))
+        .await
+        .map_err(|_| MoveHttpError::internal())?
+}
+
+async fn confirm_family(
+    app: Arc<App>,
+    id: String,
+    move_id: String,
+    target: String,
+) -> Result<Json<SessionMoveConfirmResponse>, MoveHttpError> {
+    let operation = app.session_locks.lock(&id).await;
     // Idempotent retry if confirm already succeeded for this move_id.
     {
         let state = app.moves.inner.lock().await;
-        if let Some(confirmed) = state.confirmed.get(&params.move_id)
+        if let Some(confirmed) = state.confirmed.get(&move_id)
             && confirmed.session_id == id
         {
             return Ok(Json(SessionMoveConfirmResponse {
@@ -1790,14 +1899,13 @@ pub(super) async fn confirm(
         }
     }
 
-    let operation = app.session_locks.lock(&id).await;
     let family = agent_sessions::Family::lock(&app, &id, operation).await?;
 
-    let (child_ids, bundle_path, packed_event_seq) = {
+    let (child_ids, bundle_path, packed_event_seq, child_sequences) = {
         let state = app.moves.inner.lock().await;
         let export = state
             .exports
-            .get(&params.move_id)
+            .get(&move_id)
             .filter(|e| e.session_id == id)
             .ok_or_else(|| {
                 MoveHttpError::new(
@@ -1819,6 +1927,7 @@ pub(super) async fn confirm(
             export.child_ids.clone(),
             export.bundle_path.clone(),
             export.packed_event_seq,
+            export.child_sequences.clone(),
         )
     };
 
@@ -1829,19 +1938,23 @@ pub(super) async fn confirm(
     let event_seq = mark_moved_out(&app, &id, target.clone()).await?;
     let store = app.store.clone();
     let sid_tail = id.clone();
-    let tail_events =
-        tokio::task::spawn_blocking(move || store.events_after(&sid_tail, packed_event_seq))
-            .await
-            .map_err(|_| MoveHttpError::internal())?
-            .map_err(CoreError::from)?;
-    drop(family);
+    let tail_events = tokio::task::spawn_blocking(move || {
+        let mut events = store.events_after(&sid_tail, packed_event_seq)?;
+        for (child, seq) in child_sequences {
+            events.extend(store.events_after(&child, seq)?);
+        }
+        Ok::<_, canter_store::StoreError>(events)
+    })
+    .await
+    .map_err(|_| MoveHttpError::internal())?
+    .map_err(CoreError::from)?;
 
     {
         let mut state = app.moves.inner.lock().await;
-        state.exports.remove(&params.move_id);
-        remove_moving_ids(&mut state.moving_sessions, &id, &child_ids, &params.move_id);
+        state.exports.remove(&move_id);
+        remove_moving_ids(&mut state.moving_sessions, &id, &child_ids, &move_id);
         state.confirmed.insert(
-            params.move_id,
+            move_id,
             ConfirmedExport {
                 session_id: id,
                 event_seq,
@@ -1851,6 +1964,7 @@ pub(super) async fn confirm(
             },
         );
     }
+    drop(family);
     let _ = tokio::fs::remove_file(&bundle_path).await;
     app.registry_changed.notify_waiters();
 
@@ -1882,6 +1996,15 @@ async fn mark_moved_out(app: &App, id: &str, target: String) -> Result<u64, Move
                 Some(SessionMoveState::MovedOut)
             ) {
                 writer.append(EventPayload::SessionMovedOut { target }, now_ms())?;
+            }
+            if writer.snapshot().status != SessionStatus::Closed {
+                writer.append(
+                    EventPayload::SessionStatus {
+                        status: SessionStatus::Closed,
+                        close_reason: Some(SessionCloseReason::ClientRequest),
+                    },
+                    now_ms(),
+                )?;
             }
             Ok(writer.snapshot().last_event_seq)
         })
@@ -1948,8 +2071,9 @@ pub(super) async fn activate(
     // Run activation in a task independent of the HTTP request so that if the caller
     // disconnects mid-install, the task keeps owning `activating` and the session locks
     // until installation either commits & registers `activated`, or fails & rolls back.
-    let import_id = params.import_id;
-    let tail_events = params.tail_events;
+    let import_id = params.import_id.clone();
+    let mut params = params;
+    let tail_events = std::mem::take(&mut params.tail_events);
     let task = tokio::spawn(async move {
         let staged_info = {
             let mut state = app.moves.inner.lock().await;
@@ -1995,8 +2119,13 @@ pub(super) async fn activate(
             }
 
             // Re-verify target slot right before atomic install.
-            let _move_back = verify_target_slot(&app, &id, &child_ids, &staging_dir).await?;
+            let move_back = verify_target_slot(&app, &id, &child_ids, &staging_dir).await?;
 
+            let workspace = if kind == SessionKind::Code {
+                Some(git::install(&app, &id, &staging_dir, move_back, &params).await?)
+            } else {
+                None
+            };
             // Ensure upload root and chat root directories exist on this server.
             let (new_cwd, uploads_dir_str) = match kind {
                 SessionKind::Chat => {
@@ -2007,7 +2136,8 @@ pub(super) async fn activate(
                         .map_err(|_| MoveHttpError::internal())?;
                     (cwd, uploads_canonical.into_os_string().into_string().ok())
                 }
-                SessionKind::Code | SessionKind::Work => {
+                SessionKind::Code => (workspace.as_ref().unwrap().cwd.clone(), None),
+                SessionKind::Work => {
                     return Err(MoveHttpError::new(
                         StatusCode::BAD_REQUEST,
                         ErrorCode::InvalidRequest,
@@ -2026,7 +2156,7 @@ pub(super) async fn activate(
             let to_clone = to.clone();
             let prices = app.metadata().2.prices;
 
-            let (mut snapshot, warnings) = tokio::task::spawn_blocking(move || {
+            let installed = tokio::task::spawn_blocking(move || {
                 install_staged_import(
                     &store,
                     &upload_root,
@@ -2039,16 +2169,24 @@ pub(super) async fn activate(
                     model_override.as_deref(),
                     sandbox_enabled,
                     &tail_events,
+                    &prices,
                     &from_clone,
                     to_clone.as_deref(),
                 )
             })
             .await
-            .map_err(|_| MoveHttpError::internal())??;
+            .map_err(|_| MoveHttpError::internal())
+            .and_then(|result| result);
+            let (snapshot, warnings) = match installed {
+                Ok(ok) => ok,
+                Err(error) => {
+                    if let Some(workspace) = workspace {
+                        workspace.rollback(&staging_dir).await?;
+                    }
+                    return Err(error);
+                }
+            };
 
-            // Fill costs on returned snapshot.
-            let events = app.store.events_after(&id, 0).map_err(CoreError::from)?;
-            canter_core::usage::Ledger::replay(&events, &prices).fill_costs(&mut snapshot);
             let event_seq = snapshot.last_event_seq;
 
             #[cfg(test)]
@@ -2115,6 +2253,7 @@ fn install_staged_import(
     model_override: Option<&str>,
     sandbox_enabled: Option<bool>,
     tail_events: &[Event],
+    prices: &canter_core::usage::PriceBook,
     from: &str,
     to: Option<&str>,
 ) -> Result<(SessionSnapshot, Vec<String>), MoveHttpError> {
@@ -2221,153 +2360,50 @@ fn install_staged_import(
             installed.push(dst);
         }
 
-        // 7. Finalize the root session: append required source confirmation tail events,
-        // then SessionMovedIn, updated settings, warnings, closed status (if needed),
-        // and model-history boundary + migration notice.
-        let mut writer = store.open(session_id).map_err(CoreError::from)?;
-        if tail_events.is_empty()
-            || !tail_events
-                .iter()
-                .any(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
-        {
-            return Err(MoveHttpError::new(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::InvalidRequest,
-                Some(MoveReason::InvalidBundle),
-                "Activation requires the source confirmation tailEvents including session.movedOut.",
-            ));
-        }
-        let mut events = Vec::new();
-        for (expected_seq, event) in
-            (writer.snapshot().last_event_seq + 1..).zip(tail_events.iter())
-        {
-            let valid_payload = matches!(
-                event.payload,
-                EventPayload::SessionMovedOut { .. }
-                    | EventPayload::SessionStatus {
-                        status: SessionStatus::Closed,
-                        ..
-                    }
-            );
-            if event.session_id != session_id || event.seq != expected_seq || !valid_payload {
-                return Err(MoveHttpError::new(
-                    StatusCode::BAD_REQUEST,
-                    ErrorCode::InvalidRequest,
-                    Some(MoveReason::InvalidBundle),
-                    "Invalid source confirmation tail events.",
+        // Every member resumes at the cursor its source clients last observed.
+        let mut tails: HashMap<&str, Vec<&Event>> = HashMap::new();
+        let children: HashSet<_> = child_ids.iter().map(String::as_str).collect();
+        for event in tail_events {
+            let member = event.session_id.as_str();
+            let invalid_update = matches!(&event.payload, EventPayload::AgentUpdated { agent }
+                if !children.contains(agent.id.as_str()) || agent.status != AgentStatus::Closed);
+            if (member != session_id && !children.contains(member)) || invalid_update {
+                return Err(ineligible_to_http_error(
+                    MoveReason::InvalidBundle,
+                    "Invalid session family in confirmation tail events.".into(),
+                    vec![],
                 ));
             }
-            events.push((event.payload.clone(), event.timestamp));
+            tails.entry(member).or_default().push(event);
         }
-        let tail_closed = tail_events.iter().any(|event| {
-            matches!(
-                event.payload,
-                EventPayload::SessionStatus {
-                    status: SessionStatus::Closed,
-                    ..
-                }
-            )
-        });
-        if writer.snapshot().status != SessionStatus::Closed && !tail_closed {
-            return Err(MoveHttpError::new(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::InvalidRequest,
-                Some(MoveReason::InvalidBundle),
-                "Incomplete source confirmation tailEvents: missing closed status event.",
-            ));
-        }
-        let ts = now_ms();
-        let mut settings = writer.snapshot().settings.clone();
-        let mut settings_changed = false;
-        if settings.cwd != new_cwd {
-            settings.cwd = new_cwd.to_owned();
-            settings_changed = true;
-        }
-        if let Some(override_model) = model_override
-            && settings.model != override_model
-        {
-            settings.model = override_model.to_owned();
-            settings_changed = true;
-        }
-        if let Some(desired_sandbox) = sandbox_enabled
-            && settings.sandbox_enabled != Some(desired_sandbox)
-        {
-            settings.sandbox_enabled = Some(desired_sandbox);
-            settings_changed = true;
-        }
+        let mut root = None;
         let mut warnings = Vec::new();
-        let cleared_additional = !settings.additional_directories.is_empty();
-        if cleared_additional {
-            let cleared = settings.additional_directories.join(", ");
-            settings.additional_directories.clear();
-            settings_changed = true;
-            warnings.push(format!(
-                "Cleared additional directories from the previous machine: {cleared}. Re-add them on this machine if needed."
-            ));
-        }
-
-        events.push((
-            EventPayload::SessionMovedIn {
-                from: from.to_owned(),
-            },
-            ts,
-        ));
-        if settings_changed {
-            events.push((EventPayload::SessionUpdated { settings }, ts));
-        }
-        for warning in &warnings {
-            events.push((
-                EventPayload::Warning {
-                    message: warning.clone(),
+        for member in std::iter::once(session_id).chain(child_ids.iter().map(String::as_str)) {
+            let tail = tails.remove(member).unwrap_or_default();
+            let (snapshot, member_warnings) = activate_member(
+                store,
+                member,
+                kind,
+                new_cwd,
+                uploads_dir_str,
+                model_override,
+                if member == session_id {
+                    sandbox_enabled
+                } else {
+                    None
                 },
-                ts,
-            ));
-        }
-        if !tail_closed && writer.snapshot().status != SessionStatus::Closed {
-            events.push((
-                EventPayload::SessionStatus {
-                    status: SessionStatus::Closed,
-                    close_reason: Some(SessionCloseReason::ClientRequest),
-                },
-                ts,
-            ));
-        }
-        writer.append_batch(events).map_err(CoreError::from)?;
-        canter_core::session_move::record_activation_history(
-            &mut writer,
-            kind,
-            from,
-            to,
-            new_cwd,
-            uploads_dir_str,
-            cleared_additional,
-        )?;
-        let snapshot = writer.snapshot().clone();
-        drop(writer);
-
-        // Also mark child sessions moved-in (clears any stale move state if moved back).
-        for child_id in child_ids {
-            let mut child_writer = store.open(child_id).map_err(CoreError::from)?;
-            let mut child_events = vec![(
-                EventPayload::SessionMovedIn {
-                    from: from.to_owned(),
-                },
-                ts,
-            )];
-            if child_writer.snapshot().status != SessionStatus::Closed {
-                child_events.push((
-                    EventPayload::SessionStatus {
-                        status: SessionStatus::Closed,
-                        close_reason: Some(SessionCloseReason::ClientRequest),
-                    },
-                    ts,
-                ));
+                &tail,
+                from,
+                to,
+            )?;
+            if member == session_id {
+                root = Some(snapshot);
             }
-            child_writer
-                .append_batch(child_events)
-                .map_err(CoreError::from)?;
+            warnings.extend(member_warnings);
         }
-
+        let mut snapshot = root.ok_or_else(MoveHttpError::internal)?;
+        let events = store.events_after(session_id, 0).map_err(CoreError::from)?;
+        canter_core::usage::Ledger::replay(&events, prices).fill_costs(&mut snapshot);
         Ok((snapshot, warnings))
     })();
 
@@ -2391,6 +2427,143 @@ fn install_staged_import(
             Err(error)
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activate_member(
+    store: &Store,
+    session_id: &str,
+    kind: SessionKind,
+    new_cwd: &str,
+    uploads_dir_str: Option<&str>,
+    model_override: Option<&str>,
+    sandbox_enabled: Option<bool>,
+    tail_events: &[&Event],
+    from: &str,
+    to: Option<&str>,
+) -> Result<(SessionSnapshot, Vec<String>), MoveHttpError> {
+    let mut writer = store.open(session_id).map_err(CoreError::from)?;
+    if tail_events.is_empty()
+        || !tail_events
+            .iter()
+            .any(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
+    {
+        return Err(MoveHttpError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            Some(MoveReason::InvalidBundle),
+            "Activation requires the source confirmation tailEvents including session.movedOut.",
+        ));
+    }
+    let mut events = Vec::new();
+    for (expected_seq, event) in
+        (writer.snapshot().last_event_seq + 1..).zip(tail_events.iter().copied())
+    {
+        let valid_payload = matches!(
+            event.payload,
+            EventPayload::SessionMovedOut { .. }
+                | EventPayload::SessionStatus {
+                    status: SessionStatus::Closed,
+                    ..
+                }
+        );
+        let valid_payload = valid_payload
+            || (kind == SessionKind::Code
+                && matches!(event.payload, EventPayload::AgentUpdated { .. }));
+        if event.session_id != session_id || event.seq != expected_seq || !valid_payload {
+            return Err(MoveHttpError::new(
+                StatusCode::BAD_REQUEST,
+                ErrorCode::InvalidRequest,
+                Some(MoveReason::InvalidBundle),
+                "Invalid source confirmation tail events.",
+            ));
+        }
+        events.push((event.payload.clone(), event.timestamp));
+    }
+    let tail_closed = tail_events.iter().copied().any(|event| {
+        matches!(
+            event.payload,
+            EventPayload::SessionStatus {
+                status: SessionStatus::Closed,
+                ..
+            }
+        )
+    });
+    if writer.snapshot().status != SessionStatus::Closed && !tail_closed {
+        return Err(MoveHttpError::new(
+            StatusCode::BAD_REQUEST,
+            ErrorCode::InvalidRequest,
+            Some(MoveReason::InvalidBundle),
+            "Incomplete source confirmation tailEvents: missing closed status event.",
+        ));
+    }
+    let ts = now_ms();
+    let mut settings = writer.snapshot().settings.clone();
+    let mut settings_changed = false;
+    if settings.cwd != new_cwd {
+        settings.cwd = new_cwd.to_owned();
+        settings_changed = true;
+    }
+    if let Some(override_model) = model_override
+        && settings.model != override_model
+    {
+        settings.model = override_model.to_owned();
+        settings_changed = true;
+    }
+    if let Some(desired_sandbox) = sandbox_enabled
+        && settings.sandbox_enabled != Some(desired_sandbox)
+    {
+        settings.sandbox_enabled = Some(desired_sandbox);
+        settings_changed = true;
+    }
+    let mut warnings = Vec::new();
+    let cleared_additional = !settings.additional_directories.is_empty();
+    if cleared_additional {
+        let cleared = settings.additional_directories.join(", ");
+        settings.additional_directories.clear();
+        settings_changed = true;
+        warnings.push(format!(
+                "Cleared additional directories from the previous machine: {cleared}. Re-add them on this machine if needed."
+            ));
+    }
+
+    events.push((
+        EventPayload::SessionMovedIn {
+            from: from.to_owned(),
+        },
+        ts,
+    ));
+    if settings_changed {
+        events.push((EventPayload::SessionUpdated { settings }, ts));
+    }
+    for warning in &warnings {
+        events.push((
+            EventPayload::Warning {
+                message: warning.clone(),
+            },
+            ts,
+        ));
+    }
+    if !tail_closed && writer.snapshot().status != SessionStatus::Closed {
+        events.push((
+            EventPayload::SessionStatus {
+                status: SessionStatus::Closed,
+                close_reason: Some(SessionCloseReason::ClientRequest),
+            },
+            ts,
+        ));
+    }
+    writer.append_batch(events).map_err(CoreError::from)?;
+    canter_core::session_move::record_activation_history(
+        &mut writer,
+        kind,
+        from,
+        to,
+        new_cwd,
+        uploads_dir_str,
+        cleared_additional,
+    )?;
+    Ok((writer.snapshot().clone(), warnings))
 }
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {

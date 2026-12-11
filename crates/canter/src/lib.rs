@@ -71,7 +71,7 @@ Usage:
   canter remote list                 list server names and URLs (no tokens)
   canter remote remove <name>        remove a saved server
   canter schedule <subcommand>       manage scheduled tasks (add, list, edit, pause, resume, rm, run, runs)
-  canter move <id> --to <server|local> [--model <model>] [--stop-background]
+  canter move <id> --to <server|local> [--model <model>] [--stop-background] [--clone <target-directory>]
                                      move a session to another server or back to local
 
 Options:

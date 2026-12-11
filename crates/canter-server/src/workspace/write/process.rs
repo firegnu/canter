@@ -17,7 +17,7 @@ use tokio::{
 const OUTPUT_LIMIT: usize = 32 * 1024;
 const DATA_LIMIT: usize = 8 * 1024 * 1024;
 
-pub(super) struct Output {
+pub(in crate::http) struct Output {
     pub status: ExitStatus,
     stdout: Tail,
     stderr: Tail,
@@ -106,7 +106,7 @@ impl Drop for ProcessGroup {
 
 // The handler owns the group guard. Dropping the HTTP request or its deadline
 // cancels children even while a hook or transport still holds a pipe open.
-pub(super) async fn capture(cmd: &mut Command) -> Result<Output> {
+pub(in crate::http) async fn capture(cmd: &mut Command) -> Result<Output> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

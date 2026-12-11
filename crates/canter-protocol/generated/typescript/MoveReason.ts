@@ -3,4 +3,4 @@
 /**
  * Machine-readable reason codes for session move prechecks, errors, and read-only refusals.
  */
-export type MoveReason = "busy" | "pendingRequest" | "backgroundCommands" | "subagentsRunning" | "kindNotSupported" | "gitUnsupported" | "tooLarge" | "modelUnavailable" | "capabilityMissing" | "sessionMoved" | "sessionExists" | "historyDiverged" | "subagentSession" | "invalidBundle" | "moveNotFound" | "unknown";
+export type MoveReason = "busy" | "pendingRequest" | "backgroundCommands" | "subagentsRunning" | "kindNotSupported" | "gitUnsupported" | "gitBaseMissing" | "workspaceChanged" | "directoryConfirmationRequired" | "tooLarge" | "modelUnavailable" | "capabilityMissing" | "sessionMoved" | "sessionExists" | "historyDiverged" | "subagentSession" | "invalidBundle" | "moveNotFound" | "unknown";

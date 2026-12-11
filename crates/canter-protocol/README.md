@@ -1203,7 +1203,7 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 
 ## 会话搬到另一台机器（P2-334，`sessionMove`）
 
-源服务端和目标服务端都必须在 `GET /v1/info.features` 中包含 `sessionMove`，客户端才显示搬运入口。本版仅支持搬运 `chat` 会话；未来搬运 `code`、`work` 会话时两侧还需分别具备 `sessionMoveCode`、`sessionMoveWork`。协议版本仍为 1。
+源服务端和目标服务端都必须在 `GET /v1/info.features` 中包含 `sessionMove`，客户端才显示搬运入口。`chat` 使用基础能力，搬运 `code` 时两端还须具备 `sessionMoveCode`。本版的 `work` 会话预检返回 `kindNotSupported`。协议版本仍为 1。
 
 `GET /v1/info.limits` 新增可选字段 `moveBundleMaxBytes`（本版为 `268435456`，即 256 MiB），表示单次搬运压缩包的最大字节数；旧服务端省略此字段。
 
@@ -1236,6 +1236,23 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | 3. 源确认（源 A） | `POST /v1/sessions/{id}/move/confirm`<br>`{ moveId, target }` | 200 `{ eventSeq, target, tailEvents? }`。<br>A 落盘 `session.movedOut { target }` 并关闭会话（只读），删临时包，返回打包后新增的尾部事件 `tailEvents`。支持同 `moveId` 幂等重试。 | 报错时先读 `GET /v1/sessions/{id}` 核对 A 是否已落盘 `movedOut`：若已确认则重试 `confirm` 取回 `tailEvents` 并继续第 4 步；若确认未落盘再向 B 调 `POST /v1/sessions/move/import/{importId}/cancel` 并向 A 调 `cancel`。 | 相同（B 落盘 `session.movedOut { target }` 变只读，**不自动删除**；用户要删走 `POST /v1/sessions/{id}/trash`）。 |
 | 4. 目标生效（目标 B） | `POST /v1/sessions/{id}/move/activate`<br>`{ importId, from, to?, tailEvents }` | 200 `{ session, eventSeq, warnings? }`。<br>B 安装会话目录、上传文件与 Chat 目录，先校验并原样接上源端确认提交的完整 `tailEvents`（缺失或不完整回 400 `invalidBundle`），再落盘 `session.movedIn { from }`、更新后 `cwd`/模型、清空旧 `additionalDirectories`（并记入 `warnings`）、写入回退分界和搬家说明，会话处于 `closed` 可立即 `resume`（首次续接保留源端沙箱选择）。支持同 `importId` 幂等重试。 | 临时网络/5xx 错误可重试 `activate`；仍失败时向 B 调 `POST /v1/sessions/move/import/{importId}/cancel`（若 B 正在生效、已生效或无法确认取消将返回 409 冲突，不回成功）。**只有 B 取消确实成功时**才向 A 调 `POST /v1/sessions/{id}/move/reclaim { moveId? }` 收回会话；否则保留 A 只读以避免双写。 | A 先将旧目录改名备份，再换入新目录并提交 `tailEvents` 与 `session.movedIn`；全部成功后删备份，任一步失败自动回滚备份且保留 `importId` 供重试。搬回时核对 A 已发出的整个冻结前缀（含 `movedOut` 及尾部），不匹配回 409 `historyDiverged` 并保留原副本；搬回后 A 上已发出的事件序号不被改写，客户端从旧游标续读与完整快照一致。 |
 
+### Code 的附加步骤（P2-335，`sessionMoveCode`）
+
+沿用上表的 URL、错误体和两步确认。Git 数据与会话共用包的大小限制，每个子会话也经同一次确认和生效。
+
+| 步骤 | Code 新增字段和客户端动作 | 搬回原机器 A |
+| --- | --- | --- |
+| 0. 预检 | 成功响应另含 `requiredCapability: "sessionMoveCode"`。客户端核对双方的 features。非 Git 目录回 `gitUnsupported`，消息为 `The session directory is not a Git repository.`。子模块、LFS、合并和变基中的仓库也会给出具体原因。 | 在 B 上做相同检查。 |
+| 1–2a. 准备与下载 | 本机私有保存出发时的分支、HEAD、暂存树、工作树、仓库根和 cwd。包内含 Git bundle，两棵树保留暂存边界，包含未跟踪的非忽略文件。包超过上限回 413。可用 `includeGitHistory: true` 准备一份含完整可达历史的包。 | 使用 B 的新提交和工作状态准备。 |
+| 2b. 导入 | 响应另含 `workspacePath`（目标 worktree 根的绝对路径）。首次接收该仓库时附 `workspaceAction: "directoryConfirmationRequired"`，客户端展示路径并等用户确认。相同远端已有经确认的受管克隆时省略该字段。 | 通常只回原目录。若 A 的工作区已改变或传入 HEAD 无法快进，回 `workspaceAction: "workspaceChanged"` 和新 worktree 的候选目录。显示「留在 B」「搬到 A 的新 worktree」。 |
+| 2b 后取消 | 用户取消时，先在目标取消暂存导入，再在源端取消准备。 | 「留在 B」走此流程。 |
+| 3. 确认 | 同一个 `tailEvents` 数组包含根和子会话的尾部。每个事件带自己的 `sessionId`，每个成员的 seq 独立连续。父会话尾部还可能有子 agent 关闭时的 `agent.updated`。客户端原样转交整份数组。 | 相同。 |
+| 4. 生效 | 确认新目录时传 `acceptedDirectory: workspacePath`。服务端从已知会话中寻找相同远端 URL 的本地克隆，使用独立的 detached worktree。已有其他克隆时也可传 `existingClone`（目标机器绝对路径或 `~/…`）；服务端核对远端 URL。首次缺少克隆时用目标机器的凭据 clone，纯本地仓库从包初始化。 | 用原目录时省略目录选择字段。另建 worktree 时传 `newWorktree: true` 和确认的 `acceptedDirectory`。生效再次检查原工作区，发现变化会回 409 `workspaceChanged`；按步骤 4 取消暂存和收回源端，再搬时重新选择。原目录写入前创建备份引用。 |
+
+若目标缺少增量包依赖的提交，导入或生效回 409 `gitBaseMissing`。导入失败时取消准备；生效失败时按步骤 4 取消导入并收回源端，再带 `includeGitHistory: true` 从准备开始重试一次。
+
+所有成员使用目标工作目录，保留可用模型或应用用户选定的替代模型，清空旧的附加目录并写入搬家说明及文件回退分界。CLI 和 TUI 的 `--clone <目标克隆目录>` 可指定尚未用于 canter 会话的克隆。例如 `/move 5090 --clone ~/src/project`。
+
 ### 同 ID 多端共存与只读约束
 
 - **同一个会话 ID 同时出现在两台服务端上是预期行为**：搬走后源端保留只读的 `movedOut` 副本，目标端拥有活跃副本（搬回后亦然）。客户端应按服务器分开缓存会话状态与事件流，不要把同 ID 视为冲突。
@@ -1252,9 +1269,11 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | 200（预检）/ 409 | `conflict` | `pendingRequest` | 会话有未处理的批准或提问请求 |
 | 200（预检）/ 409 | `conflict` | `backgroundCommands` | 有运行中的后台命令，附 `backgroundCommands` 列表 |
 | 200（预检）/ 409 | `conflict` | `subagentsRunning` | 有运行中或等批准的子 agent |
-| 200（预检）/ 400 | `invalid_request` | `kindNotSupported` | 源端当前不支持搬运此会话种类（本版 Code、Work） |
-| 200（预检）/ 400 | `invalid_request` | `gitUnsupported` | 预留给 P2-335（不支持的 git 仓库状态） |
+| 200（预检）/ 400 | `invalid_request` | `kindNotSupported` | 源端当前不支持搬运此会话种类（本版 Work） |
+| 200（预检）/ 400 | `invalid_request` | `gitUnsupported` | Code 的 cwd 不是 Git 工作区，或仓库状态不支持搬运 |
 | 200（预检）/ 400 | `invalid_request` | `subagentSession` | 试图直接搬运子 agent 会话（须搬父会话） |
+| 409 | `conflict` | `gitBaseMissing` | 本机仓库缺少增量包的前置提交，完整历史重试仍受包大小上限约束 |
+| 409 | `conflict` | `workspaceChanged` / `directoryConfirmationRequired` | 生效时原工作区已改变，或尚未确认目标目录 |
 | 413 | `invalid_request` | `tooLarge` | 打包或上传超过 `limits.moveBundleMaxBytes`（或解压超限） |
 | 400 | `invalid_request` | `modelUnavailable` | 目标未配置该模型，附 `availableModels` 列表 |
 | 400 | `invalid_request` | `capabilityMissing` | 目标缺少包所需的搬运能力或不支持该会话种类 |
