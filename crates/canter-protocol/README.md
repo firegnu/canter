@@ -860,6 +860,22 @@ Work 使用与 Code 相同的工具。系统提示要求新建产出文件，并
 | `POST /push` | 400 `invalid_request`，没有仓库可推送。 |
 | `GET /upstream` | 400 `invalid_request`，无法查询当前分支。 |
 
+## 读取会话图片（P2-337，`sessionImages`）
+
+当 `/v1/info.features` 含 `sessionImages` 时，客户端可用 `GET /v1/sessions/{id}/images/{name}` 显示用户贴的图、`fileRead` 读到的图和 MCP 工具返回的截图。`id` 是存下副本的会话 ID，子 agent 的图片用子会话 ID。`name` 取自输入事件或工具项目 `contentItems` 中的 `localImage.path`，按单个 URL 路径段编码。服务端只读取该会话目录里以 `image-` 开头的普通文件副本。未打开的会话和已经搬走的只读会话也能取图。
+
+成功返回 HTTP 200，响应体是副本的原始字节。`Content-Type` 按内容识别为 `image/jpeg`、`image/png`、`image/gif` 或 `image/webp`。`Content-Length` 是实际字节数。`Cache-Control: private, max-age=31536000, immutable` 允许客户端私有缓存这个副本。
+
+本机 Unix socket 沿用文件权限鉴权，远程 TCP 请求须携带有效 Bearer 令牌。错误体为 `{code, message}`。
+
+| HTTP | `code` | 原因 |
+| --- | --- | --- |
+| 400 | `invalid_request` | ID 或文件名不合规、图片是符号链接或其他非普通文件、副本超过单图 8 MiB 上限，或无法识别图片格式。 |
+| 401 | `unauthorized` | TCP 请求缺少有效令牌。 |
+| 404 | `session_not_found` | 找不到会话目录。 |
+| 404 | `invalid_request` | 指定会话里找不到该图片副本，消息为 `image not found`。 |
+| 500 | `internal` | 文件系统读取失败。 |
+
 ## 往会话里传文件（P2-322，`sessionFiles`）
 
 当 `/v1/info.features` 含 `sessionFiles` 时，客户端可调用 `POST /v1/sessions/{id}/files?name=<原文件名>`。请求体直接放文件字节，任意类型和空文件都可上传。接口沿用本机 Unix socket 和远程 TCP Bearer 认证，会话须已打开。
