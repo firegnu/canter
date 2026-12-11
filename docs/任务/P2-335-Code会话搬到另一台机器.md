@@ -87,3 +87,11 @@
 - **拿主意的地方**　主控选方案 1。Code 会话目录不是 Git 仓库时，预检返回 `gitUnsupported`，提示 `The session directory is not a Git repository.`；Work 继续返回 `kindNotSupported`。获准只把 `session_move_tests.rs` 中 P2-334 的这条 Code 预检断言改为 `gitUnsupported`，其余已有测试断言照旧。协议沿用包版本 1，以 `sessionMoveCode` 区分能力；受管根目录可由服务端 `session_env.CANTER_MOVED_DIR` 指定。旧克隆缺少增量基点时，客户端可重传完整可达历史，仍受 256 MiB 上限约束。
 - **没做的事**　Work 文件夹搬运留给 P2-336，本件未改 rein。未调真实模型，未连接真实 5090、GCP 或 GitHub，未推送用户仓库或合并到 main。
 - **踩过的坑**　关闭子会话时，父会话可能在自己的 `movedOut` 之前收到一条 `agent.updated`。只接回各自的关闭事件会漏掉父会话的一个序号，现按成员接回完整确认尾部。新增的 TUI 用例第一次停在已有的文件夹信任弹窗，测试现先信任临时源仓库，再验证搬运目录确认。
+
+### 返工
+
+按交叉审查的「建议改 1」修复原地搬回可能覆盖 A 的忽略文件的问题。先用临时仓库复现：A 在导入后写入被忽略的 `local.cfg`，生效时原文件从 `only on A` 被改成了 B 提交的 `from B`。
+
+导入选目录时，以及生效持有索引锁、即将运行 `read-tree -u -m` 时，都按 A 的忽略规则检查两棵工作树之间新增、变类型的路径。检查涵盖挡住上级目录的文件，以及将被替换的目录里的忽略文件。发现冲突即返回 `workspaceChanged`，用户可留在 B 或搬到 A 的新 worktree。测试验证了两种选择均保留 A 的原文件，也验证了同目录里无关的忽略文件不会挡住搬回。在不区分大小写的卷上，Git 默认的字面路径查询会漏掉同一文件的另一种拼写，现按仓库的 `core.ignoreCase` 设置匹配。
+
+5 项直接相关的服务端和 CLI 测试全部通过，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check` 和 `git diff --check` 均通过。其余审查意见依主控判断留待合并后处理。

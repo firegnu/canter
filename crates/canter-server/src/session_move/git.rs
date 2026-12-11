@@ -291,7 +291,7 @@ pub(super) async fn check(app: &App, cwd: &str) -> Result<()> {
 }
 
 struct Snapshot {
-    _temp: TempDir,
+    temp: TempDir,
     odb: PathBuf,
     state: State,
     remote_name: Option<String>,
@@ -375,7 +375,7 @@ impl Snapshot {
             .next()
             .unzip();
         Ok(Self {
-            _temp: temp,
+            temp,
             remote_name,
             odb,
             state: State {
@@ -532,7 +532,16 @@ pub(super) async fn placement(
                 filters: vec![],
             };
             unpack(&scratch, staging, &new).await?;
-            if fast_forward(&scratch, &old, &new).await? {
+            // Use A's worktree and ignore rules with the snapshot index and imported objects.
+            let git = || {
+                let mut cmd = command(&old.root, &scratch.env);
+                cmd.env("GIT_INDEX_FILE", snapshot.temp.path().join("index"))
+                    .env("GIT_OBJECT_DIRECTORY", snapshot.odb.join("objects"));
+                cmd
+            };
+            if fast_forward(&scratch, &old, &new).await?
+                && !ignored_obstruction(&old.root, &old.work, &new.work, git).await?
+            {
                 return Ok((old.root.display().to_string(), None));
             }
         }
@@ -610,6 +619,86 @@ async fn unpack(repo: &Repo, staging: &Path, state: &State) -> Result<String> {
     Ok(tip.to_owned())
 }
 
+async fn ignored_obstruction(
+    root: &Path,
+    before: &str,
+    after: &str,
+    git: impl Fn() -> Command,
+) -> Result<bool> {
+    let changed = run(git().args([
+        "diff-tree",
+        "-r",
+        "-z",
+        "--no-renames",
+        "--name-only",
+        "--diff-filter=AT",
+        before,
+        after,
+    ]))
+    .await?;
+    let mut candidates = Vec::new();
+    for target in changed.split_terminator('\0').map(Path::new) {
+        let mut path = PathBuf::new();
+        for part in target {
+            path.push(part);
+            match fs::symlink_metadata(root.join(&path)) {
+                // A checkout can replace a file in the way, or the entire destination directory.
+                Ok(meta) if !meta.is_dir() || path == target => {
+                    candidates.push(path);
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(false);
+    }
+    // ls-files pathspecs are case-sensitive by default even when the worktree is not.
+    let ignore_case = run(git().args([
+        "config",
+        "--bool",
+        "--default",
+        "false",
+        "--get",
+        "core.ignoreCase",
+    ]))
+    .await?;
+    let literal = if ignore_case == "true" {
+        ":(literal,icase)"
+    } else {
+        ":(literal)"
+    };
+    candidates.sort_unstable();
+    candidates.dedup();
+    // Bound argument size even when many long paths collide with existing entries.
+    for paths in candidates.chunks(32) {
+        let ignored = output(
+            git()
+                .args([
+                    "--no-literal-pathspecs", // Each path below explicitly selects literal matching.
+                    "ls-files",
+                    "-z",
+                    "--others",
+                    "--ignored",
+                    "--exclude-standard",
+                    "--",
+                ])
+                .args(paths.iter().map(|p| format!("{literal}{}", p.display()))),
+        )
+        .await?;
+        if !ignored.status.success() {
+            return Err(unsupported("Git could not check ignored workspace files."));
+        }
+        if ignored.has_stdout() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 async fn replace_files(repo: &Repo, staging: &Path, before: &str, after: &str) -> Result<()> {
     if before == after {
         return Ok(());
@@ -622,7 +711,10 @@ async fn replace_files(repo: &Repo, staging: &Path, before: &str, after: &str) -
     };
     run(tmp().args(["read-tree", before])).await?;
     run(tmp().args(["update-index", "--refresh"])).await?;
-    // Two-tree checkout rejects untracked obstructions (including ignored files).
+    // Git's two-tree checkout may silently overwrite ignored files.
+    if ignored_obstruction(&repo.root, before, after, tmp).await? {
+        return Err(changed());
+    }
     run(tmp().args(["read-tree", "-u", "-m", before, after])).await?;
     Ok(())
 }

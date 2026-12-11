@@ -332,6 +332,121 @@ async fn git_round_trip_with_child_restart_and_changed_worktree() {
 }
 
 #[tokio::test]
+async fn move_back_preserves_a_colliding_ignored_file() {
+    check_ignored_collision("local.cfg", "local.cfg").await;
+    let probe = tempfile::tempdir_in("/tmp").unwrap();
+    fs::write(probe.path().join("local.cfg"), "").unwrap();
+    if probe.path().join("LOCAL.cfg").exists() {
+        check_ignored_collision("LOCAL.cfg", "local.cfg").await;
+    }
+}
+
+#[tokio::test]
+async fn move_back_preserves_ignored_files_at_directory_boundaries() {
+    check_ignored_collision("cache/local.o", "cache").await;
+    check_ignored_collision("conf/generated", "conf/generated/file").await;
+}
+
+async fn check_ignored_collision(ignored: &str, incoming: &str) {
+    let a = server().await;
+    let b = server().await;
+    let dir = a.root.path().join("source");
+    fs::create_dir(&dir).unwrap();
+    git(&dir, &["init"]);
+    fs::create_dir(dir.join("cache")).unwrap();
+    fs::write(dir.join("cache/base"), "tracked").unwrap();
+    git(&dir, &["add", "cache/base"]);
+    git(&dir, &["commit", "-m", "base"]);
+    fs::write(
+        dir.join(".git/info/exclude"),
+        format!("{ignored}\nconf/other.tmp\n"),
+    )
+    .unwrap();
+    fs::create_dir(dir.join("conf")).unwrap();
+    fs::write(dir.join("conf/other.tmp"), "unrelated").unwrap();
+    let id = a.create_code(&dir, "allowAll").await.id;
+    let (prep, imp) = stage(&a, &b, &id).await;
+    let there = activate(&a, &b, &id, &prep, &imp).await;
+    let moved = Path::new(there["session"]["settings"]["cwd"].as_str().unwrap());
+    let tracked = moved.join(incoming);
+    if tracked.is_dir() {
+        git(moved, &["rm", "-r", "--", incoming]);
+    }
+    fs::create_dir_all(tracked.parent().unwrap()).unwrap();
+    fs::write(&tracked, "from B").unwrap();
+    git(moved, &["add", "--", incoming]);
+    git(moved, &["commit", "-m", "track configuration"]);
+
+    // The ignored file can appear after import has already chosen the original directory.
+    let (prep, imp) = stage(&b, &a, &id).await;
+    assert!(imp["workspaceAction"].is_null());
+    let local = dir.join(ignored);
+    fs::create_dir_all(local.parent().unwrap()).unwrap();
+    fs::write(&local, "only on A").unwrap();
+    let confirm = post(
+        &b,
+        &format!("{id}/move/confirm"),
+        json!({"moveId":prep["moveId"],"target":"target"}),
+    )
+    .await;
+    let response = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(
+            &json!({"importId":imp["importId"],"from":"source","tailEvents":confirm["tailEvents"]}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fs::read_to_string(&local).unwrap(), "only on A");
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["reason"],
+        "workspaceChanged"
+    );
+    post(
+        &a,
+        &format!("move/import/{}/cancel", imp["importId"].as_str().unwrap()),
+        json!({"sessionId":id}),
+    )
+    .await;
+    post(
+        &b,
+        &format!("{id}/move/reclaim"),
+        json!({"moveId":prep["moveId"]}),
+    )
+    .await;
+
+    // On retry, import offers the choice before the source is confirmed.
+    let (prep, imp) = stage(&b, &a, &id).await;
+    assert_eq!(imp["workspaceAction"], "workspaceChanged");
+    post(
+        &a,
+        &format!("move/import/{}/cancel", imp["importId"].as_str().unwrap()),
+        json!({"sessionId":id}),
+    )
+    .await;
+    post(
+        &b,
+        &format!("{id}/move/cancel"),
+        json!({"moveId":prep["moveId"]}),
+    )
+    .await;
+    assert_eq!(fs::read_to_string(&tracked).unwrap(), "from B");
+    assert_eq!(fs::read_to_string(&local).unwrap(), "only on A");
+
+    let (prep, imp) = stage(&b, &a, &id).await;
+    assert_eq!(imp["workspaceAction"], "workspaceChanged");
+    let side = activate(&b, &a, &id, &prep, &imp).await;
+    let cwd = Path::new(side["session"]["settings"]["cwd"].as_str().unwrap());
+    assert_ne!(cwd, dir.canonicalize().unwrap());
+    assert_eq!(fs::read_to_string(cwd.join(incoming)).unwrap(), "from B");
+    assert_eq!(fs::read_to_string(&local).unwrap(), "only on A");
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
 async fn code_precheck_identifies_unsupported_repositories() {
     let s = server().await;
     let dir = s.root.path().join("repo");
