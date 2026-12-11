@@ -1945,167 +1945,161 @@ pub(super) async fn activate(
         ));
     }
 
-    // Mark the staged import as `activating` BEFORE installing so `import_cancel` and TTL
-    // expiry are strictly mutually exclusive with installation.
-    struct ActivatingGuard {
-        app: Arc<App>,
-        import_id: Option<String>,
-    }
-    impl ActivatingGuard {
-        fn disarm(&mut self) {
-            self.import_id = None;
+    // Run activation in a task independent of the HTTP request so that if the caller
+    // disconnects mid-install, the task keeps owning `activating` and the session locks
+    // until installation either commits & registers `activated`, or fails & rolls back.
+    let import_id = params.import_id;
+    let tail_events = params.tail_events;
+    let task = tokio::spawn(async move {
+        let staged_info = {
+            let mut state = app.moves.inner.lock().await;
+            let import = state
+                .imports
+                .get_mut(&import_id)
+                .filter(|i| i.session_id == id)
+                .ok_or_else(|| {
+                    MoveHttpError::new(
+                        StatusCode::NOT_FOUND,
+                        ErrorCode::InvalidRequest,
+                        Some(MoveReason::MoveNotFound),
+                        "Staged session import not found or expired.",
+                    )
+                })?;
+            if import.activating {
+                return Err(MoveHttpError::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    Some(MoveReason::Busy),
+                    "This session import is already being activated.",
+                ));
+            }
+            import.activating = true;
+            (
+                import.kind,
+                import.model_override.clone(),
+                import.sandbox_enabled,
+                import.child_ids.clone(),
+                import.bundle_path.clone(),
+                import.staging_dir.clone(),
+            )
+        };
+        let (kind, model_override, sandbox_enabled, child_ids, bundle_path, staging_dir) =
+            staged_info;
+
+        let install_result: Result<(SessionSnapshot, u64, Vec<String>), MoveHttpError> = async {
+            // Lock root and children in deterministic order (held for the entire install).
+            let _root_op = app.session_locks.lock(&id).await;
+            let mut _child_ops = Vec::with_capacity(child_ids.len());
+            for child_id in &child_ids {
+                _child_ops.push(app.session_locks.lock(child_id).await);
+            }
+
+            // Re-verify target slot right before atomic install.
+            let _move_back = verify_target_slot(&app, &id, &child_ids, &staging_dir).await?;
+
+            // Ensure upload root and chat root directories exist on this server.
+            let (new_cwd, uploads_dir_str) = match kind {
+                SessionKind::Chat => {
+                    let (cwd, uploads_canonical) = app
+                        .upload_root
+                        .chat_paths(&id)
+                        .await
+                        .map_err(|_| MoveHttpError::internal())?;
+                    (cwd, uploads_canonical.into_os_string().into_string().ok())
+                }
+                SessionKind::Code | SessionKind::Work => {
+                    return Err(MoveHttpError::new(
+                        StatusCode::BAD_REQUEST,
+                        ErrorCode::InvalidRequest,
+                        Some(MoveReason::CapabilityMissing),
+                        "Target server cannot activate this session kind yet.",
+                    ));
+                }
+            };
+
+            let store = app.store.clone();
+            let upload_root = app.upload_root.clone();
+            let sid = id.clone();
+            let children_clone = child_ids.clone();
+            let staging_clone = staging_dir.clone();
+            let from_clone = from.clone();
+            let to_clone = to.clone();
+            let prices = app.metadata().2.prices;
+
+            let (mut snapshot, warnings) = tokio::task::spawn_blocking(move || {
+                install_staged_import(
+                    &store,
+                    &upload_root,
+                    &sid,
+                    kind,
+                    &children_clone,
+                    &staging_clone,
+                    &new_cwd,
+                    uploads_dir_str.as_deref(),
+                    model_override.as_deref(),
+                    sandbox_enabled,
+                    &tail_events,
+                    &from_clone,
+                    to_clone.as_deref(),
+                )
+            })
+            .await
+            .map_err(|_| MoveHttpError::internal())??;
+
+            // Fill costs on returned snapshot.
+            let events = app.store.events_after(&id, 0).map_err(CoreError::from)?;
+            canter_core::usage::Ledger::replay(&events, &prices).fill_costs(&mut snapshot);
+            let event_seq = snapshot.last_event_seq;
+
+            #[cfg(test)]
+            app.pauses.hit(&id, "move_activate_install").await;
+
+            // Clean up staging now that activation succeeded (still holding session locks).
+            {
+                let mut state = app.moves.inner.lock().await;
+                state.imports.remove(&import_id);
+                if state
+                    .importing_sessions
+                    .get(&id)
+                    .is_some_and(|current| current == &import_id)
+                {
+                    state.importing_sessions.remove(&id);
+                }
+                state.activated.insert(
+                    import_id.clone(),
+                    ActivatedImport {
+                        session_id: id.clone(),
+                        warnings: warnings.clone(),
+                        recorded_at: Instant::now(),
+                    },
+                );
+            }
+            let _ = tokio::fs::remove_file(&bundle_path).await;
+            let _ = tokio::fs::remove_dir_all(&staging_dir).await;
+            app.registry_changed.notify_waiters();
+
+            Ok((snapshot, event_seq, warnings))
         }
-    }
-    impl Drop for ActivatingGuard {
-        fn drop(&mut self) {
-            if let Some(import_id) = self.import_id.take() {
-                let app = self.app.clone();
-                tokio::spawn(async move {
-                    let mut state = app.moves.inner.lock().await;
-                    if let Some(import) = state.imports.get_mut(&import_id) {
-                        import.activating = false;
-                    }
-                });
+        .await;
+
+        match install_result {
+            Ok((snapshot, event_seq, warnings)) => Ok(Json(SessionMoveActivateResponse {
+                session: snapshot,
+                event_seq,
+                warnings,
+            })),
+            Err(error) => {
+                // Install failed and rolled back; allow retry or cancellation again.
+                let mut state = app.moves.inner.lock().await;
+                if let Some(import) = state.imports.get_mut(&import_id) {
+                    import.activating = false;
+                }
+                Err(error)
             }
         }
-    }
+    });
 
-    let staged_info = {
-        let mut state = app.moves.inner.lock().await;
-        let import = state
-            .imports
-            .get_mut(&params.import_id)
-            .filter(|i| i.session_id == id)
-            .ok_or_else(|| {
-                MoveHttpError::new(
-                    StatusCode::NOT_FOUND,
-                    ErrorCode::InvalidRequest,
-                    Some(MoveReason::MoveNotFound),
-                    "Staged session import not found or expired.",
-                )
-            })?;
-        if import.activating {
-            return Err(MoveHttpError::new(
-                StatusCode::CONFLICT,
-                ErrorCode::Conflict,
-                Some(MoveReason::Busy),
-                "This session import is already being activated.",
-            ));
-        }
-        import.activating = true;
-        (
-            import.kind,
-            import.model_override.clone(),
-            import.sandbox_enabled,
-            import.child_ids.clone(),
-            import.bundle_path.clone(),
-            import.staging_dir.clone(),
-        )
-    };
-    let mut activating_guard = ActivatingGuard {
-        app: app.clone(),
-        import_id: Some(params.import_id.clone()),
-    };
-    let (kind, model_override, sandbox_enabled, child_ids, bundle_path, staging_dir) = staged_info;
-
-    // Lock root and children in deterministic order.
-    let _root_op = app.session_locks.lock(&id).await;
-    let mut _child_ops = Vec::with_capacity(child_ids.len());
-    for child_id in &child_ids {
-        _child_ops.push(app.session_locks.lock(child_id).await);
-    }
-
-    // Re-verify target slot right before atomic install.
-    let _move_back = verify_target_slot(&app, &id, &child_ids, &staging_dir).await?;
-
-    // Ensure upload root and chat root directories exist on this server.
-    let (new_cwd, uploads_dir_str) = match kind {
-        SessionKind::Chat => {
-            let (cwd, uploads_canonical) = app
-                .upload_root
-                .chat_paths(&id)
-                .await
-                .map_err(|_| MoveHttpError::internal())?;
-            (cwd, uploads_canonical.into_os_string().into_string().ok())
-        }
-        SessionKind::Code | SessionKind::Work => {
-            return Err(MoveHttpError::new(
-                StatusCode::BAD_REQUEST,
-                ErrorCode::InvalidRequest,
-                Some(MoveReason::CapabilityMissing),
-                "Target server cannot activate this session kind yet.",
-            ));
-        }
-    };
-
-    let store = app.store.clone();
-    let upload_root = app.upload_root.clone();
-    let sid = id.clone();
-    let children_clone = child_ids.clone();
-    let staging_clone = staging_dir.clone();
-    let from_clone = from.clone();
-    let to_clone = to.clone();
-    let prices = app.metadata().2.prices;
-
-    let tail_events = params.tail_events;
-    let (mut snapshot, warnings) = tokio::task::spawn_blocking(move || {
-        install_staged_import(
-            &store,
-            &upload_root,
-            &sid,
-            kind,
-            &children_clone,
-            &staging_clone,
-            &new_cwd,
-            uploads_dir_str.as_deref(),
-            model_override.as_deref(),
-            sandbox_enabled,
-            &tail_events,
-            &from_clone,
-            to_clone.as_deref(),
-        )
-    })
-    .await
-    .map_err(|_| MoveHttpError::internal())??;
-
-    // Fill costs on returned snapshot.
-    let events = app.store.events_after(&id, 0).map_err(CoreError::from)?;
-    canter_core::usage::Ledger::replay(&events, &prices).fill_costs(&mut snapshot);
-    let event_seq = snapshot.last_event_seq;
-
-    #[cfg(test)]
-    app.pauses.hit(&id, "move_activate_install").await;
-
-    // Clean up staging now that activation succeeded.
-    {
-        let mut state = app.moves.inner.lock().await;
-        state.imports.remove(&params.import_id);
-        if state
-            .importing_sessions
-            .get(&id)
-            .is_some_and(|current| current == &params.import_id)
-        {
-            state.importing_sessions.remove(&id);
-        }
-        state.activated.insert(
-            params.import_id,
-            ActivatedImport {
-                session_id: id,
-                warnings: warnings.clone(),
-                recorded_at: Instant::now(),
-            },
-        );
-    }
-    activating_guard.disarm();
-    let _ = tokio::fs::remove_file(&bundle_path).await;
-    let _ = tokio::fs::remove_dir_all(&staging_dir).await;
-    app.registry_changed.notify_waiters();
-
-    Ok(Json(SessionMoveActivateResponse {
-        session: snapshot,
-        event_seq,
-        warnings,
-    }))
+    task.await.map_err(|_| MoveHttpError::internal())?
 }
 
 #[allow(clippy::too_many_arguments)]

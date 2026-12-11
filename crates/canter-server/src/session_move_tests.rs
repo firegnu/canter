@@ -2525,8 +2525,8 @@ async fn rework2_2_activate_rejects_missing_tail_events_and_move_back_rejects_re
         .await
         .unwrap();
 
-    // 1. Activate WITHOUT tailEvents MUST be rejected with 400 invalidBundle.
-    let bad_act = b
+    // 1a. Activate omitting required tailEvents MUST be rejected at deserialization with 400.
+    let missing_field = b
         .client
         .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
         .json(&json!({"importId": imp.import_id, "from": "Mac", "to": "5090"}))
@@ -2534,9 +2534,23 @@ async fn rework2_2_activate_rejects_missing_tail_events_and_move_back_rejects_re
         .await
         .unwrap();
     assert_eq!(
+        missing_field.status(),
+        StatusCode::BAD_REQUEST,
+        "activate must reject omitted tailEvents"
+    );
+
+    // 1b. Activate with empty tailEvents MUST be rejected with 400 invalidBundle.
+    let bad_act = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({"importId": imp.import_id, "from": "Mac", "to": "5090", "tailEvents": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
         bad_act.status(),
         StatusCode::BAD_REQUEST,
-        "activate must reject missing tailEvents"
+        "activate must reject empty tailEvents"
     );
     let bad_err: SessionMoveError = bad_act.json().await.unwrap();
     assert_eq!(bad_err.reason, Some(MoveReason::InvalidBundle));
@@ -2864,4 +2878,171 @@ async fn rework2_5_unmoved_session_cold_resume_skips_extra_move_event_replay() {
     );
 
     a.finish().await;
+}
+
+#[tokio::test]
+async fn rework3_1_dropped_activate_request_keeps_cancel_conflicting_and_blocks_reclaim() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let b = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    let prep: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conf: SessionMoveConfirmResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    // Pause activate while installation is in progress/committed on disk, BEFORE imports.remove.
+    let pause = b.app.pauses.block(&id, "move_activate_install");
+    let b_client = b.client.clone();
+    let id_act = id.clone();
+    let imp_id = imp.import_id.clone();
+    let tail = conf.tail_events.clone();
+    let act_req = tokio::spawn(async move {
+        let _ = b_client
+            .post(format!(
+                "http://localhost/v1/sessions/{id_act}/move/activate"
+            ))
+            .json(&json!({
+                "importId": imp_id,
+                "from": "Mac",
+                "to": "5090",
+                "tailEvents": tail
+            }))
+            .send()
+            .await;
+    });
+    pause.reached().await;
+
+    // HTTP activate request disconnects while installation is still in flight!
+    act_req.abort();
+    let _ = act_req.await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    // Cancel MUST STILL return 409 Conflict (never 200 OK!) even though the HTTP request ended.
+    let cancel_after_drop = b
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/move/import/{}/cancel?sessionId={id}",
+            imp.import_id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        cancel_after_drop.status(),
+        StatusCode::CONFLICT,
+        "import_cancel must return 409 Conflict even if the HTTP activate request disconnected mid-install"
+    );
+
+    // Let the background install task finish cleanly.
+    drop(pause);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    // After install finishes, B's session is live and cancel STILL returns 409 Conflict
+    // (so a client following cancel-before-reclaim cannot reclaim A).
+    let read_b: SessionReadResponse = b
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read_b.session.moved_from.as_deref(), Some("Mac"));
+    let cancel_after_finish = b
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/move/import/{}/cancel?sessionId={id}",
+            imp.import_id
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_after_finish.status(), StatusCode::CONFLICT);
+
+    // A remains read-only `movedOut`.
+    let read_a: SessionReadResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_a.session.move_state,
+        Some(SessionMove {
+            state: SessionMoveState::MovedOut,
+            target: Some("5090".into()),
+        })
+    );
+
+    a.finish().await;
+    b.finish().await;
 }

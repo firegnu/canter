@@ -136,9 +136,7 @@ pub struct SessionMoveActivateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub to: Option<String>,
-    /// Source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[ts(optional = nullable)]
+    /// Required source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
     pub tail_events: Vec<Event>,
 }
 

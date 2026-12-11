@@ -140,3 +140,31 @@ fn old_snapshots_summaries_and_limits_omit_move_fields() {
     assert_eq!(limits.move_bundle_max_bytes, Some(268_435_456));
     assert_eq!(serde_json::to_value(limits).unwrap(), new_limits);
 }
+
+#[test]
+fn activate_params_requires_tail_events() {
+    let missing_tail = json!({
+        "importId": "imp-1",
+        "from": "Mac",
+        "to": "5090"
+    });
+    assert!(
+        serde_json::from_value::<SessionMoveActivateParams>(missing_tail).is_err(),
+        "SessionMoveActivateParams must require tailEvents"
+    );
+
+    let with_tail = json!({
+        "importId": "imp-1",
+        "from": "Mac",
+        "to": "5090",
+        "tailEvents": [{
+            "seq": 2,
+            "sessionId": "s1",
+            "timestamp": 1003,
+            "type": "session.movedOut",
+            "target": "5090"
+        }]
+    });
+    let parsed: SessionMoveActivateParams = serde_json::from_value(with_tail).unwrap();
+    assert_eq!(parsed.tail_events.len(), 1);
+}

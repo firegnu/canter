@@ -10286,12 +10286,13 @@
           "items": {
             "$ref": "#/$defs/Event"
           },
-          "description": "Source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`."
+          "description": "Required source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`."
         }
       },
       "required": [
         "importId",
-        "from"
+        "from",
+        "tailEvents"
       ],
       "description": "POST /v1/sessions/{id}/move/activate."
     },

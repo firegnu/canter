@@ -6,6 +6,6 @@ import type { Event } from "./Event";
  */
 export type SessionMoveActivateParams = { importId: string, from: string, to?: string,
 /**
- * Source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
+ * Required source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
  */
-tailEvents?: Array<Event>, };
+tailEvents: Array<Event>, };

@@ -553,13 +553,15 @@ mod tests {
     use axum::{
         Json, Router,
         http::StatusCode,
+        response::IntoResponse,
         routing::{get, post},
     };
     use canter_protocol::{
-        ErrorCode, InfoLimits, InfoResponse, SessionKind, SessionMove, SessionMoveActivateResponse,
-        SessionMoveCheckResponse, SessionMoveConfirmResponse, SessionMoveError,
-        SessionMoveImportResponse, SessionMovePrepareResponse, SessionMoveReclaimResponse,
-        SessionMoveState, SessionReadResponse,
+        ErrorCode, Event, EventPayload, InfoLimits, InfoResponse, SessionKind, SessionMove,
+        SessionMoveActivateParams, SessionMoveActivateResponse, SessionMoveCheckResponse,
+        SessionMoveConfirmResponse, SessionMoveError, SessionMoveImportResponse,
+        SessionMovePrepareResponse, SessionMoveReclaimResponse, SessionMoveState,
+        SessionReadResponse,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -593,6 +595,52 @@ mod tests {
             protocol_version: 1,
             sessions: Vec::new(),
         }
+    }
+
+    fn moved_out_tail(session_id: &str, target: &str) -> Vec<Event> {
+        vec![Event {
+            seq: 6,
+            session_id: session_id.into(),
+            timestamp: 1,
+            payload: EventPayload::SessionMovedOut {
+                target: target.into(),
+            },
+        }]
+    }
+
+    fn fake_target_activate(
+        params: SessionMoveActivateParams,
+        calls: &AtomicUsize,
+    ) -> axum::response::Response {
+        calls.fetch_add(1, Ordering::SeqCst);
+        if params.tail_events.is_empty()
+            || !params
+                .tail_events
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::SessionMovedOut { .. }))
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(SessionMoveError {
+                    code: ErrorCode::InvalidRequest,
+                    message:
+                        "Activation requires the source confirmation tailEvents including session.movedOut."
+                            .into(),
+                    reason: Some(MoveReason::InvalidBundle),
+                    available_models: Vec::new(),
+                    background_commands: Vec::new(),
+                }),
+            )
+                .into_response();
+        }
+        let mut snap = SessionSnapshot::empty("s1");
+        snap.moved_from = Some(params.from);
+        Json(SessionMoveActivateResponse {
+            session: snap,
+            event_seq: 7,
+            warnings: Vec::new(),
+        })
+        .into_response()
     }
 
     #[tokio::test]
@@ -634,7 +682,7 @@ mod tests {
                     Json(SessionMoveConfirmResponse {
                         event_seq: 6,
                         target: "5090".into(),
-                        tail_events: Vec::new(),
+                        tail_events: moved_out_tail("s1", "5090"),
                     })
                 }),
             )
@@ -733,8 +781,11 @@ mod tests {
         let import_cancel_srv = import_cancel_calls.clone();
         let activate_calls = Arc::new(AtomicUsize::new(0));
         let activate_srv = activate_calls.clone();
+        let confirm_calls = Arc::new(AtomicUsize::new(0));
+        let confirm_srv = confirm_calls.clone();
 
-        // Source fails confirm HTTP response, but GET /v1/sessions/s1 shows movedOut committed!
+        // Source fails the first confirm HTTP response, but GET /v1/sessions/s1 shows movedOut
+        // committed, and the idempotent retry returns the confirmation tailEvents.
         let source_router = Router::new()
             .route("/v1/info", get(|| async { Json(info_for("src-2")) }))
             .route(
@@ -765,17 +816,30 @@ mod tests {
             )
             .route(
                 "/v1/sessions/s1/move/confirm",
-                post(|| async {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(SessionMoveError {
-                            code: ErrorCode::Internal,
-                            message: "confirm response lost".into(),
-                            reason: None,
-                            available_models: Vec::new(),
-                            background_commands: Vec::new(),
-                        }),
-                    )
+                post(move || {
+                    let calls = confirm_srv.clone();
+                    async move {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(SessionMoveError {
+                                    code: ErrorCode::Internal,
+                                    message: "confirm response lost".into(),
+                                    reason: None,
+                                    available_models: Vec::new(),
+                                    background_commands: Vec::new(),
+                                }),
+                            )
+                                .into_response()
+                        } else {
+                            Json(SessionMoveConfirmResponse {
+                                event_seq: 6,
+                                target: "5090".into(),
+                                tail_events: moved_out_tail("s1", "5090"),
+                            })
+                            .into_response()
+                        }
+                    }
                 }),
             )
             .route(
@@ -820,18 +884,9 @@ mod tests {
             )
             .route(
                 "/v1/sessions/s1/move/activate",
-                post(move || {
+                post(move |Json(params): Json<SessionMoveActivateParams>| {
                     let calls = activate_srv.clone();
-                    async move {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        let mut snap = SessionSnapshot::empty("s1");
-                        snap.moved_from = Some("local".into());
-                        Json(SessionMoveActivateResponse {
-                            session: snap,
-                            event_seq: 7,
-                            warnings: Vec::new(),
-                        })
-                    }
+                    async move { fake_target_activate(params, &calls) }
                 }),
             );
 
@@ -854,12 +909,35 @@ mod tests {
         .expect("must proceed to activate when source snapshot confirms movedOut");
 
         assert_eq!(outcome.session_id, "s1");
+        assert_eq!(confirm_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             import_cancel_calls.load(Ordering::SeqCst),
             0,
             "must NOT cancel target staged import when source already committed movedOut"
         );
         assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+
+        // Verify the fake target rejects missing/empty tailEvents with 400 invalidBundle,
+        // matching the real server.
+        let err = target
+            .move_activate(
+                "s1",
+                &SessionMoveActivateParams {
+                    import_id: "imp2".into(),
+                    from: "local".into(),
+                    to: Some("5090".into()),
+                    tail_events: Vec::new(),
+                },
+            )
+            .await
+            .expect_err("fake target must reject empty tailEvents with 400");
+        match err {
+            crate::client::MoveApiError::Server { status, reason, .. } => {
+                assert_eq!(status, StatusCode::BAD_REQUEST);
+                assert_eq!(reason, Some(MoveReason::InvalidBundle));
+            }
+            other => panic!("expected 400 InvalidBundle from fake target, got {other:?}"),
+        }
 
         h1.abort();
         h2.abort();
