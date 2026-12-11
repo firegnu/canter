@@ -196,12 +196,22 @@ pub(crate) const COMMANDS: &[Command] = &[
         about: "Move this session to another server or back to local",
         takes_args: true,
         run: |_, args| {
-            let target = args.trim();
-            if target.is_empty() || target.split_whitespace().count() > 1 {
-                return Err("Usage: /move <server|local>".into());
+            let (target, rest) = args
+                .trim()
+                .split_once(char::is_whitespace)
+                .unwrap_or((args.trim(), ""));
+            let existing_clone = rest
+                .trim()
+                .strip_prefix("--clone ")
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned);
+            if target.is_empty() || (!rest.is_empty() && existing_clone.is_none()) {
+                return Err("Usage: /move <server|local> [--clone <target-directory>]".into());
             }
             Ok(Some(Action::MoveSession {
                 target: target.to_owned(),
+                existing_clone,
                 model: None,
                 stop_background: false,
             }))

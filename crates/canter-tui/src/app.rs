@@ -176,7 +176,9 @@ pub enum Action {
     /// mode, and switch to it.
     NewSession,
     ForkSession,
+    MoveDecision(bool),
     MoveSession {
+        existing_clone: Option<String>,
         target: String,
         model: Option<String>,
         stop_background: bool,
@@ -1344,6 +1346,7 @@ impl App {
 
     pub(crate) fn choose_move_model(
         &mut self,
+        existing_clone: Option<String>,
         target: String,
         stop_background: bool,
         message: String,
@@ -1361,6 +1364,7 @@ impl App {
                     label: model.clone(),
                     about: String::new(),
                     action: Action::MoveSession {
+                        existing_clone: existing_clone.clone(),
                         target: target.clone(),
                         model: Some(model),
                         stop_background,
@@ -1372,6 +1376,7 @@ impl App {
 
     pub(crate) fn choose_move_stop_background(
         &mut self,
+        existing_clone: Option<String>,
         target: String,
         model: Option<String>,
         commands: Vec<canter_protocol::BackgroundCommand>,
@@ -1396,6 +1401,7 @@ impl App {
                 action: Action::MoveSession {
                     target,
                     model,
+                    existing_clone,
                     stop_background: true,
                 },
             }],

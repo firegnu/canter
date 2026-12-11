@@ -252,6 +252,7 @@ fn cli_move_argument_parsing() {
             session_id: "s-1".into(),
             to: "5090".into(),
             model: None,
+            existing_clone: None,
             stop_background: false,
         })
     );
@@ -274,6 +275,7 @@ fn cli_move_argument_parsing() {
                 session_id: "s-1".into(),
                 to: "local".into(),
                 model: Some("m2".into()),
+                existing_clone: None,
                 stop_background: true,
             })),
         }
@@ -618,13 +620,43 @@ fn backend_text(backend: &TestBackend) -> String {
 
 #[tokio::test]
 async fn tui_slash_move_moves_chat_to_remote_and_shows_readonly_status() {
+    tui_slash_move(canter_protocol::SessionKind::Chat).await;
+}
+
+#[tokio::test]
+async fn tui_code_move_confirms_managed_directory() {
+    tui_slash_move(canter_protocol::SessionKind::Code).await;
+}
+
+async fn tui_slash_move(kind: canter_protocol::SessionKind) {
     let model = FakeModelServer::start().await;
     let local_srv = Daemon::start(&model.base_url, &["fake"]).await;
     let remote_srv = Daemon::start(&model.base_url, &["fake"]).await;
 
+    let mut cwd = String::new();
+    if kind == canter_protocol::SessionKind::Code {
+        let dir = local_srv.root.path().join("project");
+        fs::create_dir(&dir).unwrap();
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .arg(&dir)
+                .env_clear()
+                .env("HOME", local_srv.home_dir())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .await
+                .unwrap()
+                .status
+                .success()
+        );
+        fs::write(dir.join("draft"), "in progress").unwrap();
+        cwd = dir.display().to_string();
+        local_srv.local_client().trust_folder(&cwd).await.unwrap();
+    }
     let (tx, input) = canter_tui::input();
     let launch = Launch {
-        kind: canter_protocol::SessionKind::Chat,
+        kind,
         session_file: None,
         connector: PairConnector {
             source_socket: local_srv.socket_path(),
@@ -640,7 +672,7 @@ async fn tui_slash_move_moves_chat_to_remote_and_shows_readonly_status() {
         open: Open::New {
             tags: BTreeMap::new(),
             additional_directories: Vec::new(),
-            cwd: String::new(),
+            cwd,
             model: "fake".into(),
             approval_policy: canter_protocol::PermissionMode::AllowAll,
             first: None,
@@ -667,6 +699,24 @@ async fn tui_slash_move_moves_chat_to_remote_and_shows_readonly_status() {
         }
         tx.send(TermEvent::Key(KeyEvent::from(KeyCode::Enter)));
 
+        if kind == canter_protocol::SessionKind::Code {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !backend_text(&shared_backend.lock().unwrap())
+                    .contains("Confirm target directory")
+                {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| {
+                panic!(
+                    "Missing TUI directory prompt:\n{}",
+                    backend_text(&shared_backend.lock().unwrap())
+                )
+            });
+            tx.send(TermEvent::Key(KeyEvent::from(KeyCode::Down)));
+            tx.send(TermEvent::Key(KeyEvent::from(KeyCode::Enter)));
+        }
         // Wait until remote_srv shows the moved session in its list.
         let remote_client = remote_srv.remote_client("5090");
         tokio::time::timeout(Duration::from_secs(10), async {
@@ -725,7 +775,192 @@ async fn tui_slash_move_moves_chat_to_remote_and_shows_readonly_status() {
     // Verify Chat dir exists on remote.
     let remote_chat_dir = Path::new(&remote_snap.settings.cwd);
     assert!(remote_chat_dir.is_dir());
+    if kind == canter_protocol::SessionKind::Code {
+        assert_eq!(
+            fs::read_to_string(remote_chat_dir.join("draft")).unwrap(),
+            "in progress"
+        );
+    }
 
     local_srv.stop().await;
     remote_srv.stop().await;
+}
+
+#[tokio::test]
+async fn cli_code_move_confirms_first_clone_and_offers_to_keep_changed_workspace() {
+    cli_code_move(false).await;
+}
+
+#[tokio::test]
+async fn cli_code_move_uses_existing_stale_clone_without_fetching_into_it() {
+    cli_code_move(true).await;
+}
+
+async fn cli_code_move(stale: bool) {
+    use std::process::Stdio;
+    use tokio::io::AsyncWriteExt;
+    let model = FakeModelServer::start().await;
+    let a = Daemon::start(&model.base_url, &["fake"]).await;
+    let b = Daemon::start(&model.base_url, &["fake"]).await;
+    canter::remotes::add(
+        &a.state_dir(),
+        "5090".into(),
+        b.remote_url(),
+        b.token.as_bytes(),
+    )
+    .unwrap();
+    let dir = a.root.path().join("project");
+    let remote = a.root.path().join("origin.git");
+    fs::create_dir(&dir).unwrap();
+    let existing = b.root.path().join("older-clone");
+    let mut commands = vec![
+        vec!["init", "-b", "main"],
+        vec!["commit", "--allow-empty", "-m", "start"],
+    ];
+    if stale {
+        commands.extend([
+            vec!["clone", ".", existing.to_str().unwrap()],
+            vec!["commit", "--allow-empty", "-m", "upstream advancement"],
+        ]);
+    }
+    commands.extend([
+        vec!["clone", "--bare", ".", remote.to_str().unwrap()],
+        vec!["remote", "add", "origin", remote.to_str().unwrap()],
+        vec!["fetch", "origin"],
+    ]);
+    if stale {
+        commands.push(vec![
+            "-C",
+            existing.to_str().unwrap(),
+            "remote",
+            "set-url",
+            "origin",
+            remote.to_str().unwrap(),
+        ]);
+    }
+    for args in commands {
+        let status = Command::new("git")
+            .env_clear()
+            .env("HOME", a.home_dir())
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .current_dir(&dir)
+            .args([
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@localhost",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            status.status.success(),
+            "{}",
+            String::from_utf8_lossy(&status.stderr)
+        );
+    }
+    fs::write(dir.join("draft"), "before").unwrap();
+    let http = reqwest::Client::builder().no_proxy().build().unwrap();
+    let created = http
+        .post(format!("{}/v1/sessions", a.remote_url()))
+        .bearer_auth(&a.token)
+        .json(&json!({
+            "kind":"code","cwd":dir,"model":"fake","approvalPolicy":"allowAll","clientName":"test"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<SessionCreateResponse>()
+        .await
+        .unwrap();
+    let id = &created.session.id;
+    let invoke = |back: bool, answer: &'static [u8]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_canter"));
+        if back {
+            cmd.args(["--server", "5090"]);
+        }
+        cmd.args(["move", id, "--to", if back { "local" } else { "5090" }]);
+        if !back && stale {
+            cmd.arg("--clone").arg(&existing);
+        }
+        cmd.env_clear()
+            .env("HOME", a.home_dir())
+            .env("CANTER_HOME", a.state_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        async move {
+            let mut child = cmd.spawn().unwrap();
+            child.stdin.take().unwrap().write_all(answer).await.unwrap();
+            child.wait_with_output().await.unwrap()
+        }
+    };
+    let there = invoke(false, b"y\ny\n").await;
+    let prompt = String::from_utf8_lossy(&there.stderr);
+    assert!(there.status.success(), "{prompt}");
+    assert!(prompt.contains("Move the session into"));
+    let moved = b
+        .local_client()
+        .read_session(id)
+        .await
+        .unwrap()
+        .session
+        .settings
+        .cwd;
+    if stale {
+        assert!(Path::new(&moved).join(".git").is_file());
+        assert_eq!(prompt.matches("Preparing session bundle").count(), 2);
+        assert!(!existing.join("draft").exists());
+        a.stop().await;
+        b.stop().await;
+        return;
+    }
+    assert!(Path::new(&moved).join(".git").is_dir());
+    assert_eq!(
+        fs::read_to_string(Path::new(&moved).join("draft")).unwrap(),
+        "before"
+    );
+    fs::write(dir.join("draft"), "changed on source").unwrap();
+    let stay = invoke(true, b"\n").await;
+    let prompt = String::from_utf8_lossy(&stay.stderr);
+    assert!(
+        prompt.contains("Stay on the source") && prompt.contains("new worktree"),
+        "{prompt}"
+    );
+    assert!(
+        b.local_client()
+            .read_session(id)
+            .await
+            .unwrap()
+            .session
+            .move_state
+            .is_none()
+    );
+    let side = invoke(true, b"yes\n").await;
+    assert!(
+        side.status.success(),
+        "{}",
+        String::from_utf8_lossy(&side.stderr)
+    );
+    let side = a
+        .local_client()
+        .read_session(id)
+        .await
+        .unwrap()
+        .session
+        .settings
+        .cwd;
+    assert_ne!(Path::new(&side), dir);
+    assert_eq!(
+        fs::read_to_string(dir.join("draft")).unwrap(),
+        "changed on source"
+    );
+    a.stop().await;
+    b.stop().await;
 }

@@ -74,6 +74,7 @@ pub struct MoveRequest {
     pub source_name: String,
     pub target_name: String,
     pub model_override: Option<String>,
+    pub existing_clone: Option<String>,
     pub stop_background_commands: bool,
 }
 
@@ -188,7 +189,69 @@ pub async fn move_session<F>(
 where
     F: FnMut(MoveProgress) + Send + 'static,
 {
+    move_session_with_choice(source, target, request, on_progress, |_, _| async { false }).await
+}
+
+pub async fn move_session_with_choice<F, C, R>(
+    source: &Client,
+    target: &Client,
+    request: MoveRequest,
+    on_progress: F,
+    mut choose: C,
+) -> Result<MoveOutcome, MoveFailure>
+where
+    F: FnMut(MoveProgress) + Send + 'static,
+    C: FnMut(String, bool) -> R,
+    R: Future<Output = bool>,
+{
     let progress = Arc::new(Mutex::new(on_progress));
+    let mut include_git_history = false;
+    let mut retried_workspace = false;
+    loop {
+        let result = move_once(
+            source,
+            target,
+            request.clone(),
+            include_git_history,
+            progress.clone(),
+            &mut choose,
+        )
+        .await;
+        match &result {
+            // A change after import needs a fresh placement choice. Never restart a confirmed
+            // move unless its target was cancelled and its source successfully reclaimed.
+            Err(e)
+                if e.reclaimed
+                    && e.reason == Some(MoveReason::WorkspaceChanged)
+                    && !retried_workspace =>
+            {
+                retried_workspace = true
+            }
+            Err(e)
+                if (e.step == MoveStep::Import || e.reclaimed)
+                    && e.reason == Some(MoveReason::GitBaseMissing)
+                    && !include_git_history =>
+            {
+                include_git_history = true
+            }
+            _ => return result,
+        }
+    }
+}
+
+async fn move_once<F, C, R>(
+    source: &Client,
+    target: &Client,
+    request: MoveRequest,
+    include_git_history: bool,
+    progress: Arc<Mutex<F>>,
+    choose: &mut C,
+) -> Result<MoveOutcome, MoveFailure>
+where
+    F: FnMut(MoveProgress) + Send + 'static,
+    C: FnMut(String, bool) -> R,
+    R: Future<Output = bool>,
+{
     let report = |event: MoveProgress| {
         if let Ok(mut cb) = progress.lock() {
             cb(event);
@@ -282,12 +345,23 @@ where
         });
     }
 
+    if let Some(cap) = &check.required_capability
+        && (!has_feature(&source_info, cap) || !has_feature(&target_info, cap))
+    {
+        return Err(MoveFailure::simple(
+            MoveStep::Check,
+            Some(MoveReason::CapabilityMissing),
+            format!("Both servers must support {cap}."),
+        ));
+    }
+
     // 3. Prepare on source (packs bundle, enters `moving` state).
     report(MoveProgress::Preparing);
     let prepared = source
         .move_prepare(
             &request.session_id,
             &SessionMovePrepareParams {
+                include_git_history,
                 target: Some(request.target_name.clone()),
             },
         )
@@ -420,6 +494,40 @@ where
         }
     };
 
+    let new_worktree = imported.workspace_action == Some(MoveReason::WorkspaceChanged);
+    let mut accepted_directory = None;
+    if let Some(reason) = imported.workspace_action {
+        let path = imported.workspace_path.clone().unwrap_or_default();
+        let allowed = matches!(
+            reason,
+            MoveReason::WorkspaceChanged | MoveReason::DirectoryConfirmationRequired
+        ) && !path.is_empty()
+            && tokio::time::timeout(Duration::from_secs(600), choose(path.clone(), new_worktree))
+                .await
+                .unwrap_or(false);
+        if !allowed {
+            let cancel = target
+                .move_import_cancel(&imported.import_id, Some(&request.session_id))
+                .await;
+            let thaw = source
+                .move_cancel(
+                    &request.session_id,
+                    &SessionMoveCancelParams {
+                        move_id: prepared.move_id,
+                    },
+                )
+                .await;
+            cancel.map_err(|e| MoveFailure::from_api(MoveStep::Import, e))?;
+            thaw.map_err(|e| MoveFailure::from_api(MoveStep::Prepare, e))?;
+            return Err(MoveFailure::simple(
+                MoveStep::Import,
+                Some(reason),
+                "Move cancelled. Continue on the source server.",
+            ));
+        }
+        accepted_directory = Some(path);
+    }
+
     // 5. Confirm on source (session becomes read-only `movedOut`).
     report(MoveProgress::Confirming {
         target: request.target_name.clone(),
@@ -449,7 +557,7 @@ where
                         .move_confirm(&request.session_id, &confirm_params)
                         .await
                         .map(|confirmed| confirmed.tail_events)
-                        .unwrap_or_default()
+                        .map_err(|e| MoveFailure::from_api(MoveStep::Confirm, e))?
                 }
                 Ok(_) => {
                     // Verified not moved out on A: safe to cancel B's staged import and unfreeze A.
@@ -481,6 +589,9 @@ where
     });
     let activate_params = SessionMoveActivateParams {
         import_id: imported.import_id.clone(),
+        accepted_directory,
+        new_worktree,
+        existing_clone: request.existing_clone,
         from: request.source_name.clone(),
         to: Some(request.target_name.clone()),
         tail_events,
@@ -654,6 +765,7 @@ mod tests {
                 "/v1/sessions/s1/move/check",
                 get(|| async {
                     Json(SessionMoveCheckResponse {
+                        required_capability: None,
                         eligible: true,
                         reason: None,
                         message: None,
@@ -705,6 +817,8 @@ mod tests {
                 "/v1/sessions/move/import",
                 post(|| async {
                     Json(SessionMoveImportResponse {
+                        workspace_action: None,
+                        workspace_path: None,
                         import_id: "imp1".into(),
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
@@ -755,6 +869,7 @@ mod tests {
                 session_id: "s1".into(),
                 source_name: "local".into(),
                 target_name: "5090".into(),
+                existing_clone: None,
                 model_override: None,
                 stop_background_commands: false,
             },
@@ -792,6 +907,7 @@ mod tests {
                 "/v1/sessions/s1/move/check",
                 get(|| async {
                     Json(SessionMoveCheckResponse {
+                        required_capability: None,
                         eligible: true,
                         reason: None,
                         message: None,
@@ -863,6 +979,8 @@ mod tests {
                 "/v1/sessions/move/import",
                 post(|| async {
                     Json(SessionMoveImportResponse {
+                        workspace_action: None,
+                        workspace_path: None,
                         import_id: "imp2".into(),
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
@@ -900,6 +1018,7 @@ mod tests {
                 session_id: "s1".into(),
                 source_name: "local".into(),
                 target_name: "5090".into(),
+                existing_clone: None,
                 model_override: None,
                 stop_background_commands: false,
             },
@@ -923,6 +1042,9 @@ mod tests {
             .move_activate(
                 "s1",
                 &SessionMoveActivateParams {
+                    accepted_directory: None,
+                    new_worktree: false,
+                    existing_clone: None,
                     import_id: "imp2".into(),
                     from: "local".into(),
                     to: Some("5090".into()),

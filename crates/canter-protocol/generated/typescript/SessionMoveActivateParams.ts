@@ -4,7 +4,7 @@ import type { Event } from "./Event";
 /**
  * POST /v1/sessions/{id}/move/activate.
  */
-export type SessionMoveActivateParams = { importId: string, from: string, to?: string,
+export type SessionMoveActivateParams = { importId: string, acceptedDirectory?: string, existingClone?: string, newWorktree?: boolean, from: string, to?: string,
 /**
  * Required source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
  */

@@ -97,6 +97,7 @@ impl RemoteHarness {
         snapshot.status = SessionStatus::Idle;
         let naming = AutoName::new(&snapshot, false, sender.clone());
         let chat = Chat {
+            move_reply: None,
             session_file: None,
             connector: Arc::new(RemoteTestConnector(address)),
             client,

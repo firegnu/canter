@@ -11,7 +11,7 @@ use std::{
 };
 use tokio::process::Command;
 
-mod process;
+pub(in crate::http) mod process;
 mod remote;
 pub(in crate::http) mod worktrees;
 pub(in crate::http) use remote::{push, upstream};
@@ -95,9 +95,9 @@ async fn deadline<T>(secs: u64, action: impl Future<Output = Result<T>>) -> Resu
 // physical common dir. Removing the key is synchronous on drop.
 static WRITING: LazyLock<StdMutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
-struct WorktreeLock(PathBuf);
+pub(in crate::http) struct WorktreeLock(PathBuf);
 impl WorktreeLock {
-    fn acquire(root: &Path) -> Result<Self> {
+    pub(in crate::http) fn acquire(root: &Path) -> Result<Self> {
         if !WRITING.lock().unwrap().insert(root.into()) {
             return Err(Error::git("worktree is busy", Some(Reason::Busy), None));
         }
@@ -118,7 +118,7 @@ struct Repo {
     _lock: WorktreeLock,
 }
 
-fn command(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
+pub(in crate::http) fn command(cwd: &Path, env: &BTreeMap<String, String>) -> Command {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .env_clear()

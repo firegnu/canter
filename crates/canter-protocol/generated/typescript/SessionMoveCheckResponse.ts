@@ -5,4 +5,4 @@ import type { MoveReason } from "./MoveReason";
 /**
  * GET /v1/sessions/{id}/move/check. Cheap readiness check without packing the bundle.
  */
-export type SessionMoveCheckResponse = { eligible: boolean, reason?: MoveReason, message?: string, backgroundCommands?: Array<BackgroundCommand>, };
+export type SessionMoveCheckResponse = { eligible: boolean, requiredCapability?: string, reason?: MoveReason, message?: string, backgroundCommands?: Array<BackgroundCommand>, };

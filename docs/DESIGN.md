@@ -886,3 +886,11 @@ canter 仓库里加 `eval/`（`canter-eval`），评测 canter 自己在长程�
   - Chat：`This session was moved from <from> to <to>. The session directory is now <cwd>[, and uploaded files are now under <uploads_dir>]. File paths mentioned earlier in this conversation refer to the previous machine and may not exist here.[ Previously added directories were cleared because they pointed to the old machine.]`
   - 非 Chat（Code/Work 预留）：将 `The session directory` 写为 `The working directory`。其中 `<to>` 缺省为 `this machine`，`<from>` 缺省为 `another machine`。
 - **客户端共用、终端与命令行**：下载→上传流式编排、步进状态与失败收拾封装在 `canter_tui::session_move` 中，由 TUI `/move <server|local>` 和 CLI `canter move <session-id> --to <server|local> [--model <model>] [--stop-background]`（可配 `--server <source>`）共同调用。TUI 收到 `session.moving` / `session.movedOut` 时将输入框变灰并显示状态横幅，`/resume` 列表标注 `Moved to <target>`，目标缺模型或源有后台命令时弹选择框交互处理。
+
+## Code 会话搬运（P2-335，sessionMoveCode）
+
+Code 的两端还须支持 `sessionMoveCode`。沿用版本 1 和 256 MiB 总上限，清单声明所需能力，新增 Git 分区装入仓库状态和 git bundle。源端用临时索引和对象库分别记录 HEAD、暂存树与工作树，包含未跟踪且未忽略的文件。两个临时提交依次以真实 HEAD、暂存提交为父提交。有 origin 时优先用它，否则用已配置的第一个远端。增量包从远端跟踪引用与 HEAD 的共同祖先起算。没有基点时携带可达历史；目标缺少基点时可用完整历史重试，同受 256 MiB 限制。客户端转交确认尾部时保留每位成员自己的会话 ID 和事件序号。生效时每位成员接上尾部，迁移工作目录与模型设置，清掉附加目录，并记入回退分界和搬家说明。
+
+目标的受管根目录默认为 `~/canter-moved`，可用服务端 `session_env.CANTER_MOVED_DIR` 配置绝对路径。首次导入展示目标目录，由客户端取得用户确认。目标从已知 Code 会话发现同远端仓库，或由客户端用 `--clone <目标克隆目录>` 指定已有克隆，从中创建独立 worktree，首次缺少仓库时使用目标凭据克隆。搬出不会 push。非 Git 目录、子模块、LFS、合并或变基中的仓库在预检返回 `gitUnsupported`。
+
+源端在本地会话目录持久保存搬出时的原 cwd、仓库路径、分支、HEAD 和两棵树。搬回时对照本机记录，生效前重新核对，且传回的 HEAD 须能快进。写入前备份完整旧状态到 `refs/canter/move-backup/`。备份引用指向工作树提交，其父提交记录暂存树，再上一级是原 HEAD。工作区已有改动时由用户决定留在源端，或在目标的受管目录另建 worktree。没有发起搬运的会话继续走原来的轮次流程。

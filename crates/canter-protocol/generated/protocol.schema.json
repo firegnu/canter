@@ -10093,6 +10093,9 @@
         "subagentsRunning",
         "kindNotSupported",
         "gitUnsupported",
+        "gitBaseMissing",
+        "workspaceChanged",
+        "directoryConfirmationRequired",
         "tooLarge",
         "modelUnavailable",
         "capabilityMissing",
@@ -10111,6 +10114,12 @@
       "properties": {
         "eligible": {
           "type": "boolean"
+        },
+        "requiredCapability": {
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "reason": {
           "anyOf": [
@@ -10143,6 +10152,9 @@
     "SessionMovePrepareParams": {
       "type": "object",
       "properties": {
+        "includeGitHistory": {
+          "type": "boolean"
+        },
         "target": {
           "type": [
             "string",
@@ -10211,6 +10223,22 @@
         "moveBack": {
           "type": "boolean"
         },
+        "workspacePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspaceAction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MoveReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "expiresAt": {
           "type": "integer",
           "format": "int64",
@@ -10271,6 +10299,21 @@
       "properties": {
         "importId": {
           "type": "string"
+        },
+        "acceptedDirectory": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "existingClone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "newWorktree": {
+          "type": "boolean"
         },
         "from": {
           "type": "string"

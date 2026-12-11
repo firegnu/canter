@@ -33,6 +33,9 @@ pub enum MoveReason {
     SubagentsRunning,
     KindNotSupported,
     GitUnsupported,
+    GitBaseMissing,
+    WorkspaceChanged,
+    DirectoryConfirmationRequired,
     TooLarge,
     ModelUnavailable,
     CapabilityMissing,
@@ -53,6 +56,9 @@ pub struct SessionMoveCheckResponse {
     pub eligible: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub required_capability: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub reason: Option<MoveReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -66,6 +72,9 @@ pub struct SessionMoveCheckResponse {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMovePrepareParams {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional = nullable)]
+    pub include_git_history: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub target: Option<String>,
@@ -101,6 +110,12 @@ pub struct SessionMoveImportResponse {
     pub kind: SessionKind,
     pub model: String,
     pub move_back: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub workspace_action: Option<MoveReason>,
     /// Unix time in milliseconds when this staged import expires if not activated.
     #[ts(type = "number")]
     pub expires_at: i64,
@@ -132,6 +147,15 @@ pub struct SessionMoveConfirmResponse {
 #[serde(rename_all = "camelCase")]
 pub struct SessionMoveActivateParams {
     pub import_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub accepted_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub existing_clone: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional = nullable)]
+    pub new_worktree: bool,
     pub from: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

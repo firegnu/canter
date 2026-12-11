@@ -174,6 +174,25 @@ impl MoveServer {
             .prefix("canter-move-")
             .tempdir_in("/tmp")
             .unwrap();
+        Self::at(
+            root,
+            models,
+            ttl,
+            max_bundle_bytes,
+            sandbox,
+            prompt_suggestions,
+        )
+        .await
+    }
+
+    async fn at(
+        root: tempfile::TempDir,
+        models: Vec<String>,
+        ttl: Duration,
+        max_bundle_bytes: u64,
+        sandbox: bool,
+        prompt_suggestions: bool,
+    ) -> Self {
         let home = root.path().join("home");
         let state = root.path().join("state");
         fs::create_dir_all(&home).unwrap();
@@ -839,7 +858,7 @@ async fn move_precheck_reports_all_ineligible_reasons() {
     let work_dir = server.root.path().join("project");
     fs::create_dir_all(&work_dir).unwrap();
 
-    // 1. Code session (idle) -> kindNotSupported
+    // 1. Code session outside a Git repository -> gitUnsupported
     let code = server.create_code(&work_dir, "allowAll").await;
     let check: SessionMoveCheckResponse = server
         .client
@@ -854,7 +873,7 @@ async fn move_precheck_reports_all_ineligible_reasons() {
         .await
         .unwrap();
     assert!(!check.eligible);
-    assert_eq!(check.reason, Some(MoveReason::KindNotSupported));
+    assert_eq!(check.reason, Some(MoveReason::GitUnsupported));
 
     // 2. Work session (idle) -> kindNotSupported
     let work = server.create_work(&work_dir).await;
@@ -3046,3 +3065,6 @@ async fn rework3_1_dropped_activate_request_keeps_cancel_conflicting_and_blocks_
     a.finish().await;
     b.finish().await;
 }
+
+#[path = "session_move_code_tests.rs"]
+mod code;
