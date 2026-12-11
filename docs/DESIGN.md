@@ -865,3 +865,24 @@ canter 仓库里加 `eval/`（`canter-eval`），评测 canter 自己在长程�
 服务端用 `schedulesInbox` 公布收件箱能力。运行完成、失败或中断时产生未读结果。运行中、等批准、跳过和错过均已读，等批准另计。旧记录缺少已读字段时算已读，升级后可以从新结果开始看。计数涵盖全部保留记录，已结束记录滚出最近 500 条时也从计数中移除。
 
 打开会话不算读。重连、改名也可能调用 `resume`，已经打开的会话又可能直接显示，所以只有显式标一条或全部已读才确认结果。TUI 在显示该运行的会话时发确认。各客户端可独立订阅服务端的 `/v1/scheduleEvents`，不会登记为会话客户端或受管终端。提醒只需要当前状态，故不做回放。每次连接先登记订阅并取得同一时刻的全局计数，再接收实时状态和已读变动。
+
+## 会话搬到另一台机器（P2-334，第一步：框架、Chat、终端 `/move`）
+
+为支持把正在进行的会话从本机（如 Mac）搬到常驻远程机器（如 5090）接着跑、回来再原路搬回原会话，协议新增能力名 `sessionMove`（`/v1/info.features`），协议版本保持 1。本件落地搬会话框架、Chat 会话搬运、终端 `/move` 与命令行 `canter move`；Code 的 git bundle 部分（P2-335，`sessionMoveCode`）和 Work 文件夹打包（P2-336，`sessionMoveWork`）后续在此框架上扩展，本件对 Code 和 Work 会话返回 `kindNotSupported`（目标端返回 `capabilityMissing`）。
+
+- **整体搬目录、ID 不变，客户端中转**：两台服务端互不相连，包由客户端流式从源下载、流式上传到目标（不把整包读进内存、不做断点续传，失败整包重来）。会话整个存储目录（事件日志、模型历史、私有遥测、图片与预处理图、检查点）及子 agent 子会话、上传文件（`uploads/<id>`）、Chat 目录（`chats/<id>`）原样打包，ID 不变，搬回时接回同一个会话且事件序号严格连续。全局记忆、命令/文件放行规则、文件夹信任、钩子、MCP 和技能每台各保留一份，不随包搬运。
+- **包格式与版本**：HTTP 响应体为 `application/octet-stream`，外层使用 gzip 压缩流（`GET /v1/sessions/{id}/move/bundle/{moveId}` 挂在 `CompressionLayer` 外以保留准确 `Content-Length`）。解压后的二进制格式为：8 字节魔数 `CNTRMOV\0` → 4 字节小端版本号 `1` → 4 字节小端长度 + UTF-8 JSON 清单（`formatVersion`、`sessionId`、`kind`、`lastEventSeq`、`model`、`childIds`、`requiredCapabilities`，上限 4 MiB）→ 若干文件条目（`tag=1`、分区号 `1=Session / 2=ChildSession / 3=Uploads / 4=ChildUploads / 5=ChatDir`、2 字节路径长度 + 严格校验的相对 UTF-8 路径、4 字节模式、8 字节内容长度 + 字节流，跳过符号链接与隐藏临时文件）→ 结束标记 `tag=0` → 32 字节 SHA-256 校验和（覆盖从魔数到结束标记的全部未压缩字节）。
+- **大小上限与超时清理**：单包压缩上限为 **256 MiB**（268,435,456 字节），在 `/v1/info.limits.moveBundleMaxBytes` 公布；解压上限 1 GiB、最多 10,000 个条目；上传流连续 60 秒无数据超时（HTTP 408）。未确认的临时导出包和未生效的暂存导入默认 **10 分钟** 自动过期，后台定时清理并恢复源会话的非搬运状态；服务端启动时清理 `<CANTER_HOME>/move-staging/` 残留。
+- **两步确认顺序与失败收拾**：
+  1. 预检 `GET /v1/sessions/{id}/move/check`（便宜检查，不打包）：拒绝不空闲（`busy`）、有待批准/提问（`pendingRequest`）、有后台命令在跑（`backgroundCommands`，附列表）、子 agent 在跑（`subagentsRunning`）、暂不支持的种类（`kindNotSupported`）、已搬走（`sessionMoved`）或子会话（`subagentSession`）。
+  2. 准备 `POST /v1/sessions/{id}/move/prepare`：持锁检查并流式打包到暂存文件，会话进入瞬态 `moving`（推送不落盘的 `session.moving` 事件，拒绝新输入）；打包超限立即清理并恢复，回 413 `tooLarge`。
+  3. 下载与导入：`GET /v1/sessions/{id}/move/bundle/{moveId}` 流式下载 → `POST /v1/sessions/move/import[?model=...]` 流式上传并在目标校验版本、校验和、事件重放、所需能力（缺失回 `capabilityMissing`）与模型可用性（缺失回 `modelUnavailable` 并附 `availableModels`）。导入结果仅停留在暂存区，**未生效**、不出现在目标会话列表中。若此时失败，客户端调 `POST /v1/sessions/{id}/move/cancel` 取消源端准备。
+  4. 源确认 `POST /v1/sessions/{id}/move/confirm { moveId, target }`：源端落盘 `session.movedOut { target }`（及若已打开则关闭会话），删除临时导出包，此后原副本只读。确认失败时客户端调 `POST /v1/sessions/move/import/{importId}/cancel` 弃置目标暂存导入。
+  5. 目标生效 `POST /v1/sessions/{id}/move/activate { importId, from, to? }`：原子把暂存目录安装到目标位置（Chat 放入目标 `chats/<id>` 和 `uploads/<id>`，清空旧机器的 `additionalDirectories` 并附警告），落盘 `session.movedIn { from }`、更新后设置、私有 `MoveBoundary` 与搬家说明。生效支持幂等重试；若重试仍失败，客户端弃置暂存导入并调 `POST /v1/sessions/{id}/move/reclaim` 在源端落盘 `session.moveReclaimed` 收回会话。
+- **搬回接回原会话**：目标端（即原机器 A）若已有同 ID 会话，要求其处于 `movedOut` 状态（否则 409 `sessionExists`），并核对 A 上最后一条 `session.movedOut` 之前的全部事件以及已提交的 `model-history.jsonl` 与传入包的前半段完全一致（不一致回 409 `historyDiverged`）。生效前把旧目录改名备份到 `.move-backup-*`，新目录安装并提交成功后删除备份，任一步失败回滚备份。之后 B 上副本变为 `movedOut` 只读，不自动删除，用户按需走 `POST /v1/sessions/{id}/trash`。
+- **只读规则**：处于 `movedOut` 的会话收到输入、续接（`resume`）、回退、压缩、目标、`!` 命令（以及其他需打开会话的变更接口）时，一律返回 HTTP 409、`code: "conflict"`、`reason: "sessionMoved"`，英文消息如 `This session was moved to 5090. Continue it there.`（旧客户端直接显示原话）。只读查看（`GET /v1/sessions/{id}`、`GET /v1/events`）、分叉（`POST /v1/sessions/{id}/fork`，生成全新普通会话）与移入回收站（`POST /v1/sessions/{id}/trash`）仍允许。
+- **回退分界**：搬家生效时在私有模型历史写入 `HistoryEntry::MoveBoundary`。回放时将其之前的全部轮次标为跨搬家、全部旧文件检查点失活：`GET /rewind` 对搬家前的轮次报 `fileCount: 0`；仅退文件（`rewindFiles: true, rewindConversation: false`）返回 400；同时退对话和文件时只退对话、不触碰磁盘文件；搬家之后的新轮次文件回退照常。未搬过的会话完全不触发此逻辑。
+- **搬家说明原文**：生效时在私有模型历史写入 `HistoryEntry::MoveNotice`（并在压缩、对话回退与轮次撤回后自动重申），给模型看的英文模板为：
+  - Chat：`This session was moved from <from> to <to>. The session directory is now <cwd>[, and uploaded files are now under <uploads_dir>]. File paths mentioned earlier in this conversation refer to the previous machine and may not exist here.[ Previously added directories were cleared because they pointed to the old machine.]`
+  - 非 Chat（Code/Work 预留）：将 `The session directory` 写为 `The working directory`。其中 `<to>` 缺省为 `this machine`，`<from>` 缺省为 `another machine`。
+- **客户端共用、终端与命令行**：下载→上传流式编排、步进状态与失败收拾封装在 `canter_tui::session_move` 中，由 TUI `/move <server|local>` 和 CLI `canter move <session-id> --to <server|local> [--model <model>] [--stop-background]`（可配 `--server <source>`）共同调用。TUI 收到 `session.moving` / `session.movedOut` 时将输入框变灰并显示状态横幅，`/resume` 列表标注 `Moved to <target>`，目标缺模型或源有后台命令时弹选择框交互处理。

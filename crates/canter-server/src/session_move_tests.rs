@@ -1,0 +1,1235 @@
+use super::*;
+use canter_model::{FinishReason, ModelEvent, ModelStream, Request, ToolCall};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_TYPE};
+use serde_json::json;
+use std::{
+    fs,
+    path::Path,
+    sync::{Arc, Mutex as StdMutex},
+    time::Duration,
+};
+use tokio::sync::Notify;
+
+#[derive(Default)]
+struct ScriptedModel {
+    requests: StdMutex<Vec<Request>>,
+    replies: StdMutex<VecDeque<ScriptedReply>>,
+}
+
+enum ScriptedReply {
+    Text(String),
+    ToolCalls(Vec<ToolCall>),
+    Hold(Arc<Notify>),
+}
+
+impl ScriptedModel {
+    fn push_text(&self, text: impl Into<String>) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(ScriptedReply::Text(text.into()));
+    }
+
+    fn push_tool_calls(&self, calls: Vec<ToolCall>) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(ScriptedReply::ToolCalls(calls));
+    }
+
+    fn push_hold(&self, gate: Arc<Notify>) {
+        self.replies
+            .lock()
+            .unwrap()
+            .push_back(ScriptedReply::Hold(gate));
+    }
+
+    fn last_request(&self) -> Option<Request> {
+        self.requests.lock().unwrap().last().cloned()
+    }
+}
+
+impl Model for ScriptedModel {
+    fn stream(&self, request: Request, cancel: CancellationToken) -> ModelStream<'_> {
+        self.requests.lock().unwrap().push(request);
+        let reply = self
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| ScriptedReply::Text("ok".into()));
+        Box::pin(async_stream::stream! {
+            match reply {
+                ScriptedReply::Text(text) => {
+                    yield Ok(ModelEvent::TextDelta {
+                        item_id: "m1".into(),
+                        delta: text,
+                    });
+                    yield Ok(ModelEvent::Finished(FinishReason::Stop));
+                }
+                ScriptedReply::ToolCalls(calls) => {
+                    for call in calls {
+                        yield Ok(ModelEvent::ToolCall(call));
+                    }
+                    yield Ok(ModelEvent::Finished(FinishReason::ToolCalls));
+                }
+                ScriptedReply::Hold(gate) => {
+                    tokio::select! {
+                        _ = gate.notified() => {
+                            yield Ok(ModelEvent::TextDelta {
+                                item_id: "m1".into(),
+                                delta: "released".into(),
+                            });
+                            yield Ok(ModelEvent::Finished(FinishReason::Stop));
+                        }
+                        _ = cancel.cancelled() => {}
+                    }
+                }
+            }
+        })
+    }
+}
+
+struct MoveServer {
+    root: tempfile::TempDir,
+    app: Arc<App>,
+    model: Arc<ScriptedModel>,
+    client: reqwest::Client,
+    stop: CancellationToken,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl MoveServer {
+    async fn start(models: Vec<String>, ttl: Duration, max_bundle_bytes: u64) -> Self {
+        let root = tempfile::Builder::new()
+            .prefix("canter-move-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let home = root.path().join("home");
+        let state = root.path().join("state");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        let model = Arc::new(ScriptedModel::default());
+        let default_model = models[0].clone();
+        let mut moves = session_move::MoveManager::default();
+        moves.ttl = ttl;
+        moves.max_bundle_bytes = max_bundle_bytes;
+        let app = Arc::new(App {
+            remote: None,
+            instance: crate::new_id(),
+            session_environment: crate::session_environment::SessionEnvironment::for_test(&home),
+            reload: None,
+            mcp: Default::default(),
+            lsp: canter_tools::lsp::LspService::new(Default::default()).unwrap(),
+            upload_root: session_files::UploadRoot::beside(&state),
+            home: state.clone(),
+            store: Arc::new(Store::new(state.join("sessions")).unwrap()),
+            model: model.clone(),
+            default_model,
+            models: models.clone(),
+            options: CoreOptions {
+                image_models: models,
+                request_time: || 1_700_000_000_000,
+                ..Default::default()
+            },
+            sessions: Default::default(),
+            session_locks: Default::default(),
+            registry_changed: Default::default(),
+            managed: Default::default(),
+            schedules: Default::default(),
+            moves,
+            pauses: Default::default(),
+            draining: Default::default(),
+            stopped: CancellationToken::new(),
+        });
+        let socket = root.path().join("server.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let stop = CancellationToken::new();
+        let shutdown = stop.clone();
+        let router = router(app.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(shutdown.cancelled_owned())
+                .await
+                .unwrap();
+        });
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .unix_socket(socket)
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        Self {
+            root,
+            app,
+            model,
+            client,
+            stop,
+            server,
+        }
+    }
+
+    async fn create_chat(&self, approval: &str) -> SessionSnapshot {
+        self.client
+            .post("http://localhost/v1/sessions")
+            .json(&json!({
+                "kind": "chat",
+                "model": "",
+                "approvalPolicy": approval,
+                "clientName": "test",
+                "env": {
+                    "HOME": self.root.path().join("home"),
+                    "CANTER_HOME": self.app.home
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<SessionCreateResponse>()
+            .await
+            .unwrap()
+            .session
+    }
+
+    async fn create_code(&self, cwd: &Path, approval: &str) -> SessionSnapshot {
+        self.client
+            .post("http://localhost/v1/sessions")
+            .json(&json!({
+                "kind": "code",
+                "cwd": cwd,
+                "model": "",
+                "approvalPolicy": approval,
+                "clientName": "test",
+                "env": {
+                    "HOME": self.root.path().join("home"),
+                    "CANTER_HOME": self.app.home
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<SessionCreateResponse>()
+            .await
+            .unwrap()
+            .session
+    }
+
+    async fn create_work(&self, cwd: &Path) -> SessionSnapshot {
+        self.client
+            .post("http://localhost/v1/sessions")
+            .json(&json!({
+                "kind": "work",
+                "cwd": cwd,
+                "model": "",
+                "clientName": "test",
+                "env": {
+                    "HOME": self.root.path().join("home"),
+                    "CANTER_HOME": self.app.home
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<SessionCreateResponse>()
+            .await
+            .unwrap()
+            .session
+    }
+
+    async fn wait_status(&self, id: &str, expected: SessionStatus) -> SessionSnapshot {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let read: SessionReadResponse = self
+                    .client
+                    .get(format!("http://localhost/v1/sessions/{id}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                if read.session.status == expected {
+                    return read.session;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn say(&self, id: &str, text: &str) -> SessionSnapshot {
+        self.client
+            .post(format!("http://localhost/v1/sessions/{id}/input"))
+            .json(&json!({
+                "input": [{"type": "text", "text": text}],
+                "mode": "queue",
+                "clientName": "test"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        self.wait_status(id, SessionStatus::Idle).await
+    }
+
+    async fn finish(self) {
+        self.stop.cancel();
+        self.app.stopped.cancel();
+        let _ = self.server.await;
+    }
+}
+
+fn tiny_png_data_url() -> String {
+    // Valid 1x1 opaque red PNG.
+    "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC".into()
+}
+
+#[tokio::test]
+async fn chat_move_round_trip_with_uploads_images_readonly_and_continuous_seq() {
+    let a = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let b = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+
+    // Info advertises `sessionMove` and `moveBundleMaxBytes`.
+    let info_a: InfoResponse = a
+        .client
+        .get("http://localhost/v1/info")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        info_a
+            .features
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|f| f == "sessionMove")
+    );
+    assert_eq!(
+        info_a.limits.unwrap().move_bundle_max_bytes,
+        Some(session_move::MAX_BUNDLE_BYTES)
+    );
+
+    // Create a Chat session on A, chat, upload a file, send an inline image.
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    a.model.push_text("Hello from A");
+    a.say(&id, "First message on Mac").await;
+
+    let uploaded: SessionFile = a
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{id}/files?name=notes.txt"
+        ))
+        .body("important uploaded file contents")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let upload_rel = Path::new(&uploaded.path)
+        .strip_prefix(a.app.upload_root.session_path(&id))
+        .unwrap()
+        .to_path_buf();
+
+    a.model.push_text("Got your image");
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/input"))
+        .json(&json!({
+            "input": [
+                {"type": "text", "text": "Here is a picture"},
+                {"type": "image", "url": tiny_png_data_url(), "name": "red.png"}
+            ],
+            "mode": "queue",
+            "clientName": "test"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    a.wait_status(&id, SessionStatus::Idle).await;
+
+    // Precheck on A -> eligible.
+    let check: SessionMoveCheckResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}/move/check"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(check.eligible);
+
+    // Step 1: Prepare on A.
+    let prepared: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(prepared.size_bytes > 0);
+
+    // While moving, A shows `move: { state: "moving" }` in summary and rejects input.
+    let read_moving: SessionReadResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_moving.session.move_state.as_ref().map(|m| m.state),
+        Some(SessionMoveState::Moving)
+    );
+    let busy_input = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/input"))
+        .json(
+            &json!({"input":[{"type":"text","text":"blocked"}],"mode":"queue","clientName":"test"}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy_input.status(), StatusCode::CONFLICT);
+
+    // Step 2: Download from A and Import to B (inactive).
+    let bundle_bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prepared.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bundle_bytes.len() as u64, prepared.size_bytes);
+
+    let imported: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bundle_bytes.len())
+        .body(bundle_bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imported.session_id, id);
+    assert!(!imported.move_back);
+
+    // Before activate, B's session list does NOT show the staged session!
+    let list_b_before: SessionListResponse = b
+        .client
+        .get("http://localhost/v1/sessions")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(list_b_before.data.is_empty());
+
+    // Step 3: Confirm on A.
+    let confirmed: SessionMoveConfirmResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prepared.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(confirmed.target, "5090");
+
+    // Step 4: Activate on B.
+    let activated: SessionMoveActivateResponse = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({"importId": imported.import_id, "from": "Mac", "to": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(activated.session.id, id);
+    assert_eq!(activated.session.move_state, None);
+    assert_eq!(activated.session.moved_from.as_deref(), Some("Mac"));
+    assert_eq!(
+        Path::new(&activated.session.settings.cwd),
+        b.app.upload_root.sibling("chats").session_path(&id)
+    );
+
+    // Uploaded file arrived on B under B's upload root!
+    let b_uploaded_path = b.app.upload_root.session_path(&id).join(&upload_rel);
+    assert_eq!(
+        fs::read_to_string(&b_uploaded_path).unwrap(),
+        "important uploaded file contents"
+    );
+
+    // A's copy is now `movedOut` (`target: "5090"`) and rejects mutations with Conflict + reason=sessionMoved.
+    let read_a: SessionReadResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_a.session.move_state,
+        Some(SessionMove {
+            state: SessionMoveState::MovedOut,
+            target: Some("5090".into()),
+        })
+    );
+    for (method, suffix, body) in [
+        (
+            "POST",
+            "/input",
+            json!({"input":[{"type":"text","text":"nope"}],"mode":"queue","clientName":"test"}),
+        ),
+        ("POST", "/resume", json!({})),
+        (
+            "POST",
+            "/rewind",
+            json!({"beforeTurnId":"t1","rewindFiles":false,"rewindConversation":true,"lastEventSeq":1}),
+        ),
+        ("POST", "/compact", json!({})),
+        ("POST", "/goal", json!({"objective":"do things"})),
+        ("POST", "/shellCommand", json!({"command":"echo hi"})),
+    ] {
+        let resp = a
+            .client
+            .request(
+                method.parse().unwrap(),
+                format!("http://localhost/v1/sessions/{id}{suffix}"),
+            )
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CONFLICT, "for {suffix}");
+        let err: SessionMoveError = resp.json().await.unwrap();
+        assert_eq!(err.code, ErrorCode::Conflict, "for {suffix}");
+        assert_eq!(err.reason, Some(MoveReason::SessionMoved), "for {suffix}");
+        assert!(
+            err.message.contains("This session was moved to 5090."),
+            "for {suffix}: {}",
+            err.message
+        );
+    }
+
+    // Forking the moved-out session on A is STILL allowed!
+    let forked: SessionCreateResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/fork"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_ne!(forked.session.id, id);
+    assert_eq!(forked.session.move_state, None);
+
+    // Resume on B and continue chatting!
+    let resumed_b: SessionResumeResponse = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(resumed_b.session.id, id);
+    assert_eq!(resumed_b.session.turns.len(), 2);
+
+    b.model.push_text("Continuing on 5090");
+    let snap_b = b.say(&id, "Follow-up on 5090").await;
+    assert_eq!(snap_b.turns.len(), 3);
+
+    // Verify B's model received the migration notice AND previous history!
+    let req_b = b.model.last_request().unwrap();
+    let req_b_json = serde_json::to_string(&req_b.messages).unwrap();
+    assert!(req_b_json.contains("First message on Mac"));
+    assert!(req_b_json.contains("This session was moved from Mac to 5090"));
+
+    // Now move BACK from B -> A!
+    let prep_back: SessionMovePrepareResponse = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({"target": "Mac"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bundle_back = b
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep_back.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let import_back: SessionMoveImportResponse = a
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bundle_back.len())
+        .body(bundle_back)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(import_back.move_back);
+    assert_eq!(import_back.session_id, id);
+
+    b.client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep_back.move_id, "target": "Mac"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    let act_back: SessionMoveActivateResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/activate"))
+        .json(&json!({"importId": import_back.import_id, "from": "5090", "to": "Mac"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(act_back.session.id, id);
+    assert_eq!(act_back.session.move_state, None);
+    assert_eq!(act_back.session.moved_from.as_deref(), Some("5090"));
+    assert_eq!(act_back.session.turns.len(), 3);
+
+    // Event sequence on A is strictly continuous 1..=N!
+    let events_a = a.app.store.events_after(&id, 0).unwrap();
+    for (idx, event) in events_a.iter().enumerate() {
+        assert_eq!(event.seq, (idx + 1) as u64);
+    }
+    assert_eq!(events_a.last().unwrap().seq, act_back.event_seq);
+
+    // No backup directories left behind in A's sessions dir!
+    for entry in fs::read_dir(a.app.home.join("sessions")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(
+            !name.starts_with(".move-backup-"),
+            "leftover backup: {name}"
+        );
+    }
+
+    // Resume on A and send a 4th turn!
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    a.model.push_text("Welcome back to Mac");
+    let snap_a_back = a.say(&id, "Back on Mac now").await;
+    assert_eq!(snap_a_back.turns.len(), 4);
+
+    // B's copy is now movedOut and can be trashed via the existing trash endpoint.
+    let read_b: SessionReadResponse = b
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        read_b.session.move_state,
+        Some(SessionMove {
+            state: SessionMoveState::MovedOut,
+            target: Some("Mac".into()),
+        })
+    );
+    let trash_resp = b
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/trash"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trash_resp.status(), StatusCode::NO_CONTENT);
+
+    a.finish().await;
+    b.finish().await;
+}
+
+#[tokio::test]
+async fn move_precheck_reports_all_ineligible_reasons() {
+    let server = MoveServer::start(
+        vec!["fake-model".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let work_dir = server.root.path().join("project");
+    fs::create_dir_all(&work_dir).unwrap();
+
+    // 1. Code session (idle) -> kindNotSupported
+    let code = server.create_code(&work_dir, "allowAll").await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            code.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::KindNotSupported));
+
+    // 2. Work session (idle) -> kindNotSupported
+    let work = server.create_work(&work_dir).await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            work.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::KindNotSupported));
+
+    // 3. Busy Chat session -> busy
+    let chat = server.create_chat("allowAll").await;
+    let gate = Arc::new(Notify::new());
+    server.model.push_hold(gate.clone());
+    server
+        .client
+        .post(format!("http://localhost/v1/sessions/{}/input", chat.id))
+        .json(&json!({"input":[{"type":"text","text":"hold"}],"mode":"queue","clientName":"test"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.wait_status(&chat.id, SessionStatus::Working).await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            chat.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::Busy));
+    gate.notify_one();
+    server.wait_status(&chat.id, SessionStatus::Idle).await;
+
+    // 4. Pending request (ask_user in Chat) -> pendingRequest
+    server.model.push_tool_calls(vec![ToolCall {
+        id: "ask-1".into(),
+        name: "ask_user".into(),
+        arguments: json!({
+            "question": "Proceed?",
+            "options": [
+                {"label": "Yes", "description": "Continue"},
+                {"label": "No", "description": "Stop"}
+            ]
+        })
+        .to_string(),
+    }]);
+    server.model.push_text("Done");
+    server
+        .client
+        .post(format!("http://localhost/v1/sessions/{}/input", chat.id))
+        .json(
+            &json!({"input":[{"type":"text","text":"ask me"}],"mode":"queue","clientName":"test"}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let waiting = server
+        .wait_status(&chat.id, SessionStatus::WaitingApproval)
+        .await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            chat.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::PendingRequest));
+    let req_id = waiting.pending_requests[0].id.clone();
+    server
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{}/requests/{req_id}",
+            chat.id
+        ))
+        .json(&json!({"answer": {"type": "option", "label": "Yes"}, "clientName": "test"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    server.wait_status(&chat.id, SessionStatus::Idle).await;
+
+    // 5. Running background command -> backgroundCommands (with list)
+    server.model.push_tool_calls(vec![ToolCall {
+        id: "bg-1".into(),
+        name: "shell".into(),
+        arguments: json!({"command": "sleep 30", "background": true}).to_string(),
+    }]);
+    server.model.push_text("Started background sleep");
+    server.say(&code.id, "run background").await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            code.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::BackgroundCommands));
+    assert!(!check.background_commands.is_empty());
+    // Stop background commands and confirm precheck advances past backgroundCommands.
+    server
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{}/backgroundCommands/stop",
+            code.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // 6. Running sub-agent -> subagentsRunning
+    let child_gate = Arc::new(Notify::new());
+    server.model.push_hold(child_gate.clone());
+    let child = server
+        .app
+        .spawn_agent(code.id.clone(), "investigate".into())
+        .await
+        .unwrap();
+    server
+        .wait_status(&child.session.id, SessionStatus::Working)
+        .await;
+    let check: SessionMoveCheckResponse = server
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/check",
+            code.id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!check.eligible);
+    assert_eq!(check.reason, Some(MoveReason::SubagentsRunning));
+    child_gate.notify_one();
+    server
+        .wait_status(&child.session.id, SessionStatus::Idle)
+        .await;
+
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn move_failures_cleanup_reclaim_model_override_and_ttl_expiry() {
+    // 1. Prepare fails with tooLarge -> cleans up temp file, A stays usable.
+    let small = MoveServer::start(vec!["model-a".into()], Duration::from_secs(600), 32).await;
+    let chat = small.create_chat("allowAll").await;
+    let resp = small
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{}/move/prepare",
+            chat.id
+        ))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let err: SessionMoveError = resp.json().await.unwrap();
+    assert_eq!(err.reason, Some(MoveReason::TooLarge));
+    let read: SessionReadResponse = small
+        .client
+        .get(format!("http://localhost/v1/sessions/{}", chat.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read.session.move_state, None);
+    let staging_empty = !small.app.home.join("move-staging").exists()
+        || fs::read_dir(small.app.home.join("move-staging"))
+            .unwrap()
+            .count()
+            == 0;
+    assert!(staging_empty);
+    small.finish().await;
+
+    // 2. Model unavailable on B -> returns availableModels, cancel on A unfreezes A,
+    //    then retry with `?model=model-b` succeeds!
+    let a = MoveServer::start(
+        vec!["model-a".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let b = MoveServer::start(
+        vec!["model-b".into()],
+        Duration::from_secs(600),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let chat = a.create_chat("allowAll").await;
+    let id = chat.id.clone();
+
+    let prep: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+
+    // Import without model override fails with modelUnavailable + availableModels.
+    let resp = b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let err: SessionMoveError = resp.json().await.unwrap();
+    assert_eq!(err.reason, Some(MoveReason::ModelUnavailable));
+    assert_eq!(err.available_models, vec!["model-b".to_owned()]);
+    assert_eq!(
+        fs::read_dir(b.app.home.join("move-staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    // Cancel on A unfreezes A cleanly.
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/move/cancel"))
+        .json(&json!({"moveId": prep.move_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let read_a: SessionReadResponse = a
+        .client
+        .get(format!("http://localhost/v1/sessions/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read_a.session.move_state, None);
+
+    // Re-prepare, import with `?model=model-b`, then simulate confirm failure -> import_cancel.
+    let prep2: SessionMovePrepareResponse = a
+        .client
+        .post(format!("http://localhost/v1/sessions/{id}/move/prepare"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes2 = a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{id}/move/bundle/{}",
+            prep2.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let imp2: SessionMoveImportResponse = b
+        .client
+        .post("http://localhost/v1/sessions/move/import?model=model-b")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes2.len())
+        .body(bytes2.clone())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(imp2.model, "model-b");
+    b.client
+        .post(format!(
+            "http://localhost/v1/sessions/move/import/{}/cancel",
+            imp2.import_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(
+        fs::read_dir(b.app.home.join("move-staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    // Confirm on A, then reclaim on A (simulating activate failure on B).
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/move/confirm"))
+        .json(&json!({"moveId": prep2.move_id, "target": "5090"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/move/reclaim"))
+        .json(&json!({"moveId": prep2.move_id}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    // Session on A can be resumed and chatted again after reclaim!
+    a.client
+        .post(format!("http://localhost/v1/sessions/{id}/resume"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    a.model.push_text("Alive after reclaim");
+    let snap = a.say(&id, "Still here").await;
+    assert_eq!(snap.move_state, None);
+    assert_eq!(snap.turns.len(), 1);
+
+    a.finish().await;
+    b.finish().await;
+
+    // 3. TTL expiry automatically unfreezes A and cleans up temp bundle & staged import.
+    let exp_a = MoveServer::start(
+        vec!["model-x".into()],
+        Duration::from_millis(40),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let exp_b = MoveServer::start(
+        vec!["model-x".into()],
+        Duration::from_millis(40),
+        session_move::MAX_BUNDLE_BYTES,
+    )
+    .await;
+    let chat = exp_a.create_chat("allowAll").await;
+    let prep: SessionMovePrepareResponse = exp_a
+        .client
+        .post(format!(
+            "http://localhost/v1/sessions/{}/move/prepare",
+            chat.id
+        ))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let bytes = exp_a
+        .client
+        .get(format!(
+            "http://localhost/v1/sessions/{}/move/bundle/{}",
+            chat.id, prep.move_id
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let _imp: SessionMoveImportResponse = exp_b
+        .client
+        .post("http://localhost/v1/sessions/move/import")
+        .header(CONTENT_TYPE, "application/octet-stream")
+        .header(CONTENT_LENGTH, bytes.len())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    // Trigger expiry check via read/list.
+    let read_a: SessionReadResponse = exp_a
+        .client
+        .get(format!("http://localhost/v1/sessions/{}", chat.id))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read_a.session.move_state, None);
+    assert_eq!(
+        fs::read_dir(exp_a.app.home.join("move-staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+    exp_b.app.moves.expire_stale(&exp_b.app).await;
+    assert_eq!(
+        fs::read_dir(exp_b.app.home.join("move-staging"))
+            .unwrap()
+            .count(),
+        0
+    );
+
+    exp_a.finish().await;
+    exp_b.finish().await;
+}

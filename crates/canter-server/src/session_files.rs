@@ -79,11 +79,15 @@ impl UploadRoot {
         }
     }
 
-    fn session_path(&self, id: &str) -> PathBuf {
+    pub(super) fn session_path(&self, id: &str) -> PathBuf {
         self.base.join(&self.relative).join(id)
     }
 
-    fn sibling(&self, suffix: &str) -> Self {
+    pub(super) fn root_path(&self) -> PathBuf {
+        self.base.join(&self.relative)
+    }
+
+    pub(super) fn sibling(&self, suffix: &str) -> Self {
         let name = self
             .relative
             .file_name()
@@ -139,7 +143,7 @@ impl UploadRoot {
         .await?
     }
 
-    fn open(&self, create: bool) -> io::Result<File> {
+    pub(super) fn open(&self, create: bool) -> io::Result<File> {
         if create {
             fs::DirBuilder::new()
                 .recursive(true)

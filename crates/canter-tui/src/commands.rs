@@ -192,6 +192,22 @@ pub(crate) const COMMANDS: &[Command] = &[
         },
     },
     Command {
+        name: "move",
+        about: "Move this session to another server or back to local",
+        takes_args: true,
+        run: |_, args| {
+            let target = args.trim();
+            if target.is_empty() || target.split_whitespace().count() > 1 {
+                return Err("Usage: /move <server|local>".into());
+            }
+            Ok(Some(Action::MoveSession {
+                target: target.to_owned(),
+                model: None,
+                stop_background: false,
+            }))
+        },
+    },
+    Command {
         name: "new",
         about: "Start a new session",
         takes_args: false,

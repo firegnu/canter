@@ -53,6 +53,10 @@ pub(crate) enum HistoryEntry {
     ForkNotice {
         message: Message,
     },
+    MoveBoundary,
+    MoveNotice {
+        message: Message,
+    },
     SkillNotice {
         message: Message,
     },
@@ -212,9 +216,11 @@ pub(crate) fn restore(
             HistoryEntry::ToolImages { content } => tool_images.extend(content),
             HistoryEntry::PlanModeNotice { message }
             | HistoryEntry::ForkNotice { message }
+            | HistoryEntry::MoveNotice { message }
             | HistoryEntry::SkillNotice { message }
             | HistoryEntry::GoalNotice { message }
             | HistoryEntry::DirectoriesNotice { message } => plan_mode_notices.push(message),
+            HistoryEntry::MoveBoundary => rewind.move_boundary(),
             HistoryEntry::BackgroundNotice {
                 message,
                 event_id,

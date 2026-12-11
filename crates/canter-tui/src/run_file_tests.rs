@@ -221,6 +221,7 @@ fn info_with_session_files(limit: u64) -> InfoResponse {
         limits: Some(InfoLimits {
             upload_max_bytes: limit,
             download_max_bytes: None,
+            move_bundle_max_bytes: None,
         }),
         server_version: "test".into(),
         protocol_version: 1,

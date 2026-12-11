@@ -28,6 +28,7 @@ pub mod roles;
 mod runner;
 mod running;
 mod session;
+pub mod session_move;
 mod skill_invocation;
 mod skills;
 pub mod stats;

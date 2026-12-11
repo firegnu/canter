@@ -14,6 +14,7 @@ pub mod deployment;
 pub mod doctor;
 pub mod exec;
 pub mod mcp;
+pub mod move_session;
 pub mod remote;
 pub mod remotes;
 pub mod schedule;
@@ -70,9 +71,11 @@ Usage:
   canter remote list                 list server names and URLs (no tokens)
   canter remote remove <name>        remove a saved server
   canter schedule <subcommand>       manage scheduled tasks (add, list, edit, pause, resume, rm, run, runs)
+  canter move <id> --to <server|local> [--model <model>] [--stop-background]
+                                     move a session to another server or back to local
 
 Options:
-  --server <name>       connect to a saved remote (chat, work, exec, usage, stats, doctor, schedule)
+  --server <name>       connect to a saved remote (chat, work, exec, move, usage, stats, doctor, schedule)
   --cwd <path>          absolute server directory; required for new remote sessions
   -m, --model <model>  use this model (default: the server's config)
   --add-dir <path>      add a directory to the session (repeatable)
@@ -86,6 +89,7 @@ Options:
 
 In a session:
   /memory             view, edit, and delete global and project memories
+  /move <server|local>  move this session to another server or back to local
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -98,6 +102,7 @@ pub enum Command {
     Stats(stats::Args),
     Exec(exec::Args),
     Mcp(mcp::Command),
+    Move(move_session::Args),
     Remote(remote::Command),
     Schedule(schedule::Command),
     Service(service::Command),
@@ -216,6 +221,12 @@ fn parse_words(args: Vec<String>) -> Result<Command, String> {
     }
     if args.first().map(String::as_str) == Some("schedule") {
         return schedule::parse(&args[1..]).map(Command::Schedule);
+    }
+    if args.first().map(String::as_str) == Some("move") {
+        if matches!(args.get(1).map(String::as_str), Some("-h" | "--help")) {
+            return Ok(Command::Help);
+        }
+        return move_session::parse(&args[1..]).map(Command::Move);
     }
     if args.first().map(String::as_str) == Some("skills") {
         return match args[1..]
@@ -431,9 +442,21 @@ fn client_name() -> String {
 /// It does not start one: whoever stopped the server starts the next.
 pub struct ServerConnector {
     state_dir: PathBuf,
+    executable: PathBuf,
     sandbox_disabled: bool,
     remote: Option<remotes::Remote>,
     remote_cwd: Option<String>,
+}
+
+pub(crate) async fn connect_local(
+    state_dir: &std::path::Path,
+    executable: &std::path::Path,
+) -> Result<Connected, String> {
+    connected(
+        canter_server::ensure_server(state_dir, executable)
+            .await
+            .map_err(|error| error.to_string())?,
+    )
 }
 
 impl Connector for ServerConnector {
@@ -455,6 +478,40 @@ impl Connector for ServerConnector {
             .client
             .with_sandbox_disabled(self.sandbox_disabled);
         Ok(connected)
+    }
+
+    async fn connect_target(
+        &self,
+        target: &str,
+    ) -> Result<(Client, String, String), canter_tui::ConnectError> {
+        let source_name = self
+            .remote
+            .as_ref()
+            .map_or("local", |remote| remote.name.as_str())
+            .to_owned();
+        if target == "local" {
+            if self.remote.is_none() {
+                return Err(canter_tui::ConnectError {
+                    message: "This session is already on the local server.".into(),
+                    retryable: false,
+                });
+            }
+            let connected = connect_local(&self.state_dir, &self.executable).await?;
+            return Ok((connected.client, source_name, "local".into()));
+        }
+        if self.remote.as_ref().is_some_and(|r| r.name == target) {
+            return Err(canter_tui::ConnectError {
+                message: format!("This session is already on server '{target}'."),
+                retryable: false,
+            });
+        }
+        let remote =
+            remotes::find(&self.state_dir, target).map_err(|message| canter_tui::ConnectError {
+                message,
+                retryable: false,
+            })?;
+        let (connected, _) = remote.connect().await?;
+        Ok((connected.client, source_name, target.to_owned()))
     }
 }
 
@@ -557,6 +614,7 @@ pub async fn prepare(args: ChatArgs, context: Context) -> Result<Launch<ServerCo
             remote,
             remote_cwd: args.cwd,
             state_dir: context.state_dir,
+            executable: context.executable,
             sandbox_disabled: args.yolo,
         },
         kind: args.kind,

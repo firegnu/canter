@@ -117,6 +117,25 @@ pub fn apply_event_mut(snapshot: &mut SessionSnapshot, event: &Event) -> Result<
         snapshot.sandbox_pending = *pending_enabled;
         return Ok(());
     }
+    if let EventPayload::SessionMoving { moving, target } = &event.payload {
+        if *moving {
+            if !matches!(
+                snapshot.move_state.as_ref().map(|state| state.state),
+                Some(crate::SessionMoveState::MovedOut)
+            ) {
+                snapshot.move_state = Some(crate::SessionMove {
+                    state: crate::SessionMoveState::Moving,
+                    target: target.clone(),
+                });
+            }
+        } else if matches!(
+            snapshot.move_state.as_ref().map(|state| state.state),
+            Some(crate::SessionMoveState::Moving)
+        ) {
+            snapshot.move_state = None;
+        }
+        return Ok(());
+    }
     if event.seq <= snapshot.last_event_seq {
         return Ok(());
     }
@@ -159,6 +178,19 @@ pub fn apply_event_mut(snapshot: &mut SessionSnapshot, event: &Event) -> Result<
         }
         EventPayload::SessionScheduled { schedule } => {
             snapshot.schedule = Some(schedule.clone());
+        }
+        EventPayload::SessionMovedOut { target } => {
+            snapshot.move_state = Some(crate::SessionMove {
+                state: crate::SessionMoveState::MovedOut,
+                target: Some(target.clone()),
+            });
+        }
+        EventPayload::SessionMovedIn { from } => {
+            snapshot.move_state = None;
+            snapshot.moved_from = Some(from.clone());
+        }
+        EventPayload::SessionMoveReclaimed => {
+            snapshot.move_state = None;
         }
         EventPayload::TurnRetracted { turn_id } => {
             snapshot.turns.retain(|turn| turn.id != *turn_id);
@@ -413,6 +445,7 @@ pub fn apply_event_mut(snapshot: &mut SessionSnapshot, event: &Event) -> Result<
         EventPayload::Error { error, .. } => snapshot.error = Some(error.clone()),
         EventPayload::SessionPromptSuggestion { .. }
         | EventPayload::SessionSandboxUpdated { .. }
+        | EventPayload::SessionMoving { .. }
         | EventPayload::SessionPromptSuggestionsReduced
         | EventPayload::TelemetryCompaction { .. }
         | EventPayload::TelemetryToolResult { .. }

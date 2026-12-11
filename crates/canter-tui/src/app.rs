@@ -176,6 +176,11 @@ pub enum Action {
     /// mode, and switch to it.
     NewSession,
     ForkSession,
+    MoveSession {
+        target: String,
+        model: Option<String>,
+        stop_background: bool,
+    },
     /// Show the session list and switch to the session picked.
     PickSession,
     /// Go back to this session, the one `/handoff` came from.
@@ -717,6 +722,7 @@ pub struct App {
     goal_starting: bool,
     pause_goal_when_started: bool,
     snapshot: SessionSnapshot,
+    move_status: Option<String>,
     status_line: Option<crate::statusline::StatusLine>,
     /// The status command from `config.json` and the environment it runs
     /// in, kept while `/statusline` has it switched off.
@@ -1222,6 +1228,7 @@ impl App {
             images_need_paste: false,
             tps: Tps::new(&snapshot),
             snapshot,
+            move_status: None,
             status_line: None,
             script: None,
             bar: Bar::default(),
@@ -1331,6 +1338,70 @@ impl App {
         &self.snapshot
     }
 
+    pub(crate) fn set_move_status(&mut self, status: Option<String>) {
+        self.move_status = status;
+    }
+
+    pub(crate) fn choose_move_model(
+        &mut self,
+        target: String,
+        stop_background: bool,
+        message: String,
+        models: Vec<String>,
+    ) {
+        self.choose(crate::commands::Chooser {
+            title: "Choose a model on the target server",
+            detail: message,
+            back: None,
+            keys: crate::commands::CHOOSE,
+            selected: 0,
+            choices: models
+                .into_iter()
+                .map(|model| crate::commands::Choice {
+                    label: model.clone(),
+                    about: String::new(),
+                    action: Action::MoveSession {
+                        target: target.clone(),
+                        model: Some(model),
+                        stop_background,
+                    },
+                })
+                .collect(),
+        });
+    }
+
+    pub(crate) fn choose_move_stop_background(
+        &mut self,
+        target: String,
+        model: Option<String>,
+        commands: Vec<canter_protocol::BackgroundCommand>,
+    ) {
+        let mut detail = String::from("Running background commands:\n");
+        for command in &commands {
+            detail.push_str(&format!(
+                "  #{} {}\n",
+                command.id,
+                sanitize(&command.command)
+            ));
+        }
+        self.choose(crate::commands::Chooser {
+            title: "Stop background commands and move?",
+            detail: detail.trim_end().to_owned(),
+            back: None,
+            keys: crate::commands::CHOOSE,
+            selected: 0,
+            choices: vec![crate::commands::Choice {
+                label: "Stop all background commands and move".into(),
+                about: format!("Moves this session to {target}"),
+                action: Action::MoveSession {
+                    target,
+                    model,
+                    stop_background: true,
+                },
+            }],
+        });
+    }
+
     /// The user's home directory, for showing paths as `~/…`.
     pub(crate) fn home(&self) -> Option<&str> {
         self.home.as_deref()
@@ -1349,6 +1420,24 @@ impl App {
                     {
                         report.pending_enabled = *pending_enabled;
                         self.report = Some(crate::commands::sandbox(report, self.home.as_deref()));
+                    }
+                }
+                EventPayload::SessionMoving { moving, target } => {
+                    if *moving {
+                        if !matches!(
+                            self.snapshot.move_state.as_ref().map(|m| m.state),
+                            Some(canter_protocol::SessionMoveState::MovedOut)
+                        ) {
+                            self.snapshot.move_state = Some(canter_protocol::SessionMove {
+                                state: canter_protocol::SessionMoveState::Moving,
+                                target: target.clone(),
+                            });
+                        }
+                    } else if matches!(
+                        self.snapshot.move_state.as_ref().map(|m| m.state),
+                        Some(canter_protocol::SessionMoveState::Moving)
+                    ) {
+                        self.snapshot.move_state = None;
                     }
                 }
                 EventPayload::SessionPromptSuggestion { turn_id, text } => {
@@ -6163,7 +6252,16 @@ impl App {
     fn input_view(&self, width: u16, now_ms: i64) -> (Bottom, Vec<Range<usize>>) {
         // Like the approval box's answers, the rows show dim while Enter does
         // not send; a frame that replaces an approval box starts the guard.
-        let guarded = now_ms < self.send_guard_until
+        let move_readonly = self.move_status.is_some()
+            || matches!(
+                self.snapshot.move_state.as_ref().map(|m| m.state),
+                Some(
+                    canter_protocol::SessionMoveState::Moving
+                        | canter_protocol::SessionMoveState::MovedOut
+                )
+            );
+        let guarded = move_readonly
+            || now_ms < self.send_guard_until
             || self
                 .shown
                 .back()
@@ -6174,6 +6272,7 @@ impl App {
         let shell = self.search.is_none()
             && self.history_search.is_none()
             && self.input.full_text().trim_start().starts_with('!');
+        let moved_placeholder;
         // While searching, the words searched for in place of the draft.
         let (input, prompt, prompt_style, placeholder) = match &self.search {
             _ if self.history_search.is_some() => (
@@ -6184,6 +6283,33 @@ impl App {
             ),
             Some(search) => (&search.query, FIND, theme::accent(), ""),
             None if shell => (&self.input, "! ", theme::shell(), ""),
+            None if matches!(
+                self.snapshot.move_state.as_ref().map(|m| m.state),
+                Some(canter_protocol::SessionMoveState::MovedOut)
+            ) =>
+            {
+                let target = self
+                    .snapshot
+                    .move_state
+                    .as_ref()
+                    .and_then(|m| m.target.as_deref())
+                    .unwrap_or("another server");
+                moved_placeholder = format!("Moved to {target} (read-only)");
+                (
+                    &self.input,
+                    "› ",
+                    theme::secondary(),
+                    moved_placeholder.as_str(),
+                )
+            }
+            None if self.move_status.is_some()
+                || matches!(
+                    self.snapshot.move_state.as_ref().map(|m| m.state),
+                    Some(canter_protocol::SessionMoveState::Moving)
+                ) =>
+            {
+                (&self.input, "› ", theme::secondary(), "Moving session…")
+            }
             None if self.snapshot.parent.is_some() => (
                 &self.input,
                 "› ",
@@ -7108,6 +7234,48 @@ impl App {
         if interrupting {
             let line = Line::from(Span::styled(" ■ Interrupting…", theme::warning()));
             return (line, false);
+        }
+        if let Some(status) = &self.move_status {
+            let frame = SPINNER[(now_ms.max(0) / 80) as usize % SPINNER.len()];
+            return (
+                Line::from(vec![
+                    Span::styled(format!(" {frame} "), theme::working()),
+                    Span::raw(sanitize(status)),
+                ]),
+                false,
+            );
+        }
+        if let Some(move_info) = &self.snapshot.move_state {
+            match move_info.state {
+                canter_protocol::SessionMoveState::Moving => {
+                    let frame = SPINNER[(now_ms.max(0) / 80) as usize % SPINNER.len()];
+                    let label = match move_info.target.as_deref() {
+                        Some(target) => format!("Moving session to {}…", sanitize(target)),
+                        None => "Moving session…".into(),
+                    };
+                    return (
+                        Line::from(vec![
+                            Span::styled(format!(" {frame} "), theme::working()),
+                            Span::raw(label),
+                        ]),
+                        false,
+                    );
+                }
+                canter_protocol::SessionMoveState::MovedOut => {
+                    let target = move_info.target.as_deref().unwrap_or("another server");
+                    return (
+                        Line::from(Span::styled(
+                            format!(
+                                " ■ Moved to {} · read-only · /fork to branch here",
+                                sanitize(target)
+                            ),
+                            theme::warning(),
+                        )),
+                        false,
+                    );
+                }
+                canter_protocol::SessionMoveState::Unknown => {}
+            }
         }
         if let Some(upload) = &self.uploading_files {
             let frame = SPINNER[(now_ms.max(0) / 80) as usize % SPINNER.len()];

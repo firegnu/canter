@@ -127,6 +127,22 @@ pub struct Connected {
 pub trait Connector: Send + Sync + 'static {
     /// Looks up where the server is now and connects to it.
     fn connect(&self) -> impl Future<Output = Result<Connected, ConnectError>> + Send;
+
+    /// Connects to another named server (or `"local"` for the local server) for `/move`.
+    /// Returns `(target_client, source_display_name, target_display_name)`.
+    fn connect_target(
+        &self,
+        target: &str,
+    ) -> impl Future<Output = Result<(Client, String, String), ConnectError>> + Send {
+        let _ = target;
+        async {
+            Err(ConnectError {
+                message: "Moving sessions to another server is not available in this client."
+                    .into(),
+                retryable: false,
+            })
+        }
+    }
 }
 
 /// Preserve terminal connection failures for non-interactive callers.
@@ -708,15 +724,25 @@ where
                             return Ok(None);
                         };
                         opening_warning = opening.warning;
-                        let snapshot = resume(
+                        let snapshot = match resume(
                             &client,
                             &id,
                             &env,
                             &SessionUpdateParams::default(),
                             opening.restricted,
                         )
-                        .await?;
-                        directory_notices.extend(update_settings(&client, &id, &update).await?);
+                        .await
+                        {
+                            Ok(snapshot) => {
+                                directory_notices
+                                    .extend(update_settings(&client, &id, &update).await?);
+                                snapshot
+                            }
+                            Err(RunError::Client(error)) if error.is_session_moved() => {
+                                client.read_session(&id).await?.session
+                            }
+                            Err(error) => return Err(error),
+                        };
                         Ok(snapshot)
                     }
                     None => return Ok(None),
@@ -894,6 +920,13 @@ where
                     if let Some(receiver) = chat.fork_session(&mut ui).await {
                         messages = receiver;
                     }
+                }
+                Some(Action::MoveSession {
+                    target,
+                    model,
+                    stop_background,
+                }) => {
+                    chat.start_move(&mut ui, target, model, stop_background);
                 }
                 Some(Action::PickSession) => {
                     let picked = chat
@@ -1694,6 +1727,13 @@ fn leave_tab<B: FrameSync>(backend: &mut B, tab: &mut TabTitle) {
 
 /// What the background tasks tell the screen.
 enum Message {
+    MoveProgress(String),
+    MoveFinished {
+        target: String,
+        model: Option<String>,
+        stop_background: bool,
+        result: Box<Result<crate::session_move::MoveOutcome, crate::session_move::MoveFailure>>,
+    },
     ScheduleEvent(canter_protocol::ScheduleEvent),
     Doctor(Result<canter_protocol::DoctorResponse, String>),
     /// `/lsp`: the servers, or `None` when the server has no `lsp` feature.
@@ -2192,6 +2232,71 @@ impl<C: Connector> Chat<C> {
         }
     }
 
+    fn start_move<B: Backend>(
+        &self,
+        ui: &mut Ui<B>,
+        target: String,
+        model: Option<String>,
+        stop_background: bool,
+    ) {
+        if ui.app().snapshot().parent.is_some() {
+            ui.app_mut()
+                .warning("Move the parent session instead of a sub-agent.");
+            return;
+        }
+        let session_id = self.session.clone();
+        let source = self.client.clone();
+        let connector = self.connector.clone();
+        let sender = self.sender.clone();
+        ui.app_mut()
+            .set_move_status(Some(format!("Connecting to {target}…")));
+        tokio::spawn(async move {
+            let connected = match connector.connect_target(&target).await {
+                Ok(connected) => connected,
+                Err(error) => {
+                    let _ = sender.send(Message::MoveFinished {
+                        target,
+                        model,
+                        stop_background,
+                        result: Box::new(Err(crate::session_move::MoveFailure {
+                            step: crate::session_move::MoveStep::Connect,
+                            message: error.to_string(),
+                            reason: None,
+                            available_models: Vec::new(),
+                            background_commands: Vec::new(),
+                            reclaimed: false,
+                        })),
+                    });
+                    return;
+                }
+            };
+            let (target_client, source_name, target_name) = connected;
+            let request = crate::session_move::MoveRequest {
+                session_id,
+                source_name,
+                target_name: target_name.clone(),
+                model_override: model.clone(),
+                stop_background_commands: stop_background,
+            };
+            let progress_sender = sender.clone();
+            let result = crate::session_move::move_session(
+                &source,
+                &target_client,
+                request,
+                move |progress| {
+                    let _ = progress_sender.send(Message::MoveProgress(progress.to_string()));
+                },
+            )
+            .await;
+            let _ = sender.send(Message::MoveFinished {
+                target: target_name,
+                model,
+                stop_background,
+                result: Box::new(result),
+            });
+        });
+    }
+
     /// `/resume`: the session list in the screen's place; the session picked
     /// is shown instead of the one before, which stays open on the server.
     /// Esc goes back to the session on screen. Returns where the picked
@@ -2277,6 +2382,15 @@ impl<C: Connector> Chat<C> {
         let update = SessionUpdateParams::default();
         match resume(&self.client, id, &self.env, &update, restricted).await {
             Ok(snapshot) => self.show(ui, snapshot, failed).await,
+            Err(RunError::Client(error)) if error.is_session_moved() => {
+                match self.client.read_session(id).await {
+                    Ok(read) => self.show(ui, read.session, failed).await,
+                    Err(read_error) => {
+                        ui.app_mut().warning(&format!("{failed}: {read_error}"));
+                        None
+                    }
+                }
+            }
             Err(error) => {
                 ui.app_mut().warning(&format!("{failed}: {error}"));
                 None
@@ -2499,6 +2613,59 @@ impl<C: Connector> Chat<C> {
             Message::SendFailed { error, draft } => app.text_send_failed(&error, draft),
             Message::NameFailed(error) => {
                 app.warning(&format!("Could not name the session: {error}"))
+            }
+            Message::MoveProgress(text) => app.set_move_status(Some(text)),
+            Message::MoveFinished {
+                target,
+                model,
+                stop_background,
+                result,
+            } => {
+                app.set_move_status(None);
+                match *result {
+                    Ok(outcome) => {
+                        let cmd = crate::session_move::continue_command(
+                            &outcome.session_id,
+                            &outcome.target_name,
+                        );
+                        let verb = if outcome.move_back {
+                            "Moved session back to"
+                        } else {
+                            "Moved session to"
+                        };
+                        app.information(&format!(
+                            "{verb} {}. Continue with: {cmd}",
+                            outcome.target_name
+                        ));
+                        for warning in outcome.warnings {
+                            app.warning(&warning);
+                        }
+                    }
+                    Err(failure) => {
+                        if failure.reason == Some(canter_protocol::MoveReason::ModelUnavailable)
+                            && !failure.available_models.is_empty()
+                        {
+                            app.choose_move_model(
+                                target,
+                                stop_background,
+                                failure.message,
+                                failure.available_models,
+                            );
+                        } else if failure.reason
+                            == Some(canter_protocol::MoveReason::BackgroundCommands)
+                            && !failure.background_commands.is_empty()
+                            && !stop_background
+                        {
+                            app.choose_move_stop_background(
+                                target,
+                                model,
+                                failure.background_commands,
+                            );
+                        } else {
+                            app.warning(&failure.to_string());
+                        }
+                    }
+                }
             }
             Message::Warning(message) => app.warning(&message),
             Message::Information(message) => app.information(&message),
@@ -3085,6 +3252,7 @@ impl<C: Connector> Chat<C> {
             | Action::Rewind(_)
             | Action::NewSession
             | Action::ForkSession
+            | Action::MoveSession { .. }
             | Action::PickSession
             | Action::ReturnFromHandoff(_)
             | Action::PickModel

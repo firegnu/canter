@@ -412,7 +412,10 @@ impl Picker {
             Span::raw("   ")
         }];
         spans.push(Span::raw(format!("{}  ", format_time(session.updated_at))));
-        spans.push(Span::raw(pad(status_label(session.status), STATUS_COLUMNS)));
+        spans.push(Span::raw(pad(
+            &session_status_label(session),
+            STATUS_COLUMNS,
+        )));
         if self.all && self.kind != canter_protocol::SessionKind::Chat {
             let directory = shorten_home(&sanitize(&session.cwd), self.home.as_deref());
             let directory = fit_path(&directory, DIRECTORY_COLUMNS - 2);
@@ -467,6 +470,22 @@ impl PickerView {
     }
 }
 
+fn session_status_label(session: &SessionSummary) -> String {
+    if let Some(move_info) = &session.move_state {
+        match move_info.state {
+            canter_protocol::SessionMoveState::Moving => return "Moving".into(),
+            canter_protocol::SessionMoveState::MovedOut => {
+                return match move_info.target.as_deref() {
+                    Some(target) => format!("Moved to {target}"),
+                    None => "Moved out".into(),
+                };
+            }
+            canter_protocol::SessionMoveState::Unknown => {}
+        }
+    }
+    status_label(session.status).into()
+}
+
 fn status_label(status: SessionStatus) -> &'static str {
     match status {
         SessionStatus::Idle => "Idle",
@@ -506,6 +525,8 @@ mod tests {
                 agent_status: None,
                 parent: None,
                 schedule: None,
+                move_state: None,
+                moved_from: None,
                 id: "s1".into(),
                 cwd: "/work".into(),
                 name: Some("Original session".into()),
@@ -549,6 +570,8 @@ mod tests {
                 agent_status: None,
                 parent: None,
                 schedule: None,
+                move_state: None,
+                moved_from: None,
                 id: "s1".into(),
                 cwd: "/project".into(),
                 name: Some("my session".into()),
@@ -614,6 +637,8 @@ mod tests {
             agent_status: None,
             parent: None,
             schedule: None,
+            move_state: None,
+            moved_from: None,
             id: id.into(),
             cwd: cwd.into(),
             name: Some(format!("session {id}")),
@@ -664,6 +689,8 @@ mod remote_tests {
                 agent_status: None,
                 parent: None,
                 schedule: None,
+                move_state: None,
+                moved_from: None,
                 status: SessionStatus::Idle,
             })
             .to_vec();

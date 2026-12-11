@@ -73,6 +73,40 @@ impl ClientError {
         matches!(self, Self::Server { code: ErrorCode::InvalidRequest, message, .. }
             if message == "model is not in the configured model list")
     }
+
+    /// Whether the server rejected an action because the session moved to another server.
+    pub fn is_session_moved(&self) -> bool {
+        matches!(self, Self::Server { code: ErrorCode::Conflict, message, .. }
+            if message.starts_with("This session was moved to "))
+    }
+}
+
+/// Structured error returned by session move endpoints.
+#[derive(Debug, thiserror::Error)]
+pub enum MoveApiError {
+    #[error("request failed: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("{message}")]
+    Server {
+        status: StatusCode,
+        code: ErrorCode,
+        message: String,
+        reason: Option<canter_protocol::MoveReason>,
+        available_models: Vec<String>,
+        background_commands: Vec<canter_protocol::BackgroundCommand>,
+    },
+    #[error("unexpected response: {0}")]
+    Protocol(String),
+}
+
+impl MoveApiError {
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Http(_) => true,
+            Self::Server { status, .. } => status.is_server_error(),
+            Self::Protocol(_) => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +192,146 @@ impl Client {
                 }
             }));
         url
+    }
+
+    pub async fn move_check(
+        &self,
+        session: &str,
+    ) -> Result<canter_protocol::SessionMoveCheckResponse, MoveApiError> {
+        decode_move(
+            self.http
+                .get(self.url(routes::SESSION_MOVE_CHECK, &[session]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_prepare(
+        &self,
+        session: &str,
+        params: &canter_protocol::SessionMovePrepareParams,
+    ) -> Result<canter_protocol::SessionMovePrepareResponse, MoveApiError> {
+        decode_move(
+            self.upload_http
+                .post(self.url(routes::SESSION_MOVE_PREPARE, &[session]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_bundle_stream(
+        &self,
+        session: &str,
+        move_id: &str,
+    ) -> Result<reqwest::Response, MoveApiError> {
+        let response = self
+            .upload_http
+            .get(self.url(routes::SESSION_MOVE_BUNDLE, &[session, move_id]))
+            .send()
+            .await?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.bytes().await?;
+            return Err(move_server_error(status, &body));
+        }
+        Ok(response)
+    }
+
+    pub async fn move_import_stream(
+        &self,
+        model: Option<&str>,
+        content_length: u64,
+        body: reqwest::Body,
+    ) -> Result<canter_protocol::SessionMoveImportResponse, MoveApiError> {
+        let mut endpoint = self.url(routes::SESSION_MOVE_IMPORT, &[]);
+        if let Some(model) = model {
+            endpoint.query_pairs_mut().append_pair("model", model);
+        }
+        let response = self
+            .upload_http
+            .post(endpoint)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .header(reqwest::header::CONTENT_LENGTH, content_length)
+            .body(body)
+            .send()
+            .await?;
+        decode_move(response).await
+    }
+
+    pub async fn move_confirm(
+        &self,
+        session: &str,
+        params: &canter_protocol::SessionMoveConfirmParams,
+    ) -> Result<canter_protocol::SessionMoveConfirmResponse, MoveApiError> {
+        decode_move(
+            self.http
+                .post(self.url(routes::SESSION_MOVE_CONFIRM, &[session]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_activate(
+        &self,
+        session: &str,
+        params: &canter_protocol::SessionMoveActivateParams,
+    ) -> Result<canter_protocol::SessionMoveActivateResponse, MoveApiError> {
+        decode_move(
+            self.upload_http
+                .post(self.url(routes::SESSION_MOVE_ACTIVATE, &[session]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_cancel(
+        &self,
+        session: &str,
+        params: &canter_protocol::SessionMoveCancelParams,
+    ) -> Result<canter_protocol::SessionMoveCancelResponse, MoveApiError> {
+        decode_move(
+            self.http
+                .post(self.url(routes::SESSION_MOVE_CANCEL, &[session]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_import_cancel(
+        &self,
+        import_id: &str,
+    ) -> Result<canter_protocol::SessionMoveCancelResponse, MoveApiError> {
+        decode_move(
+            self.http
+                .post(self.url(routes::SESSION_MOVE_IMPORT_CANCEL, &[import_id]))
+                .send()
+                .await?,
+        )
+        .await
+    }
+
+    pub async fn move_reclaim(
+        &self,
+        session: &str,
+        params: &canter_protocol::SessionMoveReclaimParams,
+    ) -> Result<canter_protocol::SessionMoveReclaimResponse, MoveApiError> {
+        decode_move(
+            self.http
+                .post(self.url(routes::SESSION_MOVE_RECLAIM, &[session]))
+                .json(params)
+                .send()
+                .await?,
+        )
+        .await
     }
 
     pub async fn memories(
@@ -1659,6 +1833,50 @@ async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, C
     }
     serde_json::from_slice(&body)
         .map_err(|error| ClientError::Protocol(format!("bad response body: {error}")))
+}
+
+async fn decode_move<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, MoveApiError> {
+    let status = response.status();
+    let body = response.bytes().await?;
+    if !status.is_success() {
+        return Err(move_server_error(status, &body));
+    }
+    serde_json::from_slice(&body)
+        .map_err(|error| MoveApiError::Protocol(format!("bad response body: {error}")))
+}
+
+fn move_server_error(status: StatusCode, body: &[u8]) -> MoveApiError {
+    if let Ok(error) = serde_json::from_slice::<canter_protocol::SessionMoveError>(body) {
+        return MoveApiError::Server {
+            status,
+            code: error.code,
+            message: error.message,
+            reason: error.reason,
+            available_models: error.available_models,
+            background_commands: error.background_commands,
+        };
+    }
+    if let Ok(error) = serde_json::from_slice::<ErrorResponse>(body) {
+        return MoveApiError::Server {
+            status,
+            code: error.code,
+            message: error.message,
+            reason: None,
+            available_models: Vec::new(),
+            background_commands: Vec::new(),
+        };
+    }
+    if status == StatusCode::UNAUTHORIZED {
+        return MoveApiError::Server {
+            status,
+            code: ErrorCode::Unauthorized,
+            message: "unauthorized".into(),
+            reason: None,
+            available_models: Vec::new(),
+            background_commands: Vec::new(),
+        };
+    }
+    MoveApiError::Protocol(format!("HTTP {status} without an error body"))
 }
 
 fn server_error(status: StatusCode, body: &[u8]) -> ClientError {

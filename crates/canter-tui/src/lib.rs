@@ -55,6 +55,7 @@ mod programs;
 #[cfg(test)]
 mod reasoning_tests;
 pub mod session_file;
+pub mod session_move;
 #[cfg(test)]
 #[path = "../tests/support/workspace.rs"]
 mod test_workspace;

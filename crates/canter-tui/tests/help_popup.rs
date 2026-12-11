@@ -12,7 +12,7 @@ const SESSION: &str = "s1";
 const NOW: i64 = 0;
 
 /// Every command, in the command list's order, with its line.
-const COMMANDS: [(&str, &str); 40] = [
+const COMMANDS: [(&str, &str); 41] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -50,6 +50,10 @@ const COMMANDS: [(&str, &str); 40] = [
     ("/memory", "View, edit, and delete memories"),
     ("/mode", "Change the permission mode"),
     ("/model", "Change the model"),
+    (
+        "/move",
+        "Move this session to another server or back to local",
+    ),
     ("/new", "Start a new session"),
     ("/permissions", "View and delete command and file rules"),
     ("/plan", "Enter or leave read-only Plan mode"),

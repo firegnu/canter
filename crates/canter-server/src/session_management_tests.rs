@@ -116,6 +116,7 @@ impl Harness {
             registry_changed: Default::default(),
             managed: Default::default(),
             schedules: Default::default(),
+            moves: Default::default(),
             #[cfg(test)]
             pauses: Default::default(),
             draining: Default::default(),

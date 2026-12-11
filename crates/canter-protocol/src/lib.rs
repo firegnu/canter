@@ -22,9 +22,11 @@ mod lsp;
 mod memory;
 mod schedule;
 mod search;
+mod session_move;
 pub use memory::*;
 pub use schedule::*;
 pub use search::*;
+pub use session_move::*;
 mod types;
 pub use lsp::*;
 

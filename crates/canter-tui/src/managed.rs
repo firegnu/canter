@@ -115,4 +115,11 @@ impl<C: Connector> Connector for Arc<Managed<C>> {
         let connected = self.connector.connect().await?;
         self.attach(connected).await.map_err(Into::into)
     }
+
+    async fn connect_target(
+        &self,
+        target: &str,
+    ) -> Result<(Client, String, String), crate::ConnectError> {
+        self.connector.connect_target(target).await
+    }
 }

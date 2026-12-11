@@ -261,6 +261,7 @@ pub(crate) async fn run(shared: Arc<Shared>, mut done: Done) {
                 state.restate_background_notices(removed).await?;
                 state.restate_goal().await?;
                 state.restate_directories().await?;
+                state.restate_move_notice().await?;
                 return Ok(event_seq);
             }
             state.cancel_requests().await?;

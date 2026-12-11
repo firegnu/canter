@@ -76,6 +76,15 @@ pub mod routes {
     pub const SESSION: &str = "/v1/sessions/{id}";
     pub const SESSION_TRASH: &str = "/v1/sessions/{id}/trash";
     pub const SESSION_FORK: &str = "/v1/sessions/{id}/fork";
+    pub const SESSION_MOVE_CHECK: &str = "/v1/sessions/{id}/move/check";
+    pub const SESSION_MOVE_PREPARE: &str = "/v1/sessions/{id}/move/prepare";
+    pub const SESSION_MOVE_BUNDLE: &str = "/v1/sessions/{id}/move/bundle/{moveId}";
+    pub const SESSION_MOVE_IMPORT: &str = "/v1/sessions/move/import";
+    pub const SESSION_MOVE_IMPORT_CANCEL: &str = "/v1/sessions/move/import/{importId}/cancel";
+    pub const SESSION_MOVE_CONFIRM: &str = "/v1/sessions/{id}/move/confirm";
+    pub const SESSION_MOVE_ACTIVATE: &str = "/v1/sessions/{id}/move/activate";
+    pub const SESSION_MOVE_CANCEL: &str = "/v1/sessions/{id}/move/cancel";
+    pub const SESSION_MOVE_RECLAIM: &str = "/v1/sessions/{id}/move/reclaim";
     pub const SESSION_AGENTS: &str = "/v1/sessions/{id}/agents";
     /// P2-179: POST, no body; returns the stopped child's `AgentSummary`.
     pub const SESSION_AGENT_STOP: &str = "/v1/sessions/{id}/agents/{agentId}/stop";
@@ -359,6 +368,10 @@ pub struct InfoLimits {
     #[schemars(with = "u64")]
     #[ts(optional, type = "number")]
     pub download_max_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    #[ts(optional, type = "number")]
+    pub move_bundle_max_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

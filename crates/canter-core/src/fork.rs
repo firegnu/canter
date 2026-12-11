@@ -129,6 +129,7 @@ impl ForkSnapshot {
                 HistoryEntry::Context { .. } => context = Some(entry),
                 HistoryEntry::FileCheckpoint { .. }
                 | HistoryEntry::FileAborted { .. }
+                | HistoryEntry::MoveBoundary
                 | HistoryEntry::Rewind { .. }
                 | HistoryEntry::Retract { .. }
                 | HistoryEntry::CompactionRequest { .. }

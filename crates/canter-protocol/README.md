@@ -1200,3 +1200,67 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 - `runChanged` 在新建记录、状态转换及显式标一条已读时推送，另含 `runId`、`scheduleId`、`status` 和 `read`。等批准进入和退出都会推送，包括批准和拒绝后继续运行。客户端可按需重新查列表取得当前记录、原因及花费。
 - `allRead` 在标全部已读时推一帧，只有类型和全局计数。
 - 空闲时约每 15 秒发送一条保活注释。没有事件 ID 或历史回放，忽略 `Last-Event-ID`。连接断开（包括消费过慢）后重新订阅，按新首帧更新计数并按需重查列表。
+
+## 会话搬到另一台机器（P2-334，`sessionMove`）
+
+源服务端和目标服务端都必须在 `GET /v1/info.features` 中包含 `sessionMove`，客户端才显示搬运入口。本版仅支持搬运 `chat` 会话；未来搬运 `code`、`work` 会话时两侧还需分别具备 `sessionMoveCode`、`sessionMoveWork`。协议版本仍为 1。
+
+`GET /v1/info.limits` 新增可选字段 `moveBundleMaxBytes`（本版为 `268435456`，即 256 MiB），表示单次搬运压缩包的最大字节数；旧服务端省略此字段。
+
+### 快照、摘要与事件
+
+`SessionSnapshot` 和 `SessionSummary` 新增两个可选字段（从未搬运过的会话省略）：
+
+- `move?: { state: "moving" | "movedOut", target?: string }`：仅在正在搬出（`moving`）或已搬走只读（`movedOut`）时出现；活跃会话省略。`target` 为确认时客户端传入的目标显示名（如 `"5090"`）。
+- `movedFrom?: string`：最近一次搬入此服务端的源显示名（如 `"Mac"`）；从未搬入过时省略。
+
+新增四个事件（未知事件沿用 `EventPayload::Unknown` 忽略）：
+
+| 事件 `type` | 是否落盘 | 载荷字段 | 含义 |
+| --- | --- | --- | --- |
+| `session.moving` | 否（`seq: 0`，瞬态） | `{ moving: bool, target?: string }` | 源端进入或退出搬运中；不推进回放游标。客户端据此把输入框变灰或恢复。 |
+| `session.movedOut` | 是 | `{ target: string }` | 源端确认已搬到 `target`，从此只读；侧栏标 `Moved to <target>`。 |
+| `session.movedIn` | 是 | `{ from: string }` | 目标端生效，清除 `move` 并写入 `movedFrom: from`。 |
+| `session.moveReclaimed` | 是 | 无 | 源端收回已搬出的会话，清除 `move`，会话恢复可续接。 |
+
+### 两步搬运流程与失败收拾
+
+两台服务端互不相连，包由客户端流式从源下载并流式上传到目标（不把整包读进内存；不做断点续传，失败整包重来）。未确认的导出包和未生效的暂存导入默认 10 分钟后自动超时清理。
+
+| 步骤 | 接口与参数 | 成功响应与状态 | 失败后客户端如何收拾 | 搬回（move-back）说明 |
+| --- | --- | --- | --- | --- |
+| 0. 预检（源 A） | `GET /v1/sessions/{id}/move/check` | 200 `{ eligible, reason?, message?, backgroundCommands? }`。只做便宜检查，不打包；状态不变。 | 若 `reason: "backgroundCommands"`，客户端可提供「全部停掉再搬」，调 `POST /v1/sessions/{id}/backgroundCommands/stop` 后重检。 | 相同（在 B 上调）。 |
+| 1. 准备（源 A） | `POST /v1/sessions/{id}/move/prepare`<br>可选 JSON `{ target? }` | 200 `{ moveId, sizeBytes, lastEventSeq, expiresAt }`。<br>A 打包完成，会话进入 `moving`（推送 `session.moving`），拒绝新输入。 | 若报 413 `tooLarge` 或其他错误，A 已自动清理临时包并恢复状态，无需再调取消。若 `sizeBytes` 超出目标 `limits.moveBundleMaxBytes`，调 `POST /v1/sessions/{id}/move/cancel` 后中止。 | 相同（在 B 上打包整个目录，含在 B 新跑的轮次）。 |
+| 2a. 流式下载（源 A） | `GET /v1/sessions/{id}/move/bundle/{moveId}` | 200 `application/octet-stream`，带准确 `Content-Length`（不叠加 HTTP gzip 压缩）。可流式直接转发给 2b。 | 中断或失败时，向 A 调 `POST /v1/sessions/{id}/move/cancel { moveId }` 解冻并删临时包；整包重试前需重新准备或趁未过期重试下载。 | 相同。 |
+| 2b. 流式导入（目标 B） | `POST /v1/sessions/move/import[?model=<模型>]`<br>请求体为 2a 原始字节，`Content-Type: application/octet-stream` | 200 `{ importId, sessionId, kind, model, moveBack, expiresAt }`。<br>B 解包并校验完成，存于暂存区（**未生效**，不进会话列表）。 | B 自动清理半截上传与暂存目录；客户端向 A 调 `POST /v1/sessions/{id}/move/cancel { moveId }` 解冻 A。若 B 回 `modelUnavailable`（附 `availableModels`），客户端让用户选好模型后带 `?model=...` 重新走准备与导入。 | A 认出同 ID 且本地处于 `movedOut`，核对本地冻结前缀（最后一条 `session.movedOut` 之前）与包前半段一致后返回 `moveBack: true`；不一致回 409 `historyDiverged`，本地非 `movedOut` 回 409 `sessionExists`。 |
+| 3. 源确认（源 A） | `POST /v1/sessions/{id}/move/confirm`<br>`{ moveId, target }` | 200 `{ eventSeq, target }`。<br>A 落盘 `session.movedOut { target }` 并关闭会话（只读），删临时包。支持同 `moveId` 幂等重试。 | 向 B 调 `POST /v1/sessions/move/import/{importId}/cancel` 删除暂存导入；再尝试向 A 调 `cancel`（若未确认则解冻）。 | 相同（B 落盘 `session.movedOut { target }` 变只读，**不自动删除**；用户要删走 `POST /v1/sessions/{id}/trash`）。 |
+| 4. 目标生效（目标 B） | `POST /v1/sessions/{id}/move/activate`<br>`{ importId, from, to? }` | 200 `{ session, eventSeq, warnings }`。<br>B 安装会话目录、上传文件与 Chat 目录，落盘 `session.movedIn { from }`、更新后 `cwd`/模型、清空旧 `additionalDirectories`（并记入 `warnings`）、写入回退分界和搬家说明，会话处于 `closed` 可立即 `resume`。支持同 `importId` 幂等重试。 | 临时网络/5xx 错误可重试 `activate`；仍失败时向 B 调 `POST /v1/sessions/move/import/{importId}/cancel`，再向 A 调 `POST /v1/sessions/{id}/move/reclaim { moveId? }`（A 落盘 `session.moveReclaimed` 恢复可续接）。 | A 先将旧目录改名备份，再换入新目录并提交 `session.movedIn`；全部成功后删备份，任一步失败自动回滚备份且保留 `importId` 供重试。事件序号从 B 结束处连续递增。 |
+
+### 同 ID 多端共存与只读约束
+
+- **同一个会话 ID 同时出现在两台服务端上是预期行为**：搬走后源端保留只读的 `movedOut` 副本，目标端拥有活跃副本（搬回后亦然）。客户端应按服务器分开缓存会话状态与事件流，不要把同 ID 视为冲突。
+- **只读拒绝**：处于 `movedOut` 的会话收到 `POST /input`、`POST /resume`、`POST /rewind`、`GET /rewind`、`POST /rewind/preview`、`POST /compact`、`POST/DELETE /goal`、`POST /goal/pause|resume`、`POST /shellCommand`、`PATCH /v1/sessions/{id}`、`POST /sandbox`、`POST /btw`、`POST /handoff`、`POST /files` 时，返回 HTTP 409、`code: "conflict"`、`reason: "sessionMoved"`，英文原话如 `This session was moved to 5090. Continue it there.`（旧客户端直接展示 `message`）。只读查看（`GET /v1/sessions/{id}`、`GET /v1/events`）、分叉（`POST /v1/sessions/{id}/fork`）与移入回收站（`POST /v1/sessions/{id}/trash`）仍允许。
+- **回退分界**：搬入后的会话对搬家前的轮次只允许回退对话、不允许回退文件（`GET /rewind` 中 `fileCount` 为 0；仅退文件返回 400；退对话+文件只退对话不改文件）。
+
+### 错误体与原因码
+
+搬运相关错误及已搬走会话的只读拒绝使用 `SessionMoveError`：`{ code, message, reason?, availableModels?, backgroundCommands? }`。
+
+| HTTP | `code` | `reason` | 条件 |
+| --- | --- | --- | --- |
+| 200（预检）/ 409 | `conflict` | `busy` | 会话正在执行轮次、有排队/插话、btw/handoff、目标待续跑，或正在搬运中 |
+| 200（预检）/ 409 | `conflict` | `pendingRequest` | 会话有未处理的批准或提问请求 |
+| 200（预检）/ 409 | `conflict` | `backgroundCommands` | 有运行中的后台命令，附 `backgroundCommands` 列表 |
+| 200（预检）/ 409 | `conflict` | `subagentsRunning` | 有运行中或等批准的子 agent |
+| 200（预检）/ 400 | `invalid_request` | `kindNotSupported` | 源端当前不支持搬运此会话种类（本版 Code、Work） |
+| 200（预检）/ 400 | `invalid_request` | `gitUnsupported` | 预留给 P2-335（不支持的 git 仓库状态） |
+| 200（预检）/ 400 | `invalid_request` | `subagentSession` | 试图直接搬运子 agent 会话（须搬父会话） |
+| 413 | `invalid_request` | `tooLarge` | 打包或上传超过 `limits.moveBundleMaxBytes`（或解压超限） |
+| 400 | `invalid_request` | `modelUnavailable` | 目标未配置该模型，附 `availableModels` 列表 |
+| 400 | `invalid_request` | `capabilityMissing` | 目标缺少包所需的搬运能力或不支持该会话种类 |
+| 400 | `invalid_request` | `invalidBundle` | 包损坏、版本不支持、校验和或事件重放校验失败、上传不完整 |
+| 408 | `invalid_request` | 省略 | 导入上传连续 60 秒未收到数据 |
+| 409 | `conflict` | `sessionMoved` | 会话已搬走（只读拒绝或重复搬出/取消已确认的搬运） |
+| 409 | `conflict` | `sessionExists` | 目标已存在同 ID 且非 `movedOut` 状态的会话 |
+| 409 | `conflict` | `historyDiverged` | 搬回时包的前半段历史与目标冻结副本不一致 |
+| 404 / 409 | `invalid_request` / `conflict` | `moveNotFound` | `moveId` 或 `importId` 不存在或已过期 |
