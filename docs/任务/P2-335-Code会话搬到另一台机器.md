@@ -1,10 +1,12 @@
 # 任务：Code 会话搬到另一台机器（第二步：代码用 git bundle 跟着走）
 
-2026-12-11，canter/main 写。派出前主控按 P2-334 合并后的实际接口再核一遍本文件。
+2026-12-11，canter/main 写；P2-334 合并后主控按实际接口核对补齐；交给 canter/dev-p2-335（Codex，gpt-6.2-astra / xhigh）。
+路由：重 / 交叉审查要 / 影响面：碰要害（路由：重（置信 1.0）、拿不准、拿不准；主控定：搬回时写用户真实工作区、两台可写的并发，算碰要害）；交叉审查交 Claude Code（review-claude，opus[1m] / xhigh）。
 类型：功能变更
 依据：rein 需求第 32 条（P3-114）评估第 ② 步，canter 主控和 rein 主控 12-11 已对齐。本件让 Code 会话能搬：没提交的改动和只在本机的提交用 git bundle 放进包里，到目标机器还原；搬回时核对原机器的工作区。Work 文件夹是 P2-336，本件不做。
 提示：围绕已确认的使用目标完成变更，优先沿用现有机制（P2-334 的包和各步、现有工作区 git 操作的进程管理和输出上限）。
-依赖：P2-334
+你是被委派的 agent：照本文件做，不要再开别的 agent。
+依赖：P2-334（已合并）
 执行：派出
 优先：高
 
@@ -17,7 +19,9 @@
 
 ## 先读
 
-- `docs/任务/P2-334-会话搬到另一台机器.md`（要做的、完成记录）和它写进 DESIGN、协议 README 的那一节。
+- `docs/任务/P2-334-会话搬到另一台机器.md`（要做的、完成记录）和 `docs/任务/P2-334-交叉审查.md`（审查意见和各轮主控判断：哪些坑已经踩过）。
+- `docs/DESIGN.md` 的「会话搬到另一台机器（P2-334…）」一节，`crates/canter-protocol/README.md` 的「会话搬到另一台机器（P2-334，`sessionMove`）」一节。
+- `crates/canter-server/src/session_move/`（`mod.rs`、`bundle.rs`）和 `crates/canter-tui/src/session_move.rs`（终端和命令行共用的搬运步骤）。
 - `crates/canter-server/src/workspace/write/`（`process.rs`、`remote.rs`）：现有 git 操作怎么起进程、限输出、不弹凭据提示。
 - `crates/canter-protocol/README.md` 的「git 分支和 worktree（P2-317）」：worktree 的现有做法。
 
@@ -37,6 +41,16 @@
 - **搬回 A**：A 的工作区（HEAD、暂存区、工作区）和搬走时一样，才还原 B 的状态，B 的新提交要能快进接上；写之前留一个备份引用（比如 `refs/canter/move-backup/<id>`），出问题能恢复。A 被动过就不覆盖，给两个选项：留在 B；搬回到 A 上旁边新建的一个 worktree。这是整件活里唯一会写用户真实工作区的地方。
 - 搬不搬由用户判断：canter 不去猜目标机器能不能编译、跑测试，也不为此拦着不让搬。
 
+## 接上 P2-334 的地方（12-11 主控按合并后的代码核对）
+
+- **现在挡着 Code 的两处**：预检和准备对 Code 回 `kindNotSupported`（`crates/canter-server/src/session_move/mod.rs` 里按 `SessionKind` 分支的地方），目标生效对 `SessionKind::Code | SessionKind::Work` 回 `capabilityMissing`（同文件 `activate` 里）。本件只放开 Code，Work 照旧拒绝。
+- **包**：在 `session_move/bundle.rs` 的分区（`Section`，现有 1–5）上加放 git bundle 和工作区状态的分区；清单 `requiredCapabilities` 写上 `sessionMoveCode`，旧目标据此回 `capabilityMissing`。要不要升包的版本号你定，写进 DESIGN。git bundle 和未跟踪文件一起算进现有的 256 MiB 上限，超了回 `tooLarge`。
+- **搬出时 A 的工作区状态要落盘**：HEAD、分支、暂存区树、工作区树、原 cwd，在准备或确认时记到会话里（不只放内存），服务端重启后搬回照样能核对。P2-334 审查的教训：只放内存的状态，过期或重启就没了。
+- **目标机器放哪**：第一次搬某个仓库到这台机器、需要用户选或确认目录时，导入或生效接口怎么让客户端知道、怎么传回选择，接口形状你定，写进 README 步骤表。
+- **搬回时 A 被动过**：会话历史前缀的核对（`historyDiverged`）P2-334 已有；本件在它之外加工作区的核对。两个选项：「留在 B」走现有的取消（A 上取消导入、B 上取消准备），「搬回到 A 旁边新建的 worktree」在生效时换一个 cwd（接口形状你定）。
+- **子会话**：Code 会话才会有子 agent，见上面「带子 agent 的会话」：确认尾部逐成员交回、逐成员接上，子会话的 cwd 等跟着改。
+- **框架已有的保证不能退**：生效与取消互斥、生效由不随请求结束的任务完成、冻结即有过期或回滚、确认失败先查 A 的状态、`tailEvents` 必填。git 操作耗时长，要放在这些保证之内做，不能在等 git 时让会话永远停在搬运中；git 命令照现有工作区 git 操作设超时、不跑钩子、不弹凭据提示。
+
 ## 要做的
 
 1. **协议**：能力名 `sessionMoveCode`；预检加 `gitUnsupported`；搬回时 A 被动过要回的原因码和两个选项怎么选（接口形状你定）；README 在 P2-334 那一节补 Code 的部分和步骤表里多出的那几列。新类型进 generated schema / TypeScript。
@@ -48,8 +62,8 @@
 
 - 用户验收：
   - 用户原话：「不能破坏现有的逻辑，尤其是 coding 的能力」，没点搬的人完全不受影响；「我回来之后可能又把远程接手的这个又转回我本机上」。
-  - 主控建议的验收场景（待用户确认）：在 `canter-test-rust` 里开写代码会话，改几处不提交、新建一个文件，`/move 5090`；在 5090 那边 agent 看到的就是这些改动，再改一轮、提交一次；`/move local` 搬回，本机工作区是 5090 最后的样子，那次提交也在。另试一次：搬走后在本机改一个文件，搬回时不覆盖、给两个选项。
-- 验证只做这些：针对这件活的测试（测试里用临时 git 仓库和本地裸仓库当远端；暂存和没暂存的改动、未跟踪文件、只在本机的提交搬过去都对；被忽略的文件不搬；目标已有克隆时用 worktree、不动那份克隆；子模块、LFS、合并中回 `gitUnsupported`；搬回时 A 没动过就还原、动过就不覆盖；备份引用在；搬出时 A 的暂存区、分支、工作区一点没变；没点搬的写代码会话和以前一样），加上改到的包各自全部测试跑一次，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`。觉得不够，在回复里说，不要自己加。
+  - 主控建议的验收场景（用户 12-11 确认）：在 `canter-test-rust` 里开写代码会话，改几处不提交、新建一个文件，`/move 5090`；在 5090 那边 agent 看到的就是这些改动，再改一轮、提交一次；`/move local` 搬回，本机工作区是 5090 最后的样子，那次提交也在。另试一次：搬走后在本机改一个文件，搬回时不覆盖、给两个选项。
+- 验证只做这些：针对这件活的测试（测试里用临时 git 仓库和本地裸仓库当远端；暂存和没暂存的改动、未跟踪文件、只在本机的提交搬过去都对；被忽略的文件不搬；目标已有克隆时用 worktree、不动那份克隆；子模块、LFS、合并中回 `gitUnsupported`；搬回时 A 没动过就还原、动过就不覆盖；备份引用在；搬出时 A 的暂存区、分支、工作区一点没变；A 的服务端重启后搬回照样能核对工作区；带子 agent 的 Code 会话往返后能接着用、搬回不报 `historyDiverged`；没点搬的写代码会话和以前一样），加上改到的包各自全部测试跑一次，`cargo clippy --all-targets -- -D warnings`、`cargo fmt --check`、`git diff --check`。觉得不够，在回复里说，不要自己加。
 
 ## 不要做
 
