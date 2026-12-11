@@ -174,8 +174,7 @@ impl Session {
             && !readiness.busy
             && readiness.background_commands.is_empty()
             && !readiness.subagent_running
-            && (allow_subagent
-                || (readiness.parent.is_none() && readiness.kind != SessionKind::Work));
+            && (allow_subagent || readiness.parent.is_none());
         if !eligible {
             return Err(readiness);
         }

@@ -30,7 +30,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .trim_end_matches('\n')
         .into()
 }
-async fn server() -> MoveServer {
+pub(super) async fn server() -> MoveServer {
     MoveServer::start(
         vec!["fake".into()],
         Duration::from_secs(600),
@@ -38,7 +38,7 @@ async fn server() -> MoveServer {
     )
     .await
 }
-async fn post(s: &MoveServer, endpoint: &str, body: Value) -> Value {
+pub(super) async fn post(s: &MoveServer, endpoint: &str, body: Value) -> Value {
     let r = s
         .client
         .post(format!("http://localhost/v1/sessions/{endpoint}"))
@@ -51,7 +51,7 @@ async fn post(s: &MoveServer, endpoint: &str, body: Value) -> Value {
     assert!(status.is_success(), "{endpoint}: {v}");
     v
 }
-async fn stage(a: &MoveServer, b: &MoveServer, id: &str) -> (Value, Value) {
+pub(super) async fn stage(a: &MoveServer, b: &MoveServer, id: &str) -> (Value, Value) {
     // Finishing a child can wake its parent just after preflight. Wait until the
     // atomic idle check in prepare actually freezes the whole family.
     let prep = tokio::time::timeout(Duration::from_secs(10), async {
@@ -103,7 +103,13 @@ async fn stage(a: &MoveServer, b: &MoveServer, id: &str) -> (Value, Value) {
     assert!(status.is_success(), "{import}");
     (prep, import)
 }
-async fn activate(a: &MoveServer, b: &MoveServer, id: &str, prep: &Value, import: &Value) -> Value {
+pub(super) async fn activate(
+    a: &MoveServer,
+    b: &MoveServer,
+    id: &str,
+    prep: &Value,
+    import: &Value,
+) -> Value {
     let confirm = post(
         a,
         &format!("{id}/move/confirm"),

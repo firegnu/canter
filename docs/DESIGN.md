@@ -868,10 +868,10 @@ canter 仓库里加 `eval/`（`canter-eval`），评测 canter 自己在长程�
 
 ## 会话搬到另一台机器（P2-334，第一步：框架、Chat、终端 `/move`）
 
-为支持把正在进行的会话从本机（如 Mac）搬到常驻远程机器（如 5090）接着跑、回来再原路搬回原会话，协议新增能力名 `sessionMove`（`/v1/info.features`），协议版本保持 1。本件落地搬会话框架、Chat 会话搬运、终端 `/move` 与命令行 `canter move`；Code 的 git bundle 部分（P2-335，`sessionMoveCode`）和 Work 文件夹打包（P2-336，`sessionMoveWork`）后续在此框架上扩展，本件对 Code 和 Work 会话返回 `kindNotSupported`（目标端返回 `capabilityMissing`）。
+为支持把正在进行的会话从本机（如 Mac）搬到常驻远程机器（如 5090）接着跑、回来再原路搬回原会话，协议新增能力名 `sessionMove`（`/v1/info.features`），协议版本保持 1。本件落地搬会话框架、Chat 会话搬运、终端 `/move` 与命令行 `canter move`；Code 的 git bundle（P2-335，`sessionMoveCode`）和 Work 文件夹（P2-336，`sessionMoveWork`）沿用此框架。目标端缺少包声明的能力时返回 `capabilityMissing`。
 
 - **整体搬目录、ID 不变，客户端中转**：两台服务端互不相连，包由客户端流式从源下载、流式上传到目标（不把整包读进内存、不做断点续传，失败整包重来）。会话整个存储目录（事件日志、模型历史、私有遥测、图片与预处理图、检查点）及子 agent 子会话、上传文件（`uploads/<id>`）、Chat 目录（`chats/<id>`）原样打包，ID 不变，搬回时接回同一个会话且事件序号严格连续。全局记忆、命令/文件放行规则、文件夹信任、钩子、MCP 和技能每台各保留一份，不随包搬运。
-- **包格式与版本**：HTTP 响应体为 `application/octet-stream`，外层使用 gzip 压缩流（`GET /v1/sessions/{id}/move/bundle/{moveId}` 挂在 `CompressionLayer` 外以保留准确 `Content-Length`）。解压后的二进制格式为：8 字节魔数 `CNTRMOV\0` → 4 字节小端版本号 `1` → 4 字节小端长度 + UTF-8 JSON 清单（`formatVersion`、`sessionId`、`kind`、`lastEventSeq`、`model`、`childIds`、`requiredCapabilities`，上限 4 MiB）→ 若干文件条目（`tag=1`、分区号 `1=Session / 2=ChildSession / 3=Uploads / 4=ChildUploads / 5=ChatDir`、2 字节路径长度 + 严格校验的相对 UTF-8 路径、4 字节模式、8 字节内容长度 + 字节流，跳过符号链接与隐藏临时文件）→ 结束标记 `tag=0` → 32 字节 SHA-256 校验和（覆盖从魔数到结束标记的全部未压缩字节）。
+- **包格式与版本**：HTTP 响应体为 `application/octet-stream`，外层使用 gzip 压缩流（`GET /v1/sessions/{id}/move/bundle/{moveId}` 挂在 `CompressionLayer` 外以保留准确 `Content-Length`）。解压后的二进制格式为：8 字节魔数 `CNTRMOV\0` → 4 字节小端版本号 `1` → 4 字节小端长度 + UTF-8 JSON 清单（`formatVersion`、`sessionId`、`kind`、`lastEventSeq`、`model`、`childIds`、`requiredCapabilities`，上限 4 MiB）→ 若干文件条目（`tag=1`、分区号 `1=Session / 2=ChildSession / 3=Uploads / 4=ChildUploads / 5=ChatDir / 6=Git / 7=Work`、2 字节路径长度 + 严格校验的相对 UTF-8 路径、4 字节模式、8 字节内容长度 + 字节流，跳过符号链接与隐藏临时文件）→ 结束标记 `tag=0` → 32 字节 SHA-256 校验和（覆盖从魔数到结束标记的全部未压缩字节）。
 - **大小上限与超时清理**：单包压缩上限为 **256 MiB**（268,435,456 字节），在 `/v1/info.limits.moveBundleMaxBytes` 公布；解压上限 1 GiB、最多 10,000 个条目；上传流连续 60 秒无数据超时（HTTP 408）。未确认的临时导出包和未生效的暂存导入默认 **10 分钟** 自动过期，后台定时清理并恢复源会话的非搬运状态；服务端启动时清理 `<CANTER_HOME>/move-staging/` 残留。
 - **两步确认顺序与失败收拾**：
   1. 预检 `GET /v1/sessions/{id}/move/check`（便宜检查，不打包）：拒绝不空闲（`busy`）、有待批准/提问（`pendingRequest`）、有后台命令在跑（`backgroundCommands`，附列表）、子 agent 在跑（`subagentsRunning`）、暂不支持的种类（`kindNotSupported`）、已搬走（`sessionMoved`）或子会话（`subagentSession`）。
@@ -894,3 +894,11 @@ Code 的两端还须支持 `sessionMoveCode`。沿用版本 1 和 256 MiB 总上
 目标的受管根目录默认为 `~/canter-moved`，可用服务端 `session_env.CANTER_MOVED_DIR` 配置绝对路径。首次导入展示目标目录，由客户端取得用户确认。目标从已知 Code 会话发现同远端仓库，或由客户端用 `--clone <目标克隆目录>` 指定已有克隆，从中创建独立 worktree，首次缺少仓库时使用目标凭据克隆。搬出不会 push。非 Git 目录、子模块、LFS、合并或变基中的仓库在预检返回 `gitUnsupported`。
 
 源端在本地会话目录持久保存搬出时的原 cwd、仓库路径、分支、HEAD 和两棵树。搬回时对照本机记录，生效前重新核对，且传回的 HEAD 须能快进。写入前备份完整旧状态到 `refs/canter/move-backup/`。备份引用指向工作树提交，其父提交记录暂存树，再上一级是原 HEAD。工作区已有改动时由用户决定留在源端，或在目标的受管目录另建 worktree。没有发起搬运的会话继续走原来的轮次流程。
+
+## Work 会话搬运（P2-336，sessionMoveWork）
+
+Work 复用同一套确认、取消和收回流程。包带整个工作目录，包括隐藏文件和空目录，目标首次放在同一个受管根目录（默认 `~/canter-moved`），用户确认绝对路径后才创建。遇到符号链接、特殊文件、无法读取的项或无法表示的文件名，准备失败并指出路径。遍历逐层打开目录，禁止跟随符号链接。工作目录包含服务端自己的搬运暂存区时也会拒绝，以免把正在生成的包再打进去。普通文件保留权限位和修改时间，新目录以 0700 创建。文件夹与会话记录共用 256 MiB 压缩、1 GiB 解压和 10,000 项的上限。
+
+搬走时把相对路径、文件大小、修改时间、权限和 SHA-256 清单同步写入源端会话的私有出发记录。目标生效时记录导入基线。搬回时源端从基线计算新增、改动和删除，目标重新扫描自己的原目录。目标在搬走后改动的路径（含单边新增或删除）逐项给用户选保留本地或使用传入版本。未冲突的传入改动直接应用。生效前再次核对用户看到的状态，发生新冲突或已选版本发生变化就返回 `workspaceChanged`，走现有的取消、收回和重新选择流程。清单专用于搬运，与每轮文件变更记录无关。
+
+搬回导入时，可选的 `workConflictDetails` 按冲突路径给出目标 A 和源 B 各自的变化。客户端明确说明选择 B 会恢复搬走前的版本、删除 A 上的新增项，还是采用 B 上的改动，也可一次保留当前及后续冲突路径在 A 上的状态。若保留 A 的文件或删除会挡住 B 的子项，或保留 A 的子项需要把 B 的文件换成目录，服务端在写盘前返回 `invalid_decision`，指出两条路径供用户重选。

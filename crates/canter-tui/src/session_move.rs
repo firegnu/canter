@@ -6,6 +6,7 @@ use axum::body::Bytes;
 use canter_protocol::{
     BackgroundCommand, MoveReason, SessionMoveActivateParams, SessionMoveCancelParams,
     SessionMoveConfirmParams, SessionMovePrepareParams, SessionMoveReclaimParams, SessionSnapshot,
+    WorkConflictChoice, WorkConflictDetail, WorkIncomingChange, WorkLocalChange,
 };
 use futures_util::StreamExt;
 use std::{
@@ -204,6 +205,119 @@ where
     C: FnMut(String, bool) -> R,
     R: Future<Output = bool>,
 {
+    move_session_with_prompt(source, target, request, on_progress, move |path, prompt| {
+        let answer = (!matches!(prompt, MovePrompt::WorkConflict(_)))
+            .then(|| choose(path, prompt == MovePrompt::NewWorktree));
+        async move {
+            match answer {
+                Some(answer) => Some(answer.await),
+                None => None,
+            }
+        }
+    })
+    .await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MovePrompt {
+    Directory,
+    NewWorktree,
+    WorkConflict(WorkConflictPrompt),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WorkConflictPrompt {
+    pub title: &'static str,
+    pub keep: &'static str,
+    pub apply: &'static str,
+}
+
+impl WorkConflictPrompt {
+    fn new(detail: Option<&WorkConflictDetail>) -> Self {
+        use WorkIncomingChange as Source;
+        use WorkLocalChange as Target;
+        let Some(detail) = detail else {
+            return Self {
+                title: "Target changed · Source changes unknown",
+                keep: "Keep the target state",
+                apply: "Match the source (may overwrite or delete this path)",
+            };
+        };
+        let (title, apply) = match (detail.local, detail.incoming) {
+            (Target::Added, Source::Unchanged) => {
+                ("Added on the target only", "Delete the target-only path")
+            }
+            (Target::Modified, Source::Unchanged) => (
+                "Changed on the target only",
+                "Discard target edits and restore the pre-move version",
+            ),
+            (Target::Deleted, Source::Unchanged) => {
+                ("Deleted on the target only", "Restore the pre-move version")
+            }
+            (Target::Added, Source::Modified) => (
+                "Added on the target · Source copy changed",
+                "Replace with the source copy",
+            ),
+            (Target::Modified, Source::Modified) => (
+                "Modified on both machines",
+                "Replace with the changed source version",
+            ),
+            (Target::Deleted, Source::Modified) => (
+                "Deleted on the target · Source copy changed",
+                "Restore the changed source version",
+            ),
+            (Target::Added, Source::Deleted) => (
+                "Added on the target · Deleted on the source",
+                "Delete the target addition",
+            ),
+            (Target::Modified, Source::Deleted) => (
+                "Modified on the target · Deleted on the source",
+                "Delete the modified target path",
+            ),
+            (Target::Deleted, Source::Deleted) => {
+                ("Deleted on both machines", "Apply the source deletion")
+            }
+        };
+        let keep = if detail.local == Target::Deleted {
+            "Keep the path deleted"
+        } else {
+            "Keep the target version"
+        };
+        Self { title, keep, apply }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveDecision {
+    Cancel,
+    Keep,
+    Apply,
+    KeepRemaining,
+}
+
+impl From<Option<bool>> for MoveDecision {
+    fn from(answer: Option<bool>) -> Self {
+        match answer {
+            Some(true) => Self::Apply,
+            Some(false) => Self::Keep,
+            None => Self::Cancel,
+        }
+    }
+}
+
+pub async fn move_session_with_prompt<F, C, R>(
+    source: &Client,
+    target: &Client,
+    request: MoveRequest,
+    on_progress: F,
+    mut choose: C,
+) -> Result<MoveOutcome, MoveFailure>
+where
+    F: FnMut(MoveProgress) + Send + 'static,
+    C: FnMut(String, MovePrompt) -> R,
+    R: Future,
+    R::Output: Into<MoveDecision>,
+{
     let progress = Arc::new(Mutex::new(on_progress));
     let mut include_git_history = false;
     let mut retried_workspace = false;
@@ -249,8 +363,9 @@ async fn move_once<F, C, R>(
 ) -> Result<MoveOutcome, MoveFailure>
 where
     F: FnMut(MoveProgress) + Send + 'static,
-    C: FnMut(String, bool) -> R,
-    R: Future<Output = bool>,
+    C: FnMut(String, MovePrompt) -> R,
+    R: Future,
+    R::Output: Into<MoveDecision>,
 {
     let report = |event: MoveProgress| {
         if let Ok(mut cb) = progress.lock() {
@@ -494,17 +609,55 @@ where
         }
     };
 
-    let new_worktree = imported.workspace_action == Some(MoveReason::WorkspaceChanged);
+    let new_worktree = imported.kind == canter_protocol::SessionKind::Code
+        && imported.workspace_action == Some(MoveReason::WorkspaceChanged);
+    let mut work_choices = std::collections::BTreeMap::new();
     let mut accepted_directory = None;
     if let Some(reason) = imported.workspace_action {
         let path = imported.workspace_path.clone().unwrap_or_default();
-        let allowed = matches!(
-            reason,
-            MoveReason::WorkspaceChanged | MoveReason::DirectoryConfirmationRequired
-        ) && !path.is_empty()
-            && tokio::time::timeout(Duration::from_secs(600), choose(path.clone(), new_worktree))
-                .await
-                .unwrap_or(false);
+        let allowed = tokio::time::timeout(Duration::from_secs(600), async {
+            if reason == MoveReason::WorkspaceChanged
+                && imported.kind == canter_protocol::SessionKind::Work
+            {
+                if imported.work_conflicts.is_empty() {
+                    return false;
+                }
+                for (index, path) in imported.work_conflicts.iter().enumerate() {
+                    let prompt = WorkConflictPrompt::new(imported.work_conflict_details.get(path));
+                    let choice = match choose(path.clone(), MovePrompt::WorkConflict(prompt))
+                        .await
+                        .into()
+                    {
+                        MoveDecision::Apply => WorkConflictChoice::UseIncoming,
+                        MoveDecision::Keep => WorkConflictChoice::KeepLocal,
+                        MoveDecision::Cancel => return false,
+                        MoveDecision::KeepRemaining => {
+                            for remaining in &imported.work_conflicts[index..] {
+                                work_choices
+                                    .insert(remaining.clone(), WorkConflictChoice::KeepLocal);
+                            }
+                            break;
+                        }
+                    };
+                    work_choices.insert(path.clone(), choice);
+                }
+                return true;
+            }
+            let prompt = if new_worktree {
+                MovePrompt::NewWorktree
+            } else if reason == MoveReason::DirectoryConfirmationRequired {
+                MovePrompt::Directory
+            } else {
+                return false;
+            };
+            if path.is_empty() || choose(path.clone(), prompt).await.into() != MoveDecision::Apply {
+                return false;
+            }
+            accepted_directory = Some(path);
+            true
+        })
+        .await
+        .unwrap_or(false);
         if !allowed {
             let cancel = target
                 .move_import_cancel(&imported.import_id, Some(&request.session_id))
@@ -525,7 +678,6 @@ where
                 "Move cancelled. Continue on the source server.",
             ));
         }
-        accepted_directory = Some(path);
     }
 
     // 5. Confirm on source (session becomes read-only `movedOut`).
@@ -591,6 +743,7 @@ where
         import_id: imported.import_id.clone(),
         accepted_directory,
         new_worktree,
+        work_choices,
         existing_clone: request.existing_clone,
         from: request.source_name.clone(),
         to: Some(request.target_name.clone()),
@@ -823,6 +976,8 @@ mod tests {
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
                         model: "m".into(),
+                        work_conflicts: vec![],
+                        work_conflict_details: Default::default(),
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })
@@ -985,6 +1140,8 @@ mod tests {
                         session_id: "s1".into(),
                         kind: SessionKind::Chat,
                         model: "m".into(),
+                        work_conflicts: vec![],
+                        work_conflict_details: Default::default(),
                         move_back: false,
                         expires_at: 9_999_999_999_999,
                     })
@@ -1044,6 +1201,7 @@ mod tests {
                 &SessionMoveActivateParams {
                     accepted_directory: None,
                     new_worktree: false,
+                    work_choices: Default::default(),
                     existing_clone: None,
                     import_id: "imp2".into(),
                     from: "local".into(),

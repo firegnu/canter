@@ -729,6 +729,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
         features: Some(vec![
             "sessionMove".into(),
             "sessionMoveCode".into(),
+            "sessionMoveWork".into(),
             "schedules".into(),
             "scheduleOnce".into(),
             "schedulesInbox".into(),

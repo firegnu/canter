@@ -1203,7 +1203,7 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 
 ## 会话搬到另一台机器（P2-334，`sessionMove`）
 
-源服务端和目标服务端都必须在 `GET /v1/info.features` 中包含 `sessionMove`，客户端才显示搬运入口。`chat` 使用基础能力，搬运 `code` 时两端还须具备 `sessionMoveCode`。本版的 `work` 会话预检返回 `kindNotSupported`。协议版本仍为 1。
+源服务端和目标服务端都必须在 `GET /v1/info.features` 中包含 `sessionMove`，客户端才显示搬运入口。`chat` 使用基础能力，搬运 `code` 时两端还须具备 `sessionMoveCode`。搬运 `work` 时两端还须具备 `sessionMoveWork`。协议版本仍为 1。
 
 `GET /v1/info.limits` 新增可选字段 `moveBundleMaxBytes`（本版为 `268435456`，即 256 MiB），表示单次搬运压缩包的最大字节数；旧服务端省略此字段。
 
@@ -1253,6 +1253,18 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 
 所有成员使用目标工作目录，保留可用模型或应用用户选定的替代模型，清空旧的附加目录并写入搬家说明及文件回退分界。CLI 和 TUI 的 `--clone <目标克隆目录>` 可指定尚未用于 canter 会话的克隆。例如 `/move 5090 --clone ~/src/project`。
 
+### Work 的附加步骤（P2-336，`sessionMoveWork`）
+
+| 步骤 | 搬到 B | 搬回 A |
+| --- | --- | --- |
+| 0. 预检 | 成功响应附 `requiredCapability: "sessionMoveWork"`。客户端核对两端能力。 | 在 B 做相同检查。 |
+| 1–2a. 准备与下载 | 包内的 Work 分区包含整个文件夹及清单。遇到符号链接、特殊文件或不可读项时停止并显示路径。文件夹与其他分区共用 256 MiB 压缩、1 GiB 解压、10,000 项限制，超过任一项回 413 `tooLarge`。 | B 用导入基线与当前文件夹比对，记录增、改、删。 |
+| 2b. 导入 | 返回 `workspacePath` 和 `workspaceAction: "directoryConfirmationRequired"`。客户端展示目标目录供确认。 | 返回 A 的原目录。A 上从搬走起有变化的相对路径列入 `workConflicts: string[]`，同时返回 `workspaceAction: "workspaceChanged"`。可选的 `workConflictDetails` 按路径说明两端的变化，见下例。无冲突时省略这三个字段。 |
+| 3. 源确认 | 用户确认目录后走原有确认流程。 | 客户端显示每个路径的变化和选项后果。用户可逐项选择，也可对当前及其余路径一次选择保留 A 的状态。选完才确认。取消时在目标取消导入、源端取消准备。 |
+| 4. 生效 | 提交 `acceptedDirectory: workspacePath` 及必填的 `tailEvents`。B 在受管根目录中创建目录并保存导入基线。 | 传 `workChoices`，例如 `{"docs/budget.xlsx":"keepLocal","obsolete.txt":"useIncoming"}`。键必须与本次冲突路径完全一致。无冲突可省略。A 又有变化或选择不全回 409 `workspaceChanged`。若选择会挤掉传入的父项或子项，写入前回 409 `invalid_decision`，消息指出两条路径。可用同一暂存导入重新提交兼容的选择。CLI 和 TUI 会取消暂存并收回源会话，用户可再搬一次重选。 |
+
+例如 `"workConflictDetails": {"draft.txt": {"local": "modified", "incoming": "unchanged"}}` 表示搬走后只有 A 改过草稿。此时选 `useIncoming` 会丢弃 A 的编辑，恢复搬走前的版本。若只有 A 新增了路径，选它会删除该路径；若只有 A 删除了路径，选它会恢复该路径。`local` 取 `added`、`modified` 或 `deleted`；`incoming` 取 `unchanged`、`modified`（B 新增或修改）或 `deleted`。旧服务端省略详情时，客户端仍按 `workConflicts` 逐项询问，提示采用源端状态可能覆盖或删除目标路径。
+
 ### 同 ID 多端共存与只读约束
 
 - **同一个会话 ID 同时出现在两台服务端上是预期行为**：搬走后源端保留只读的 `movedOut` 副本，目标端拥有活跃副本（搬回后亦然）。客户端应按服务器分开缓存会话状态与事件流，不要把同 ID 视为冲突。
@@ -1269,12 +1281,13 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | 200（预检）/ 409 | `conflict` | `pendingRequest` | 会话有未处理的批准或提问请求 |
 | 200（预检）/ 409 | `conflict` | `backgroundCommands` | 有运行中的后台命令，附 `backgroundCommands` 列表 |
 | 200（预检）/ 409 | `conflict` | `subagentsRunning` | 有运行中或等批准的子 agent |
-| 200（预检）/ 400 | `invalid_request` | `kindNotSupported` | 源端当前不支持搬运此会话种类（本版 Work） |
+| 200（预检）/ 400 | `invalid_request` | `kindNotSupported` | 源端当前不支持搬运此会话种类 |
 | 200（预检）/ 400 | `invalid_request` | `gitUnsupported` | Code 的 cwd 不是 Git 工作区，或仓库状态不支持搬运 |
 | 200（预检）/ 400 | `invalid_request` | `subagentSession` | 试图直接搬运子 agent 会话（须搬父会话） |
 | 409 | `conflict` | `gitBaseMissing` | 本机仓库缺少增量包的前置提交，完整历史重试仍受包大小上限约束 |
 | 409 | `conflict` | `workspaceChanged` / `directoryConfirmationRequired` | 生效时原工作区已改变，或尚未确认目标目录 |
-| 413 | `invalid_request` | `tooLarge` | 打包或上传超过 `limits.moveBundleMaxBytes`（或解压超限） |
+| 409 | `invalid_decision` | 省略 | Work 搬回时无法同时保留选定的父路径状态和子路径内容 |
+| 413 | `invalid_request` | `tooLarge` | 压缩包超过 `limits.moveBundleMaxBytes`、解压内容超限，或 Work 包超过 10,000 项 |
 | 400 | `invalid_request` | `modelUnavailable` | 目标未配置该模型，附 `availableModels` 列表 |
 | 400 | `invalid_request` | `capabilityMissing` | 目标缺少包所需的搬运能力或不支持该会话种类 |
 | 400 | `invalid_request` | `invalidBundle` | 包损坏、版本不支持、校验和或事件重放校验失败、上传不完整 |

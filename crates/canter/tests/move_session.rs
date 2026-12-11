@@ -628,12 +628,25 @@ async fn tui_code_move_confirms_managed_directory() {
     tui_slash_move(canter_protocol::SessionKind::Code).await;
 }
 
+#[tokio::test]
+async fn tui_work_move_and_cli_return_with_individual_choices() {
+    tui_slash_move(canter_protocol::SessionKind::Work).await;
+}
+
 async fn tui_slash_move(kind: canter_protocol::SessionKind) {
     let model = FakeModelServer::start().await;
     let local_srv = Daemon::start(&model.base_url, &["fake"]).await;
     let remote_srv = Daemon::start(&model.base_url, &["fake"]).await;
 
     let mut cwd = String::new();
+    if kind == canter_protocol::SessionKind::Work {
+        let dir = local_srv.root.path().join("work");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("draft"), "base").unwrap();
+        fs::write(dir.join("only-here"), "base").unwrap();
+        cwd = dir.display().to_string();
+        local_srv.local_client().trust_folder(&cwd).await.unwrap();
+    }
     if kind == canter_protocol::SessionKind::Code {
         let dir = local_srv.root.path().join("project");
         fs::create_dir(&dir).unwrap();
@@ -699,7 +712,7 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
         }
         tx.send(TermEvent::Key(KeyEvent::from(KeyCode::Enter)));
 
-        if kind == canter_protocol::SessionKind::Code {
+        if kind != canter_protocol::SessionKind::Chat {
             tokio::time::timeout(Duration::from_secs(10), async {
                 while !backend_text(&shared_backend.lock().unwrap())
                     .contains("Confirm target directory")
@@ -780,6 +793,69 @@ async fn tui_slash_move(kind: canter_protocol::SessionKind) {
             fs::read_to_string(remote_chat_dir.join("draft")).unwrap(),
             "in progress"
         );
+    }
+
+    if kind == canter_protocol::SessionKind::Work {
+        use std::process::Stdio;
+        use tokio::io::AsyncWriteExt;
+        let dir = local_srv.root.path().join("work");
+        assert_eq!(fs::read(remote_chat_dir.join("draft")).unwrap(), b"base");
+        for name in ["draft", "notes"] {
+            fs::write(dir.join(name), "local copy").unwrap();
+            fs::write(remote_chat_dir.join(name), "remote copy").unwrap();
+        }
+        for name in ["a-local-new", "only-here", "z-last"] {
+            fs::write(dir.join(name), "keep this local copy").unwrap();
+        }
+        canter::remotes::add(
+            &local_srv.state_dir(),
+            "5090".into(),
+            remote_srv.remote_url(),
+            remote_srv.token.as_bytes(),
+        )
+        .unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_canter"))
+            .args(["--server", "5090", "move", &session_id, "--to", "local"])
+            .env_clear()
+            .env("HOME", local_srv.home_dir())
+            .env("CANTER_HOME", local_srv.state_dir())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"k\nk\ni\na\n")
+            .await
+            .unwrap();
+        let result = child.wait_with_output().await.unwrap();
+        let prompts = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{prompts}");
+        assert!(
+            prompts.contains("target path changed: draft")
+                && prompts.contains("target path changed: notes"),
+            "{prompts}"
+        );
+        assert_eq!(fs::read(dir.join("draft")).unwrap(), b"local copy");
+        assert_eq!(fs::read(dir.join("notes")).unwrap(), b"remote copy");
+        assert!(prompts.contains("Added on the target only"), "{prompts}");
+        assert!(prompts.contains("Delete the target-only path"), "{prompts}");
+        assert!(prompts.contains("Changed on the target only"), "{prompts}");
+        assert!(
+            prompts.contains("Discard target edits and restore the pre-move version"),
+            "{prompts}"
+        );
+        assert!(prompts.contains("all remaining paths [a]"), "{prompts}");
+        assert!(
+            !prompts.contains("target path changed: z-last"),
+            "{prompts}"
+        );
+        for name in ["a-local-new", "only-here", "z-last"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"keep this local copy");
+        }
     }
 
     local_srv.stop().await;

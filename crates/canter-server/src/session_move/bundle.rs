@@ -15,7 +15,7 @@ pub(crate) const BUNDLE_FORMAT_VERSION: u32 = 1;
 pub(crate) const MAX_BUNDLE_BYTES: u64 = 256 * 1024 * 1024;
 pub(super) const MAX_UNCOMPRESSED_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10_000;
+pub(super) const MAX_ENTRIES: usize = 10_000;
 const MAX_PATH_BYTES: usize = 4096;
 const CHUNK_SIZE: usize = 64 * 1024;
 const MAGIC: &[u8; 8] = b"CNTRMOV\0";
@@ -31,6 +31,7 @@ pub(super) enum Section {
     ChildUploads = 4,
     ChatDir = 5,
     Git = 6,
+    Work = 7,
 }
 
 impl Section {
@@ -42,6 +43,7 @@ impl Section {
             4 => Some(Self::ChildUploads),
             5 => Some(Self::ChatDir),
             6 => Some(Self::Git),
+            7 => Some(Self::Work),
             _ => None,
         }
     }
@@ -54,6 +56,7 @@ impl Section {
             Self::ChildUploads => "child-uploads",
             Self::ChatDir => "chat",
             Self::Git => "git",
+            Self::Work => "work",
         }
     }
 }
@@ -81,13 +84,60 @@ pub(super) struct PackInput<'a> {
     pub uploads_dir: Option<&'a Path>,
     pub child_uploads: &'a [(String, PathBuf)],
     pub chat_dir: Option<&'a Path>,
+    pub work_cwd: Option<&'a Path>,
     pub git_dir: Option<&'a Path>,
 }
 
 #[derive(Debug)]
 pub(super) enum PackError {
     TooLarge,
+    Uncompressed,
+    Entries,
+    Work(String),
     Io,
+}
+
+impl PackError {
+    pub(super) fn into_http(self, compressed: u64, kind: SessionKind) -> super::MoveHttpError {
+        use axum::http::StatusCode;
+        use canter_protocol::{ErrorCode, MoveReason};
+        let limit = match self {
+            Self::TooLarge if kind == SessionKind::Work => format!("{compressed} compressed bytes"),
+            Self::TooLarge => format!("{compressed} bytes"),
+            Self::Entries => format!("{MAX_ENTRIES} entries"),
+            Self::Uncompressed => format!("{MAX_UNCOMPRESSED_BYTES} uncompressed bytes"),
+            Self::Work(message) => {
+                return super::MoveHttpError::new(
+                    StatusCode::BAD_REQUEST,
+                    ErrorCode::InvalidRequest,
+                    None,
+                    message,
+                );
+            }
+            Self::Io => {
+                return super::MoveHttpError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    ErrorCode::Internal,
+                    None,
+                    "Failed to pack session bundle",
+                );
+            }
+        };
+        super::MoveHttpError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            ErrorCode::InvalidRequest,
+            Some(MoveReason::TooLarge),
+            format!("Session bundle exceeds the move limit of {limit}"),
+        )
+    }
+}
+
+pub(super) fn capability(kind: SessionKind) -> Option<&'static str> {
+    match kind {
+        SessionKind::Chat => None,
+        SessionKind::Code => Some("sessionMoveCode"),
+        SessionKind::Work => Some("sessionMoveWork"),
+    }
 }
 
 impl From<io::Error> for PackError {
@@ -102,6 +152,7 @@ impl From<io::Error> for PackError {
 
 #[derive(Debug)]
 pub(super) enum UnpackError {
+    EntryLimit,
     TooLarge,
     CapabilityMissing(String),
     Invalid(String),
@@ -146,6 +197,8 @@ impl<W: Write> Write for CountingWriter<W> {
 }
 
 struct HashingWriter<W> {
+    work_entries: Option<usize>,
+    uncompressed_bytes: u64,
     inner: W,
     hasher: Context,
 }
@@ -153,6 +206,7 @@ struct HashingWriter<W> {
 impl<W: Write> Write for HashingWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let n = self.inner.write(buf)?;
+        self.uncompressed_bytes += n as u64;
         self.hasher.update(&buf[..n]);
         Ok(n)
     }
@@ -200,7 +254,7 @@ pub(super) fn pack_bundle(
     dest: &Path,
     input: &PackInput<'_>,
     max_compressed_bytes: u64,
-) -> Result<u64, PackError> {
+) -> Result<(u64, Option<tempfile::NamedTempFile>), PackError> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -214,6 +268,8 @@ pub(super) fn pack_bundle(
     let gz = GzEncoder::new(counting, Compression::fast());
     let mut writer = HashingWriter {
         inner: gz,
+        work_entries: input.work_cwd.map(|_| 0),
+        uncompressed_bytes: 0,
         hasher: Context::new(&SHA256),
     };
 
@@ -284,6 +340,16 @@ pub(super) fn pack_bundle(
         pack_flat_dir(&mut writer, Section::Git, dir, None, &mut buffer)?;
     }
 
+    let record = if let Some(cwd) = input.work_cwd {
+        // Reserve one Work section entry for state.json.
+        let remaining = MAX_ENTRIES.saturating_sub(writer.work_entries.unwrap() + 1);
+        let (files, record) =
+            super::work::prepare(cwd, input.session_dir, dest.parent().unwrap(), remaining)?;
+        pack_flat_dir(&mut writer, Section::Work, files.path(), None, &mut buffer)?;
+        Some(record)
+    } else {
+        None
+    };
     writer.write_all(&[TAG_EOF])?;
     let digest = writer.hasher.finish();
     // Write trailer digest directly to gzip stream (not hashed into itself).
@@ -292,7 +358,7 @@ pub(super) fn pack_bundle(
     let counting = gz.finish()?;
     let total_written = counting.written;
     counting.inner.sync_all()?;
-    Ok(total_written)
+    Ok((total_written, record))
 }
 
 fn is_transient_session_file(name: &str) -> bool {
@@ -300,7 +366,7 @@ fn is_transient_session_file(name: &str) -> bool {
 }
 
 fn pack_flat_dir<W: Write>(
-    writer: &mut W,
+    writer: &mut HashingWriter<W>,
     section: Section,
     dir: &Path,
     prefix: Option<&str>,
@@ -329,7 +395,7 @@ fn pack_flat_dir<W: Write>(
 }
 
 fn pack_tree<W: Write>(
-    writer: &mut W,
+    writer: &mut HashingWriter<W>,
     section: Section,
     root: &Path,
     current: &Path,
@@ -372,13 +438,29 @@ fn pack_tree<W: Write>(
 }
 
 fn write_file_entry<W: Write>(
-    writer: &mut W,
+    writer: &mut HashingWriter<W>,
     section: Section,
     rel: &str,
     path: &Path,
     meta: &fs::Metadata,
     buffer: &mut [u8],
 ) -> Result<(), PackError> {
+    if let Some(entries) = &mut writer.work_entries {
+        // Entry header (16 bytes), UTF-8 name and body, then EOF and SHA-256.
+        let overhead = 16 + rel.len() as u64 + 1 + 32;
+        if writer
+            .uncompressed_bytes
+            .saturating_add(meta.len())
+            .saturating_add(overhead)
+            > MAX_UNCOMPRESSED_BYTES
+        {
+            return Err(PackError::Uncompressed);
+        }
+        *entries += 1;
+        if *entries > MAX_ENTRIES {
+            return Err(PackError::Entries);
+        }
+    }
     let path_bytes = rel.as_bytes();
     let path_len = u16::try_from(path_bytes.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "entry path too long"))?;
@@ -475,12 +557,8 @@ pub(super) fn unpack_bundle(
             )));
         }
     }
-    if manifest.kind == SessionKind::Work
-        || (manifest.kind == SessionKind::Code
-            && !manifest
-                .required_capabilities
-                .iter()
-                .any(|c| c == "sessionMoveCode"))
+    if capability(manifest.kind)
+        .is_some_and(|cap| !manifest.required_capabilities.iter().any(|c| c == cap))
     {
         return Err(UnpackError::CapabilityMissing(format!(
             "Target server cannot import {:?} sessions yet",
@@ -497,6 +575,9 @@ pub(super) fn unpack_bundle(
             TAG_FILE => {
                 entries += 1;
                 if entries > MAX_ENTRIES {
+                    if manifest.kind == SessionKind::Work {
+                        return Err(UnpackError::EntryLimit);
+                    }
                     return Err(UnpackError::Invalid(
                         "Move bundle exceeds maximum file entry limit".into(),
                     ));
@@ -507,6 +588,9 @@ pub(super) fn unpack_bundle(
                         "Unsupported move bundle section {section_byte}"
                     ))
                 })?;
+                if section == Section::Work && manifest.kind != SessionKind::Work {
+                    return Err(UnpackError::Invalid("Unexpected Work section".into()));
+                }
                 let path_len = read_u16(&mut reader)? as usize;
                 if path_len == 0 || path_len > MAX_PATH_BYTES {
                     return Err(UnpackError::Invalid("Invalid entry path length".into()));
@@ -631,7 +715,13 @@ fn validate_entry_path(
         Section::Git if !matches!(rel, "state.json" | "workspace.bundle") => {
             return Err(UnpackError::Invalid("Unexpected Git section entry".into()));
         }
-        Section::Git | Section::Uploads | Section::ChatDir => {}
+        Section::Work
+            if !(rel == "state.json"
+                || (rel.len() == 64 && rel.bytes().all(|b| b.is_ascii_hexdigit()))) =>
+        {
+            return Err(UnpackError::Invalid("Invalid Work section entry".into()));
+        }
+        Section::Work | Section::Git | Section::Uploads | Section::ChatDir => {}
     }
     Ok(())
 }

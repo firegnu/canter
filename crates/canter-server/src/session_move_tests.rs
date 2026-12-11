@@ -875,7 +875,7 @@ async fn move_precheck_reports_all_ineligible_reasons() {
     assert!(!check.eligible);
     assert_eq!(check.reason, Some(MoveReason::GitUnsupported));
 
-    // 2. Work session (idle) -> kindNotSupported
+    // 2. Idle Work session in a regular folder is eligible
     let work = server.create_work(&work_dir).await;
     let check: SessionMoveCheckResponse = server
         .client
@@ -889,8 +889,8 @@ async fn move_precheck_reports_all_ineligible_reasons() {
         .json()
         .await
         .unwrap();
-    assert!(!check.eligible);
-    assert_eq!(check.reason, Some(MoveReason::KindNotSupported));
+    assert!(check.eligible);
+    assert_eq!(check.reason, None);
 
     // 3. Busy Chat session -> busy
     let chat = server.create_chat("allowAll").await;
@@ -3068,3 +3068,6 @@ async fn rework3_1_dropped_activate_request_keeps_cancel_conflicting_and_blocks_
 
 #[path = "session_move_code_tests.rs"]
 mod code;
+
+#[path = "session_move_work_tests.rs"]
+mod work;

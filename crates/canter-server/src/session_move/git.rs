@@ -473,33 +473,10 @@ fn record(app: &App, id: &str) -> Result<State> {
         .map_err(|_| changed())
 }
 
-fn managed(app: &App) -> Result<PathBuf> {
-    let path = app
-        .resolve_environment(None)
-        .get("CANTER_MOVED_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(&app.session_environment.home).join("canter-moved"));
-    if !path.is_absolute() {
-        return Err(unsupported("CANTER_MOVED_DIR must be an absolute path."));
-    }
-    Ok(path)
-}
-
 fn destination(app: &App, id: &str) -> Result<PathBuf> {
-    let base = managed(app)?;
-    let mut path = base.join(id);
-    for n in 1.. {
-        if fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-            return Ok(path);
-        }
-        if n == 1000 {
-            break;
-        }
-        path = base.join(format!("{id}-{n}"));
-    }
-    Err(unsupported(
-        "Could not allocate a new managed worktree directory.",
-    ))
+    let root = managed_root(app).map_err(unsupported)?;
+    available_workspace(&root, id)
+        .ok_or_else(|| unsupported("Could not allocate a new managed worktree directory."))
 }
 
 async fn matches_record(app: &App, old: &State) -> Result<Snapshot> {
@@ -827,7 +804,7 @@ async fn known_clone(
         .await
         .map_err(|_| MoveHttpError::internal())?
         .map_err(CoreError::from)?;
-    let managed_root = managed(app)?.canonicalize().ok();
+    let managed_root = managed_root(app).map_err(unsupported)?.canonicalize().ok();
     let mut seen = HashSet::new();
     for session in sessions {
         if previously_accepted
