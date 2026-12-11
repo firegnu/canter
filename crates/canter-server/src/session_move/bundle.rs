@@ -67,6 +67,8 @@ pub(super) struct BundleManifest {
     pub child_ids: Vec<String>,
     #[serde(default)]
     pub required_capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_enabled: Option<bool>,
 }
 
 pub(super) struct PackInput<'a> {

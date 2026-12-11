@@ -609,7 +609,7 @@ async fn resume_goal(
 #[derive(Debug)]
 pub(crate) struct ApiError(pub(crate) ErrorResponse, pub(crate) Option<MoveReason>);
 impl ApiError {
-    fn new(code: ErrorCode, message: &str) -> Self {
+    pub(crate) fn new(code: ErrorCode, message: &str) -> Self {
         Self(
             ErrorResponse {
                 code,
@@ -618,7 +618,7 @@ impl ApiError {
             None,
         )
     }
-    fn session_moved(target: Option<&str>) -> Self {
+    pub(crate) fn session_moved(target: Option<&str>) -> Self {
         Self(
             ErrorResponse {
                 code: ErrorCode::Conflict,
@@ -1400,6 +1400,20 @@ async fn resume(
                 ));
             }
             let kind = snapshot.kind();
+            let moved_sandbox = if !params.sandbox_disabled {
+                let store = app.store.clone();
+                let sid = id.clone();
+                let first_after_move = tokio::task::spawn_blocking(move || {
+                    session_move::is_first_resume_after_move_in(&store, &sid)
+                })
+                .await
+                .map_err(|_| ApiError::internal())?;
+                first_after_move
+                    .then_some(snapshot.settings.sandbox_enabled)
+                    .flatten()
+            } else {
+                None
+            };
             #[cfg(test)]
             app.pauses.hit(&id, "trust").await;
             let trust = app.session_trust(kind, snapshot.settings.cwd).await?;
@@ -1411,6 +1425,9 @@ async fn resume(
                 !trust.trusted || params.restricted_mode,
                 params.sandbox_disabled,
             );
+            if let Some(enabled) = moved_sandbox {
+                runtime.sandbox_override = Some(enabled);
+            }
             app.prepare_session_files(&id, kind, &mut runtime).await?;
             let (session, reasoning_warning) = Session::open_for_resume(
                 app.store.clone(),
@@ -1423,9 +1440,11 @@ async fn resume(
             #[cfg(test)]
             app.pauses.hit(&id, "configure").await;
             app.configure_session(&session, config.revision).await?;
-            session
-                .set_sandbox_disabled(params.sandbox_disabled, config.options.sandbox)
-                .await?;
+            if moved_sandbox.is_none() {
+                session
+                    .set_sandbox_disabled(params.sandbox_disabled, config.options.sandbox)
+                    .await?;
+            }
             let response = session.snapshot().await;
             if let Some(message) = reasoning_warning {
                 session.opening_warning(message).await?;

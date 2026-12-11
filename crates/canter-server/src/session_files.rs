@@ -359,9 +359,28 @@ pub(super) async fn store(
         return Err(too_large(limit));
     }
     let operation = app.session_locks.lock(id).await;
-    app.session_locked(id, operation.clone())
+    let session = app
+        .session_locked(id, operation.clone())
         .await
         .map_err(IntoResponse::into_response)?;
+    if app.moves.is_moving(id).await {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This session is currently being moved.",
+        )
+        .into_response());
+    }
+    let readiness = session.move_readiness().await;
+    if let Some(target) = readiness.moved_out_target {
+        return Err(ApiError::session_moved(target.as_deref()).into_response());
+    }
+    if readiness.moving {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "This session is currently being moved.",
+        )
+        .into_response());
+    }
     let root = app.upload_root.clone();
     let directory = root.base.join(&root.relative).join(id);
     let id = id.to_owned();

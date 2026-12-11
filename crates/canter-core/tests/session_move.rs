@@ -368,3 +368,71 @@ async fn unmoved_session_open_replay_fork_handoff_and_rewind_remain_unchanged() 
     assert_eq!(fs::read_to_string(&file).unwrap(), "v1");
     reopened.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn rework_6_try_begin_move_atomically_prevents_racing_input() {
+    let dir = tempfile::Builder::new()
+        .prefix("canter-core-move-race-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let chat_dir = dir.path().join("chat");
+    let uploads_dir = dir.path().join("uploads");
+    fs::create_dir_all(&chat_dir).unwrap();
+    fs::create_dir_all(&uploads_dir).unwrap();
+    let store = Arc::new(Store::new(dir.path().join("sessions")).unwrap());
+
+    for round in 0..10 {
+        let fake = Server::start(vec![text_reply("ok")]).await;
+        let model = Arc::new(ChatCompletions::new(&fake.base_url, ApiKey::new(KEY)).unwrap());
+        let mut runtime = runtime_for(dir.path());
+        runtime.chat_uploads = Some(uploads_dir.clone());
+        let sid = format!("s-race-{round}");
+        let (session, _) = Session::create(
+            store.clone(),
+            sid,
+            serde_json::from_value(json!({
+                "cwd": chat_dir,
+                "model": "test-model",
+                "name": null,
+                "approvalPolicy": "allowAll"
+            }))
+            .unwrap(),
+            runtime,
+            model,
+            CoreOptions::default(),
+        )
+        .await
+        .unwrap();
+
+        let s_input = session.clone();
+        let s_move = session.clone();
+        let (input_res, move_res) = tokio::join!(
+            s_input.input(
+                serde_json::from_value(json!({
+                    "input": [{"type": "text", "text": "race"}],
+                    "mode": "queue",
+                    "clientName": "test",
+                    "nonInteractive": false
+                }))
+                .unwrap()
+            ),
+            s_move.try_begin_move(Some("5090".into()), false),
+        );
+
+        // Mutual exclusion: NEVER both input accepted AND move frozen!
+        assert!(
+            !(input_res.is_ok() && move_res.is_ok()),
+            "input and try_begin_move must never both succeed"
+        );
+        if move_res.is_ok() {
+            assert!(input_res.is_err());
+            assert!(session.move_readiness().await.moving);
+            session.set_moving(false, None).await;
+        } else {
+            assert!(input_res.is_ok());
+            assert!(!session.move_readiness().await.moving);
+            idle(&session).await;
+        }
+        session.close().await.unwrap();
+    }
+}

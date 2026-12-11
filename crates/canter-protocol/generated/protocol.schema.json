@@ -10252,6 +10252,13 @@
         },
         "target": {
           "type": "string"
+        },
+        "tailEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "description": "Events committed on the source after the packed bundle (e.g. `session.movedOut` and `closed`),\nforwarded to target activation so move-back preserves already-emitted event sequence numbers."
         }
       },
       "required": [
@@ -10273,6 +10280,13 @@
             "string",
             "null"
           ]
+        },
+        "tailEvents": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Event"
+          },
+          "description": "Source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`."
         }
       },
       "required": [

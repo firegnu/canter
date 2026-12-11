@@ -1,5 +1,5 @@
 //! Moving a session between two canter servers via a client-relayed bundle.
-use crate::{BackgroundCommand, ErrorCode, SessionKind, SessionSnapshot};
+use crate::{BackgroundCommand, ErrorCode, Event, SessionKind, SessionSnapshot};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -120,6 +120,11 @@ pub struct SessionMoveConfirmResponse {
     #[ts(type = "number")]
     pub event_seq: u64,
     pub target: String,
+    /// Events committed on the source after the packed bundle (e.g. `session.movedOut` and `closed`),
+    /// forwarded to target activation so move-back preserves already-emitted event sequence numbers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub tail_events: Vec<Event>,
 }
 
 /// POST /v1/sessions/{id}/move/activate.
@@ -131,6 +136,10 @@ pub struct SessionMoveActivateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub to: Option<String>,
+    /// Source confirmation tail events returned by `confirm`, appended verbatim before `session.movedIn`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional = nullable)]
+    pub tail_events: Vec<Event>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

@@ -309,14 +309,13 @@ impl Client {
     pub async fn move_import_cancel(
         &self,
         import_id: &str,
+        session_id: Option<&str>,
     ) -> Result<canter_protocol::SessionMoveCancelResponse, MoveApiError> {
-        decode_move(
-            self.http
-                .post(self.url(routes::SESSION_MOVE_IMPORT_CANCEL, &[import_id]))
-                .send()
-                .await?,
-        )
-        .await
+        let mut endpoint = self.url(routes::SESSION_MOVE_IMPORT_CANCEL, &[import_id]);
+        if let Some(sid) = session_id {
+            endpoint.query_pairs_mut().append_pair("sessionId", sid);
+        }
+        decode_move(self.http.post(endpoint).send().await?).await
     }
 
     pub async fn move_reclaim(

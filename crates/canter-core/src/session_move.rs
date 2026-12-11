@@ -100,62 +100,96 @@ impl State {
     }
 }
 
+fn readiness_from_state(state: &State, auto_wake_limit: u32) -> MoveReadiness {
+    let snapshot = &state.journal.snapshot;
+    let moved_out_target = snapshot
+        .move_state
+        .as_ref()
+        .filter(|m| m.state == SessionMoveState::MovedOut)
+        .map(|m| m.target.clone());
+    let pending_requests = snapshot.status == SessionStatus::WaitingApproval
+        || !state.requests.is_empty()
+        || !snapshot.pending_requests.is_empty()
+        || !snapshot.agent_requests.is_empty();
+    let busy = state.active.is_some()
+        || !state.queue.is_empty()
+        || !state.steers.is_empty()
+        || state.btw.is_some()
+        || state.goal_deadline.is_some()
+        || (!state.automatic_turns_paused
+            && state.background_events.has_pending_wake(auto_wake_limit));
+    let background_commands = snapshot
+        .background_commands
+        .iter()
+        .filter(|command| command.running)
+        .cloned()
+        .collect();
+    let subagent_running = snapshot
+        .agent
+        .as_ref()
+        .is_some_and(|agent| agent.status == AgentStatus::Running);
+    MoveReadiness {
+        moving: state.moving,
+        moved_out_target,
+        pending_requests,
+        busy,
+        background_commands,
+        subagent_running,
+        kind: snapshot.kind(),
+        parent: snapshot.parent.clone(),
+    }
+}
+
+fn apply_moving_locked(state: &mut State, moving: bool, target: Option<String>) {
+    state.moving = moving;
+    let payload = EventPayload::SessionMoving { moving, target };
+    let event = Event {
+        seq: 0,
+        session_id: state.journal.snapshot.id.clone(),
+        timestamp: crate::journal::now(),
+        payload: payload.clone(),
+    };
+    let _ = apply_event_mut(&mut state.journal.snapshot, &event);
+    state.journal.ephemeral(payload);
+}
+
 impl Session {
     pub async fn move_readiness(&self) -> MoveReadiness {
         let state = self.shared.state.lock().await;
-        let snapshot = &state.journal.snapshot;
-        let moved_out_target = snapshot
-            .move_state
-            .as_ref()
-            .filter(|m| m.state == SessionMoveState::MovedOut)
-            .map(|m| m.target.clone());
-        let pending_requests = snapshot.status == SessionStatus::WaitingApproval
-            || !state.requests.is_empty()
-            || !snapshot.pending_requests.is_empty()
-            || !snapshot.agent_requests.is_empty();
-        let busy = state.active.is_some()
-            || !state.queue.is_empty()
-            || !state.steers.is_empty()
-            || state.btw.is_some()
-            || state.goal_deadline.is_some()
-            || (!state.automatic_turns_paused
-                && state
-                    .background_events
-                    .has_pending_wake(self.shared.next_options().auto_wake_limit));
-        let background_commands = snapshot
-            .background_commands
-            .iter()
-            .filter(|command| command.running)
-            .cloned()
-            .collect();
-        let subagent_running = snapshot
-            .agent
-            .as_ref()
-            .is_some_and(|agent| agent.status == AgentStatus::Running);
-        MoveReadiness {
-            moving: state.moving,
-            moved_out_target,
-            pending_requests,
-            busy,
-            background_commands,
-            subagent_running,
-            kind: snapshot.kind(),
-            parent: snapshot.parent.clone(),
+        readiness_from_state(&state, self.shared.next_options().auto_wake_limit)
+    }
+
+    /// Atomically verify idle move readiness and freeze the session under the same
+    /// Core state lock so no concurrent input can slip in between check and freeze.
+    pub async fn try_begin_move(
+        &self,
+        target: Option<String>,
+        allow_subagent: bool,
+    ) -> Result<(MoveReadiness, u64, String), MoveReadiness> {
+        let mut state = self.shared.state.lock().await;
+        let readiness = readiness_from_state(&state, self.shared.next_options().auto_wake_limit);
+        let eligible = !readiness.moving
+            && readiness.moved_out_target.is_none()
+            && !readiness.pending_requests
+            && !readiness.busy
+            && readiness.background_commands.is_empty()
+            && !readiness.subagent_running
+            && (allow_subagent
+                || (readiness.parent.is_none() && readiness.kind == SessionKind::Chat));
+        if !eligible {
+            return Err(readiness);
         }
+        apply_moving_locked(&mut state, true, target);
+        Ok((
+            readiness,
+            state.journal.snapshot.last_event_seq,
+            state.journal.snapshot.settings.model.clone(),
+        ))
     }
 
     pub async fn set_moving(&self, moving: bool, target: Option<String>) {
         let mut state = self.shared.state.lock().await;
-        state.moving = moving;
-        let payload = EventPayload::SessionMoving { moving, target };
-        let event = Event {
-            seq: 0,
-            session_id: state.journal.snapshot.id.clone(),
-            timestamp: crate::journal::now(),
-            payload: payload.clone(),
-        };
-        let _ = apply_event_mut(&mut state.journal.snapshot, &event);
-        state.journal.ephemeral(payload);
+        apply_moving_locked(&mut state, moving, target);
     }
 
     /// Hold Core's state lock while packing the session directory on disk so no

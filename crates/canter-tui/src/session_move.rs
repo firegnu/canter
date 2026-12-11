@@ -381,7 +381,9 @@ where
     let imported = match import_result {
         Ok(imported) => {
             if let Ok(Err(download_error)) = pump_result {
-                let _ = target.move_import_cancel(&imported.import_id).await;
+                let _ = target
+                    .move_import_cancel(&imported.import_id, Some(&request.session_id))
+                    .await;
                 let _ = source
                     .move_cancel(
                         &request.session_id,
@@ -422,29 +424,58 @@ where
     report(MoveProgress::Confirming {
         target: request.target_name.clone(),
     });
-    if let Err(error) = source
-        .move_confirm(
-            &request.session_id,
-            &SessionMoveConfirmParams {
-                move_id: prepared.move_id.clone(),
-                target: request.target_name.clone(),
-            },
-        )
+    let confirm_params = SessionMoveConfirmParams {
+        move_id: prepared.move_id.clone(),
+        target: request.target_name.clone(),
+    };
+    let tail_events = match source
+        .move_confirm(&request.session_id, &confirm_params)
         .await
     {
-        let _ = target.move_import_cancel(&imported.import_id).await;
-        let _ = source
-            .move_cancel(
-                &request.session_id,
-                &SessionMoveCancelParams {
-                    move_id: prepared.move_id,
-                },
-            )
-            .await;
-        return Err(MoveFailure::from_api(MoveStep::Confirm, error));
-    }
+        Ok(confirmed) => confirmed.tail_events,
+        Err(error) => {
+            // Confirm response may have been lost after A already committed `movedOut`.
+            // Inspect A's snapshot before deciding whether to activate B or cancel B's import.
+            match source.read_session(&request.session_id).await {
+                Ok(read)
+                    if matches!(
+                        read.session.move_state.as_ref().map(|m| m.state),
+                        Some(canter_protocol::SessionMoveState::MovedOut)
+                    ) =>
+                {
+                    // Already confirmed on A: try idempotent confirm once to recover tail events,
+                    // then continue straight to activation on B without cancelling B's import.
+                    source
+                        .move_confirm(&request.session_id, &confirm_params)
+                        .await
+                        .map(|confirmed| confirmed.tail_events)
+                        .unwrap_or_default()
+                }
+                Ok(_) => {
+                    // Verified not moved out on A: safe to cancel B's staged import and unfreeze A.
+                    let _ = target
+                        .move_import_cancel(&imported.import_id, Some(&request.session_id))
+                        .await;
+                    let _ = source
+                        .move_cancel(
+                            &request.session_id,
+                            &SessionMoveCancelParams {
+                                move_id: prepared.move_id,
+                            },
+                        )
+                        .await;
+                    return Err(MoveFailure::from_api(MoveStep::Confirm, error));
+                }
+                Err(_) => {
+                    // Could not verify A's state: do not delete B's staged import.
+                    return Err(MoveFailure::from_api(MoveStep::Confirm, error));
+                }
+            }
+        }
+    };
 
-    // 6. Activate on target (with one retry on transient failure; reclaim source if still failing).
+    // 6. Activate on target (with one retry on transient failure; reclaim source ONLY if
+    // target explicitly confirms its staged import was cancelled).
     report(MoveProgress::Activating {
         target: request.target_name.clone(),
     });
@@ -452,6 +483,7 @@ where
         import_id: imported.import_id.clone(),
         from: request.source_name.clone(),
         to: Some(request.target_name.clone()),
+        tail_events,
     };
     let activate_result = match target
         .move_activate(&request.session_id, &activate_params)
@@ -470,26 +502,35 @@ where
     let activated = match activate_result {
         Ok(activated) => activated,
         Err(error) => {
-            let _ = target.move_import_cancel(&imported.import_id).await;
             let mut failure = MoveFailure::from_api(MoveStep::Activate, error);
-            match source
-                .move_reclaim(
-                    &request.session_id,
-                    &SessionMoveReclaimParams {
-                        move_id: Some(prepared.move_id),
-                    },
-                )
+            match target
+                .move_import_cancel(&imported.import_id, Some(&request.session_id))
                 .await
             {
-                Ok(_) => {
-                    failure.reclaimed = true;
-                    failure
-                        .message
-                        .push_str(" The source session was reclaimed and remains available.");
-                }
-                Err(reclaim_error) => {
+                Ok(_) => match source
+                    .move_reclaim(
+                        &request.session_id,
+                        &SessionMoveReclaimParams {
+                            move_id: Some(prepared.move_id),
+                        },
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        failure.reclaimed = true;
+                        failure
+                            .message
+                            .push_str(" The source session was reclaimed and remains available.");
+                    }
+                    Err(reclaim_error) => {
+                        failure.message.push_str(&format!(
+                            " Also failed to reclaim the source session: {reclaim_error}"
+                        ));
+                    }
+                },
+                Err(cancel_error) => {
                     failure.message.push_str(&format!(
-                        " Also failed to reclaim the source session: {reclaim_error}"
+                        " Target import could not be cancelled ({cancel_error}); source session kept read-only."
                     ));
                 }
             }
@@ -504,4 +545,323 @@ where
         session: activated.session,
         warnings: activated.warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        routing::{get, post},
+    };
+    use canter_protocol::{
+        ErrorCode, InfoLimits, InfoResponse, SessionKind, SessionMove, SessionMoveActivateResponse,
+        SessionMoveCheckResponse, SessionMoveConfirmResponse, SessionMoveError,
+        SessionMoveImportResponse, SessionMovePrepareResponse, SessionMoveReclaimResponse,
+        SessionMoveState, SessionReadResponse,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    async fn spawn_fake(
+        router: Router,
+    ) -> (tempfile::TempDir, Client, tokio::task::JoinHandle<()>) {
+        let dir = tempfile::Builder::new()
+            .prefix("canter-move-client-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let sock = dir.path().join("s.sock");
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let client = Client::new(&sock).unwrap();
+        (dir, client, handle)
+    }
+
+    fn info_for(instance: &str) -> InfoResponse {
+        InfoResponse {
+            instance: Some(instance.into()),
+            home: Some("/tmp".into()),
+            limits: Some(InfoLimits {
+                upload_max_bytes: 1024,
+                download_max_bytes: Some(1024),
+                move_bundle_max_bytes: Some(1024 * 1024),
+            }),
+            features: Some(vec!["sessionMove".into()]),
+            server_version: "test".into(),
+            protocol_version: 1,
+            sessions: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn rework_1_client_does_not_reclaim_source_when_target_import_cancel_fails() {
+        let reclaim_calls = Arc::new(AtomicUsize::new(0));
+        let reclaim_calls_srv = reclaim_calls.clone();
+
+        let source_router = Router::new()
+            .route("/v1/info", get(|| async { Json(info_for("src-1")) }))
+            .route(
+                "/v1/sessions/s1/move/check",
+                get(|| async {
+                    Json(SessionMoveCheckResponse {
+                        eligible: true,
+                        reason: None,
+                        message: None,
+                        background_commands: Vec::new(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/prepare",
+                post(|| async {
+                    Json(SessionMovePrepareResponse {
+                        move_id: "m1".into(),
+                        size_bytes: 4,
+                        last_event_seq: 5,
+                        expires_at: 9_999_999_999_999,
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/bundle/m1",
+                get(|| async { ([("content-type", "application/octet-stream")], "data") }),
+            )
+            .route(
+                "/v1/sessions/s1/move/confirm",
+                post(|| async {
+                    Json(SessionMoveConfirmResponse {
+                        event_seq: 6,
+                        target: "5090".into(),
+                        tail_events: Vec::new(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/reclaim",
+                post(move || {
+                    let reclaim_calls = reclaim_calls_srv.clone();
+                    async move {
+                        reclaim_calls.fetch_add(1, Ordering::SeqCst);
+                        Json(SessionMoveReclaimResponse { event_seq: 7 })
+                    }
+                }),
+            );
+
+        // Target fails activate (e.g. response lost after activation) AND rejects import cancel
+        // with 409 Conflict because the import is already active on target!
+        let target_router = Router::new()
+            .route("/v1/info", get(|| async { Json(info_for("dst-1")) }))
+            .route(
+                "/v1/sessions/move/import",
+                post(|| async {
+                    Json(SessionMoveImportResponse {
+                        import_id: "imp1".into(),
+                        session_id: "s1".into(),
+                        kind: SessionKind::Chat,
+                        model: "m".into(),
+                        move_back: false,
+                        expires_at: 9_999_999_999_999,
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/activate",
+                post(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(SessionMoveError {
+                            code: ErrorCode::Internal,
+                            message: "response dropped".into(),
+                            reason: None,
+                            available_models: Vec::new(),
+                            background_commands: Vec::new(),
+                        }),
+                    )
+                }),
+            )
+            .route(
+                "/v1/sessions/move/import/imp1/cancel",
+                post(|| async {
+                    (
+                        StatusCode::CONFLICT,
+                        Json(SessionMoveError {
+                            code: ErrorCode::Conflict,
+                            message: "This session import has already been activated.".into(),
+                            reason: Some(MoveReason::SessionExists),
+                            available_models: Vec::new(),
+                            background_commands: Vec::new(),
+                        }),
+                    )
+                }),
+            );
+
+        let (_d1, source, h1) = spawn_fake(source_router).await;
+        let (_d2, target, h2) = spawn_fake(target_router).await;
+
+        let err = move_session(
+            &source,
+            &target,
+            MoveRequest {
+                session_id: "s1".into(),
+                source_name: "local".into(),
+                target_name: "5090".into(),
+                model_override: None,
+                stop_background_commands: false,
+            },
+            |_| {},
+        )
+        .await
+        .expect_err("move must fail when activate fails");
+
+        assert_eq!(err.step, MoveStep::Activate);
+        assert!(!err.reclaimed, "must not reclaim when B cancel failed");
+        assert_eq!(
+            reclaim_calls.load(Ordering::SeqCst),
+            0,
+            "source reclaim must never be called unless target import cancel succeeded"
+        );
+
+        h1.abort();
+        h2.abort();
+    }
+
+    #[tokio::test]
+    async fn rework_2_client_checks_source_snapshot_on_confirm_error_and_activates_if_moved_out() {
+        let import_cancel_calls = Arc::new(AtomicUsize::new(0));
+        let import_cancel_srv = import_cancel_calls.clone();
+        let activate_calls = Arc::new(AtomicUsize::new(0));
+        let activate_srv = activate_calls.clone();
+
+        // Source fails confirm HTTP response, but GET /v1/sessions/s1 shows movedOut committed!
+        let source_router = Router::new()
+            .route("/v1/info", get(|| async { Json(info_for("src-2")) }))
+            .route(
+                "/v1/sessions/s1/move/check",
+                get(|| async {
+                    Json(SessionMoveCheckResponse {
+                        eligible: true,
+                        reason: None,
+                        message: None,
+                        background_commands: Vec::new(),
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/prepare",
+                post(|| async {
+                    Json(SessionMovePrepareResponse {
+                        move_id: "m2".into(),
+                        size_bytes: 4,
+                        last_event_seq: 5,
+                        expires_at: 9_999_999_999_999,
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/bundle/m2",
+                get(|| async { ([("content-type", "application/octet-stream")], "data") }),
+            )
+            .route(
+                "/v1/sessions/s1/move/confirm",
+                post(|| async {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(SessionMoveError {
+                            code: ErrorCode::Internal,
+                            message: "confirm response lost".into(),
+                            reason: None,
+                            available_models: Vec::new(),
+                            background_commands: Vec::new(),
+                        }),
+                    )
+                }),
+            )
+            .route(
+                "/v1/sessions/s1",
+                get(|| async {
+                    let mut snap = SessionSnapshot::empty("s1");
+                    snap.move_state = Some(SessionMove {
+                        state: SessionMoveState::MovedOut,
+                        target: Some("5090".into()),
+                    });
+                    Json(SessionReadResponse {
+                        session: snap,
+                        event_seq: 6,
+                    })
+                }),
+            );
+
+        let target_router = Router::new()
+            .route("/v1/info", get(|| async { Json(info_for("dst-2")) }))
+            .route(
+                "/v1/sessions/move/import",
+                post(|| async {
+                    Json(SessionMoveImportResponse {
+                        import_id: "imp2".into(),
+                        session_id: "s1".into(),
+                        kind: SessionKind::Chat,
+                        model: "m".into(),
+                        move_back: false,
+                        expires_at: 9_999_999_999_999,
+                    })
+                }),
+            )
+            .route(
+                "/v1/sessions/move/import/imp2/cancel",
+                post(move || {
+                    let calls = import_cancel_srv.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        Json(canter_protocol::SessionMoveCancelResponse {})
+                    }
+                }),
+            )
+            .route(
+                "/v1/sessions/s1/move/activate",
+                post(move || {
+                    let calls = activate_srv.clone();
+                    async move {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        let mut snap = SessionSnapshot::empty("s1");
+                        snap.moved_from = Some("local".into());
+                        Json(SessionMoveActivateResponse {
+                            session: snap,
+                            event_seq: 7,
+                            warnings: Vec::new(),
+                        })
+                    }
+                }),
+            );
+
+        let (_d1, source, h1) = spawn_fake(source_router).await;
+        let (_d2, target, h2) = spawn_fake(target_router).await;
+
+        let outcome = move_session(
+            &source,
+            &target,
+            MoveRequest {
+                session_id: "s1".into(),
+                source_name: "local".into(),
+                target_name: "5090".into(),
+                model_override: None,
+                stop_background_commands: false,
+            },
+            |_| {},
+        )
+        .await
+        .expect("must proceed to activate when source snapshot confirms movedOut");
+
+        assert_eq!(outcome.session_id, "s1");
+        assert_eq!(
+            import_cancel_calls.load(Ordering::SeqCst),
+            0,
+            "must NOT cancel target staged import when source already committed movedOut"
+        );
+        assert_eq!(activate_calls.load(Ordering::SeqCst), 1);
+
+        h1.abort();
+        h2.abort();
+    }
 }
