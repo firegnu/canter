@@ -418,9 +418,8 @@ fn failed_command_keeps_ten_lines_in_the_default_colour() {
 
 /// A search that found nothing is not a failure: `• Ran rg …` with a grey
 /// `•` and `No matches`, no `exit 1`. Only a whole `rg` or `grep` call
-/// with exit code 1 and no output counts: another command's exit code 1, a
-/// search that printed something, and a search combined with other commands
-/// keep the red `✗` and `exit 1`.
+/// with exit code 1 and no output says so; `diff`'s exit code 1 and a search
+/// whose exit code is another command's keep the red `✗` and `exit 1`.
 #[test]
 fn a_search_that_finds_nothing_says_no_matches_in_grey() {
     let mut screen = Screen::new(40);
@@ -430,7 +429,6 @@ fn a_search_that_finds_nothing_says_no_matches_in_grey() {
     screen.command("c4", "diff a.txt b.txt", "1c1\n< a\n---\n> b\n", 1);
     screen.command("c5", "rg missing | wc -l", "", 1);
     screen.command("c6", "rg missing && echo done", "", 1);
-    screen.command("c7", "rg missing src", "src/a.rs:1:missing\n", 1);
     let conversation = screen.conversation();
 
     for title in [
@@ -446,7 +444,6 @@ fn a_search_that_finds_nothing_says_no_matches_in_grey() {
         "✗ Ran diff a.txt b.txt · ",
         "✗ Ran rg missing | wc -l · ",
         "✗ Ran rg missing && echo done · ",
-        "✗ Ran rg missing src · exit",
     ] {
         let rows = card(&conversation, title);
         assert!(rows[0].ends_with(" · exit 1 · 1.2s"), "{title:?}: {rows:?}");
@@ -468,6 +465,47 @@ fn a_search_that_finds_nothing_says_no_matches_in_grey() {
     }
     for cell in letters(&cells_of(buffer, "· No matches")[..1]) {
         assert!(cell.modifier.contains(Modifier::DIM), "the ` · ` is grey");
+    }
+}
+
+/// A command that ends in a lookup (`grep`, `ls`, `[ … ]`) with exit code 1
+/// is not a failure (P2-338): a grey `•` and a grey `exit 1`, its output
+/// folded like a finished command's. What came before may have found
+/// something, so it doesn't say `No matches`. A failure that may be another
+/// command's, and other exit codes, stay red.
+#[test]
+fn a_command_that_ends_in_a_lookup_that_missed_is_not_red() {
+    let mut screen = Screen::new(60);
+    let grey = [
+        "ls a | grep -E \"x|y\"; ls b | grep x",
+        "which pi; ls -d ~/.pi ~/.roam 2>/dev/null",
+        "[ -f x ] && cat x",
+    ];
+    let red = ["python3 a.py && ls out", "diff a b"];
+    for (i, command) in grey.iter().chain(&red).enumerate() {
+        screen.command(&format!("c{i}"), command, &numbered(20, "found"), 1);
+    }
+    screen.command("c9", "ls missing", "no such file\n", 2);
+    let conversation = screen.conversation();
+
+    for command in grey {
+        let rows = card(&conversation, &format!("• Ran {command} · "));
+        assert!(rows[0].ends_with(" · exit 1 · 1.2s"), "{rows:?}");
+        assert!(rows[1].ends_with("found 1"), "the first lines: {rows:?}");
+    }
+    for command in red {
+        let rows = card(&conversation, &format!("✗ Ran {command} · "));
+        assert!(rows[0].ends_with(" · exit 1 · 1.2s"), "{rows:?}");
+    }
+    let rows = card(&conversation, "✗ Ran ls missing · ");
+    assert!(rows[0].ends_with(" · exit 2 · 1.2s"), "{rows:?}");
+
+    let buffer = screen.draw();
+    let row = cells_of(buffer, "• Ran [ -f x ] && cat x · exit 1");
+    assert_ne!(row[0].fg, Color::Red);
+    for cell in &row[row.len() - 6..] {
+        assert_eq!(cell.fg, Color::Reset);
+        assert!(!cell.modifier.contains(Modifier::BOLD), "not bold");
     }
 }
 

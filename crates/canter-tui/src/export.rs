@@ -305,6 +305,8 @@ impl Body {
                 }
                 if crate::cells::no_matches(command, *exit_code, aggregated_output) {
                     outcome = "No matches".into();
+                } else if crate::cells::lookup_missed(command, *exit_code) {
+                    outcome = "exit 1".into();
                 }
                 let summary = format!(
                     "{} {} · {outcome}",
@@ -1019,7 +1021,8 @@ _Failed: model unreachable_
     }
 
     /// A search that found nothing is exported as `No matches`, not as
-    /// `failed, exit 1`; another command's exit code 1 stays a failure.
+    /// `failed, exit 1`, and a command that ends in a lookup that missed as
+    /// `exit 1`; another command's exit code 1 stays a failure.
     #[test]
     fn a_search_that_finds_nothing_is_not_exported_as_failed() {
         let snapshot = snapshot(
@@ -1050,6 +1053,17 @@ _Failed: model unreachable_
                         duration_ms: None,
                         auto_review: None,
                     },
+                    Item::CommandExecution {
+                        id: "c3".into(),
+                        source: Default::default(),
+                        command: "ls a; ls b 2>/dev/null".into(),
+                        cwd: "/work/proj".into(),
+                        status: ItemStatus::Failed,
+                        aggregated_output: "a\n".into(),
+                        exit_code: Some(1),
+                        duration_ms: None,
+                        auto_review: None,
+                    },
                 ],
             )],
         );
@@ -1060,6 +1074,10 @@ _Failed: model unreachable_
         );
         assert!(
             text.contains("**Tool** · Ran `diff a b` · failed, exit 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("**Tool** · Ran `ls a; ls b 2>/dev/null` · exit 1\n"),
             "{text}"
         );
     }

@@ -52,6 +52,88 @@ pub(crate) fn emphasize(bodies: &mut [Vec<Span<'static>>], program: Style, opera
     }
 }
 
+/// What a program's exit code 1 says, for [`ends_in_lookup`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// It found nothing, or not everything.
+    Lookup,
+    /// The condition is false.
+    Test,
+    Cd,
+    /// Prints what the test before it (`[ -f x ] && cat x`) asked about.
+    Print,
+    Other,
+}
+
+/// `program`'s kind, `rest` being what follows it in the line.
+fn kind(program: &str, rest: &str) -> Kind {
+    match program.rsplit('/').next().unwrap_or(program) {
+        "rg" | "grep" | "ls" | "find" | "which" | "pgrep" | "lsof" => Kind::Lookup,
+        "command" if rest.trim_start().starts_with("-v") => Kind::Lookup,
+        "[" | "[[" | "test" => Kind::Test,
+        "cd" => Kind::Cd,
+        "cat" | "head" | "tail" | "sed" | "sort" | "echo" => Kind::Print,
+        _ => Kind::Other,
+    }
+}
+
+/// Whether `command`'s exit code 1 comes from a lookup that missed (P2-338):
+/// the shell exits with the code of the last pipeline's last program, and
+/// that is one like `grep`, `ls` or `[ … ]`. In `a && b` the code may be
+/// `a`'s too, so `a` has to be a lookup, a test or `cd`. `false` when in
+/// doubt: parentheses, backquotes, `!`, `else`, `set`, `exit`.
+pub(crate) fn ends_in_lookup(command: &str) -> bool {
+    if command.contains('`') {
+        return false;
+    }
+    let mut scanner = Scanner::default();
+    // The programs of the last `&&` list, one for each pipeline.
+    let mut chain: Vec<Kind> = Vec::new();
+    // The separator before the next program; `None` within a simple command.
+    let mut separator = None;
+    for line in command.lines() {
+        let programs = scanner.line(line);
+        separator = separator.or(Some(";"));
+        let mut parts: Vec<(Range<usize>, bool)> =
+            programs.into_iter().map(|range| (range, true)).collect();
+        parts.extend(scanner.operators.drain(..).map(|range| (range, false)));
+        parts.sort_by_key(|(range, _)| range.start);
+        for (range, program) in parts {
+            let word = &line[range.clone()];
+            if !program {
+                if !word.contains(['<', '>']) {
+                    separator = Some(word);
+                }
+                continue;
+            }
+            // The program after `sudo` or `xargs` doesn't count.
+            let Some(separator) = separator.take() else {
+                continue;
+            };
+            if matches!(word, "set" | "exit" | "return") {
+                return false;
+            }
+            match separator {
+                "&&" => {}
+                "|" | "|&" => {
+                    chain.pop();
+                }
+                _ => chain.clear(),
+            }
+            chain.push(kind(word, &line[range.end..]));
+        }
+    }
+    let test = chain.contains(&Kind::Test);
+    !scanner.unclear
+        && scanner.quote.is_none()
+        && (test || chain.contains(&Kind::Lookup))
+        && chain.iter().all(|kind| match kind {
+            Kind::Lookup | Kind::Test | Kind::Cd => true,
+            Kind::Print => test,
+            Kind::Other => false,
+        })
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Expect {
     /// A program.
@@ -79,6 +161,9 @@ struct Scanner {
     heredoc_word: bool,
     /// The byte ranges of the operators in the last line read.
     operators: Vec<Range<usize>>,
+    /// Parentheses, `!` or `else` were read: whose exit code the command's
+    /// is takes a real parser.
+    unclear: bool,
 }
 
 impl Scanner {
@@ -176,12 +261,14 @@ impl Scanner {
                 }
                 '(' => {
                     chars.next();
+                    self.unclear = true;
                     if self.expect != Expect::Arguments {
                         self.expect = Expect::Program;
                     }
                 }
                 ')' => {
                     chars.next();
+                    self.unclear = true;
                     self.expect = Expect::Arguments;
                 }
                 '#' => break,
@@ -258,7 +345,10 @@ impl Scanner {
                 self.expect = Expect::Arguments;
                 false
             }
-            Expect::Program if LEADS.contains(&word) => false,
+            Expect::Program if LEADS.contains(&word) => {
+                self.unclear |= matches!(word, "!" | "else" | "elif");
+                false
+            }
             Expect::Program if OTHERS.contains(&word) => {
                 self.expect = Expect::Arguments;
                 false
@@ -417,6 +507,48 @@ mod tests {
             programs("cat > a.txt <<'EOF'\nhello world\nEOF\nls"),
             [vec!["cat"], vec![], vec![], vec!["ls"]]
         );
+    }
+
+    #[test]
+    fn exit_code_one_of_a_lookup() {
+        for command in [
+            "ls ~/a | grep -i -E \"roam|pi\"; ls -la ~/.config | grep -i \"roam|pi\"",
+            "which pi roam 2>/dev/null; ls -d ~/.pi ~/.roam 2>/dev/null",
+            "cd src && rg -n 'fn a|fn b' lib.rs",
+            "python3 - <<'EOF'\nimport os\nprint(1)\nEOF\nls -la out 2>/dev/null",
+            "[ -f a ] && sed -n '1,80p' a",
+            "for d in a b; do [ -d \"$d\" ] && echo \"$d\" && ls \"$d\" | head -20; done",
+            "ps aux | rg foo |\n  rg -v rg",
+            "ls a; \\\n  ls b",
+            "echo x; command -v rex",
+            "kill 1; /usr/bin/pgrep -fl app",
+            "rg a || ls b;",
+        ] {
+            assert!(ends_in_lookup(command), "{command}");
+        }
+        for command in [
+            "",
+            "diff a b",
+            "cd missing",
+            "python3 a.py && ls out",
+            "python3 a.py &&\nls out",
+            "rg missing | wc -l",
+            "rg missing && echo done",
+            "ls a; cat b",
+            "command rm a",
+            "find . | xargs grep x",
+            "sudo ls a",
+            "! rg foo",
+            "python3 $(ls | grep a)",
+            "python3 `ls | grep a`",
+            "(python3 a.py; ls)",
+            "if ls a; then python3 a.py; else ls b; fi",
+            "set -e; python3 a.py; ls b",
+            "[ -f a ] || exit 1; ls b",
+            "echo 'ls a; ls b",
+        ] {
+            assert!(!ends_in_lookup(command), "{command}");
+        }
     }
 
     #[test]

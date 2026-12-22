@@ -1606,6 +1606,12 @@ pub(crate) fn no_matches(command: &str, exit_code: Option<i32>, output: &str) ->
         && matches!(single_program(command).as_deref(), Some("rg" | "grep"))
 }
 
+/// Whether a command's exit code 1 only means that the lookup it ends in
+/// missed (P2-338): `ls a | grep x; ls b | grep x`, `ls a b 2>/dev/null`.
+pub(crate) fn lookup_missed(command: &str, exit_code: Option<i32>) -> bool {
+    exit_code == Some(1) && programs::ends_in_lookup(command)
+}
+
 /// The name of the one program a command runs, without its directory, when
 /// the shell would run exactly that simple command. `None` when it would do
 /// more: pipes, `&&`, `;`, redirection, substitutions, several lines.
@@ -1686,6 +1692,7 @@ fn command_card(
     let (command, source) = command;
     let dim = theme::secondary();
     let searched_nothing = no_matches(command, exit_code, output);
+    let missed = searched_nothing || lookup_missed(command, exit_code);
     let (mark, mut status_spans) = match (status, exit_code) {
         (ItemStatus::InProgress, _) => (plain(dim), Vec::new()),
         (ItemStatus::Declined, _) => (plain(dim), vec![Span::styled("declined", dim)]),
@@ -1694,6 +1701,7 @@ fn command_card(
             vec![Span::styled("blocked (Plan mode)", theme::warning())],
         ),
         _ if searched_nothing => (plain(dim), vec![Span::styled("No matches", dim)]),
+        _ if missed => (plain(dim), vec![Span::styled("exit 1", dim)]),
         (_, Some(0)) => (done(theme::success()), Vec::new()),
         (_, Some(code)) => (failed(), vec![failure_status(format!("exit {code}"))]),
         (ItemStatus::Failed, None) => (failed(), vec![failure_status("failed")]),
@@ -1707,7 +1715,7 @@ fn command_card(
         status_spans.push(Span::styled(format_duration(ms), dim));
     }
     // The same cases as the red `•` above.
-    let failed = !searched_nothing
+    let failed = !missed
         && !matches!(status, ItemStatus::InProgress | ItemStatus::Declined)
         && exit_code.map_or(status == ItemStatus::Failed, |code| code != 0);
     let user = source == canter_protocol::ExecCommandSource::UserShell;
