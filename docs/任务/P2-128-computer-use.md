@@ -57,3 +57,11 @@
 ## 结论
 
 好用，本件收尾，不另做功能。配置写法（固定版本、`--isolated`、`env` 里给 PATH、每个工具第一次要批准）由 P2-228 写进 `docs/usage.md`，主控在 P2-234 那条通知里一并交给 omp。桌面程序的 computer use 仍留第三期。
+
+## 桌面 computer use 试用（12-23，rein 看板 P3-139）
+
+- 用户 12-23（rein 主控转述）：「可以，试一下」；当天直接对本主控说：「可以，装上 cua-driver 0.84.1」。只装这台 Mac，没改 canter 代码，没真调模型。
+- 装了 cua-driver 0.84.1（MIT，GitHub 上标预发布，12-22 发布）：`/Applications/CuaDriver.app`，命令 `~/.local/bin/cua-driver`。没接进 Claude Code、Codex、Cursor，没改 shell 配置，没装 cua-perception。使用统计已关（写进 `~/.cua-driver/config.json`）。
+- canter 配置加了 `mcp_servers.cua-driver`（stdio，参数 `mcp`，权限用默认 standard），改前备份 `~/.canter/config.json.bak-20261223-before-cua-driver`。热加载后已连接，4 个工具：`apps`、`computer`、`browser`、`recording`。
+- 两个 canter 会话不要同时用它：canter 每个 MCP 服务只有一条连接，这版的 `computer` 又没有 `session` 参数，选中的 App 和画面编号是整条连接共用的，后一个会话选了 App，前一个的画面就作废。
+- 停用：删掉配置里那一项，再运行 `cua-driver stop`。
