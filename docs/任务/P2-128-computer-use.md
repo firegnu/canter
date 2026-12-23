@@ -67,3 +67,5 @@
 - 停用：删掉配置里那一项，再运行 `cua-driver stop`。
 - 系统权限（用户自己点的，12-23 查到两项都开了）：macOS 27.3 上控制鼠标键盘的权限在 Privacy & Security 的 System & App Protection Override，不在 Accessibility（那页只留给读屏一类的工具，是空的）；看屏幕在 Screen & System Audio Recording。
 - 给权限时 Cua Driver 会重启，canter 随之显示 `MCP connection closed`，不会自己重连。改动这一项配置（比如临时加 `startup_timeout_sec`，连上后再改回来）就只重连它，不用重启服务端。以后 `cua-driver stop` 或升级它也会这样。
+- 加第二份 `cua-driver-2` 让两个会话各有一个光标（用户 12-23，rein 主控转述）：查完**没加**，等用户选办法。0.84.1 的精简界面把内部 session 名写死成 `live-actor`、`live-lookup`，而 macOS 上所有 `cua-driver mcp` 都转给同一个后台进程，名字归先用的那条连接，另一条用同名会被拒（`session_owned_by_other_transport`），要等前一条断开才放。用两条临时连接、专用名字实测过同名被拒；`live-actor` 本身没碰，是读代码得出的。上游 main（12-23）还是这样。
+- 可行的办法：第二份加 `--legacy-mcp`（60 个工具，不带名字时每条连接自动各算一个 session，实测过两条连接是两个 session；没实际操作过 App）。另起一个后台进程不行：上游 issue 7548，第二个截不了图还会崩。
