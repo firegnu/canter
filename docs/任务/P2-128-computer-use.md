@@ -65,3 +65,5 @@
 - canter 配置加了 `mcp_servers.cua-driver`（stdio，参数 `mcp`，权限用默认 standard），改前备份 `~/.canter/config.json.bak-20261223-before-cua-driver`。热加载后已连接，4 个工具：`apps`、`computer`、`browser`、`recording`。
 - 两个 canter 会话不要同时用它：canter 每个 MCP 服务只有一条连接，这版的 `computer` 又没有 `session` 参数，选中的 App 和画面编号是整条连接共用的，后一个会话选了 App，前一个的画面就作废。
 - 停用：删掉配置里那一项，再运行 `cua-driver stop`。
+- 系统权限（用户自己点的，12-23 查到两项都开了）：macOS 27.3 上控制鼠标键盘的权限在 Privacy & Security 的 System & App Protection Override，不在 Accessibility（那页只留给读屏一类的工具，是空的）；看屏幕在 Screen & System Audio Recording。
+- 给权限时 Cua Driver 会重启，canter 随之显示 `MCP connection closed`，不会自己重连。改动这一项配置（比如临时加 `startup_timeout_sec`，连上后再改回来）就只重连它，不用重启服务端。以后 `cua-driver stop` 或升级它也会这样。
