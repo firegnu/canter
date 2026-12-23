@@ -2,7 +2,6 @@
 
 依据：11-11 用户给了 https://frontierharness.org/evaluate-your-own-harness/ ，说「我觉得这个比较专业」，让主控先探测，探测完记成一件。走哪条路还没定，用户定了再写全。
 依赖：P2-274（canter 在 Terminal-Bench 2.1 上的成绩）；可能和 P2-275 合并
-待用户：选下面哪条路
 
 ## 用户原话
 

@@ -3,7 +3,6 @@
 依据：P2-200、P2-201 做完后，OpenRouter（Chat Completions，`https://openrouter.ai/api/v1`，API key，按量预充值）在 `config.json` 里加一家就能用，模型名照 `openrouter/<上游名>` 写、在第一个 `/` 处分开。可能要补的是思考内容的字段：canter 现在只认、只回传 DeepSeek 式的 `reasoning_content`（`crates/canter-model/src/wire.rs`），OpenRouter 用 `reasoning`（还可能有 `reasoning_details`）。主控看代码判断，没实测。
 依赖：P2-80（排在它后面）
 执行：派出
-待用户：开工前定要接哪几个模型，用户自己准备 OpenRouter 账号和 key
 
 ## 用户原话
 

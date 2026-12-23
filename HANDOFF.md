@@ -1,135 +1,22 @@
 # HANDOFF
 
-照着执行的事实。设计和理由看 `docs/DESIGN.md`，每件活的经过看 `docs/任务/`。
+照着执行的事实。设计和理由看 `docs/DESIGN.md`，每件活的经过看 `docs/任务/`。12-23 精简过一次：以前的逐次安装记录和早期审查的小意见删掉了，要查看 `git show db1de86:HANDOFF.md`。
 
 ## 装的哪一版、怎么退回
 
-- 5090（`my-5090d-host`）：11-10 用户同意，从 `~/canter-linux/canter`（GitHub 克隆）`cargo install` 装进 `~/.cargo/bin/canter`，11-17（P2-301，用户同意由主控经 SSH 升级）`canter upgrade` 到 `478e4330`；11-17 用户要求同步部署，主控经 SSH 升到 `4973ce75`（P2-294），再升到 `0dfc0807`（P2-310）；11-20 用户同意，主控经 SSH 升到 `d8f92b34`（P2-311，rein 要用）；12-05 用户要求，主控经 SSH 升到 `9bee9afb`（P2-312，rein 要用），同日再升到 `f774ccd5`（P2-313）、`9b58655f`（P2-314）、`00a35e8e`（P2-315），12-06 用户要求升到 `22d31fb8`（P2-316），再升到 `1c14a0c0`（P2-317；5090 连不上 GitHub 时主控从 Mac 打 git bundle 经 SSH 传过去再 `git pull` bundle）、`5fce726e`（P2-318），12-07 用户要求升到 `652fc34e`（P2-319，bundle 方式同上），同日再升到 `ed0c12c2`（读失败后立刻重读成功不再画 failed，bundle 方式同上），12-08 用户要求升到 `364203ab`（P2-321，这次直连 GitHub `git pull` 成功），均为 rein 要用；同日再升到 `0fb7b1cf`（提示建议删空后回来，bundle 方式同上）、`1c8a5e65`（P2-322 传文件，bundle 方式同上），12-09 用户要求升到 `7006e5d3`（P2-323 自动审查档，直连 GitHub `git pull`），同日再升到 `d5a335d3`（含 P2-324，只动终端）、`07545fde`（P2-325 定时任务第一步）、`a46352c6`（P2-327 定时任务只跑一次）、`76924dca`（含 P2-328，只动终端），12-10 用户要求升到 `7311fd6b`（P2-326 定时任务新结果提醒和已读，rein 要用，直连 GitHub `git pull`），同日再升到 `d3d12346`（P2-330 聊天会话）、`532b83c0`（P2-331 会话文件下载）、`8e86a3f4`（P2-333 Work 每轮改了哪些文件）、`9553af90`（P2-332 Work 会话；升完按名字找 PID 取错了，升级起的服务端没停掉、systemd 起不来触发重启频率保护，按升级输出的 PID 停掉、`reset-failed` 后起回来，以后直接用升级输出里「Server ready (pid …)」的 PID），12-11 再升到 `94ccca19`、`2bf40257`、`f5060476`（P2-334～337 会话搬运和按会话取图片，和本机、gcp-canter-dev 同一提交），12-22 用户要求升到 `3976dc0b`（P2-338 查询类命令没查到的 exit 1 不画红叉，只动终端，三台同一提交，直连 GitHub `git pull`），上一版 `f5060476`、`2bf40257`、`94ccca19`、`8e86a3f4`、`9553af90`、上一版 `532b83c0`、上一版 `d3d12346`、上一版 `7311fd6b`、上一版 `76924dca`、上一版 `a46352c6`、`07545fde`、`d5a335d3`、`7006e5d3`、`1c8a5e65`、`0fb7b1cf`、`364203ab`、`ed0c12c2`、`652fc34e`、`5fce726e`、`1c14a0c0`、`22d31fb8`、`00a35e8e`、`9b58655f`、`f774ccd5`、`9bee9afb`、`d8f92b34`、`0dfc0807`、`4973ce75`、`478e4330` 在 `~/.canter/backups/`，升完按 PID 停掉升级起的服务端、`systemctl --user start canter-server` 交回服务。服务端 11-17 起归 systemd 用户服务 `canter-server.service` 管（P2-302，开机自起、崩溃重起；`upgrade`/`serve --replace` 后新服务端不归服务管，到重启前崩溃不重起，P2-304；要交回就按 PID 停掉再 `systemctl --user start canter-server`）。`config.json` 11-17 加了 `"remote": {"listen": ["127.0.0.1:8790"]}`（改前备份 `config.json.bak-20261117-before-remote`），令牌 `mac` 一个。真实 `~/.canter/config.json` 只有 deepseek 一家、模型 `deepseek/deepseek-flash`，含 key（用户同意）。升级：在 `~/canter-linux/canter` 里 `git pull` 再 `canter upgrade`；退回 `canter rollback`（备份在 `~/.canter/backups/`，现有两份同一提交的）。linger 开着。去中转机的 `ssh -R` 隧道是 systemd 用户服务 `canter-relay-tunnel.service`（P2-302，断了 10 秒重连）。停用：`systemctl --user disable --now canter-relay-tunnel canter-server`。验收用的测试 HOME `~/canter-linux/accept-home` 里另有一份同样的 key，P2-260 做完再问用户删不删。
-- Mac：12-05 用户要求，主控 `canter upgrade` 到 `00a35e8`（含 P2-315），12-06 用户要求升到 `22d31fb`（含 P2-316），再升到 `1c14a0c`（含 P2-317）、`5fce726`（含 P2-318），12-07 用户要求升到 `652fc34`（含 P2-319，和 5090、gcp-canter-dev 同一提交），同日再升到 `632bd2d`（含 P2-320 欢迎头换钢色马蹄，只动终端界面，5090、gcp-canter-dev 没跟着升），再升到 `ed0c12c`（读失败后立刻重读成功不再画 failed，三台同一提交；`doctor --server 5090` 0 问题，本机 doctor 只报 ChatGPT 登录失效），12-08 用户要求升到 `364203a`（P2-321，三台同一提交），同日再升到 `0fb7b1c`（提示建议删空后回来，三台同一提交）、`1c8a5e6`（P2-322 传文件，三台同一提交），12-09 用户要求升到 `7006e5d`（P2-323 自动审查档，三台同一提交；本机 doctor 只报 ChatGPT 登录失效，`doctor --server 5090` 0 问题），同日再升到 `a54c3e1`（P2-324 终端连远程时往会话里放文件，只动终端；随后用户要求 5090、gcp-canter-dev 升到 `d5a335d3`，代码和本机相同，多一个 HANDOFF 提交），再升到 `07545fd`（P2-325 定时任务第一步，三台同一提交；`schedule list` 报的时区：本机 Asia/Singapore、5090 Asia/Shanghai、GCP Etc/UTC），再升到 `a46352c`（P2-327 定时任务只跑一次，三台同一提交），再升到 `b64feb5`（P2-328 TUI 定时任务表单改成选择式，只动终端；随后用户要求 5090、gcp-canter-dev 升到 `76924dca`，代码和本机相同，多一个 HANDOFF 提交），12-10 用户要求升到 `7311fd6`（P2-326 定时任务新结果提醒和已读，三台同一提交），同日再升到 `d3d1234`（P2-330 聊天会话，三台同一提交）、`532b83c`（P2-331 会话文件下载，三台同一提交；本机第一次 `canter upgrade` 装好程序后卡在替换服务端半小时，没查出在等什么，停掉后 `canter upgrade --now` 换上）、`9553af9`（P2-332 Work 会话，三台同一提交）、`8e86a3f`（P2-333 Work 每轮改了哪些文件，三台同一提交），12-11 再升到 `94ccca1`（P2-334 搬会话第一步）、`2bf4025`（P2-335 Code 搬运）、`f506047`（P2-336 Work 搬运、P2-337 按会话取图片，三台同一提交），12-22 用户要求升到 `3976dc0`（P2-338 查询类命令没查到的 exit 1 不画红叉，三台同一提交；`doctor --server 5090`、`--server gcp` 都是 0 问题），退回用 `canter rollback`。-10 用户要求接 GCP：远程 `gcp` → `http://127.0.0.1:8792/`（令牌在 gcp-canter-dev 上发，客户端名 `mac`），隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.gcp.plist`（直连 `gcp-canter-dev`，`-L 127.0.0.1:8792:127.0.0.1:8790`，日志 `~/Library/Logs/canter-tunnel-gcp.log`），停用 `launchctl bootout gui/$(id -u)/local.canter-tunnel.gcp`、`canter remote remove gcp`，GCP 上 `canter remote token remove mac`；隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.5090.plist`（P2-302，登录自起、断了重连）；停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.5090`。中转机 sshd 加了 `/etc/ssh/sshd_config.d/canter-relay.conf`（心跳 15 秒 × 3，删掉再 reload 就退回）。
-- gcp-canter-dev（GCP 上跑 canter 的开发机，不是中转机 `gcp-relay`；SSH 别名 `gcp-canter-dev`，2 核 4 GB）：源码在 `~/src/canter`（GitHub 克隆），程序 `~/.cargo/bin/canter`，服务端归 systemd 用户服务 `canter-server.service` 管。12-05 用户要求，主控经 SSH 从 `ee579785` 升到 `9bee9afb`（P2-312），同日再升到 `f774ccd5`（P2-313）、`9b58655f`（P2-314）、`00a35e8e`（P2-315），12-06 再升到 `22d31fb8`（P2-316）、`1c14a0c0`（P2-317）、`5fce726e`（P2-318），12-07 再升到 `652fc34e`（P2-319）、`ed0c12c2`（读失败后立刻重读成功不再画 failed），12-08 再升到 `364203ab`（P2-321）、`0fb7b1cf`（提示建议删空后回来）、`1c8a5e65`（P2-322 传文件），12-09 再升到 `7006e5d3`（P2-323 自动审查档）、`d5a335d3`（含 P2-324，只动终端；这次升级起的服务端在 SSH 退出后没了，直接 `systemctl --user start canter-server` 起回来）、`07545fde`（P2-325 定时任务第一步，`schedule list` 报时区 Etc/UTC）、`a46352c6`（P2-327 定时任务只跑一次）、`76924dca`（含 P2-328，只动终端）、12-10 `7311fd6b`（P2-326 定时任务新结果提醒和已读）、`d3d12346`（P2-330 聊天会话）、`532b83c0`（P2-331 会话文件下载）、`9553af90`（P2-332 Work 会话）、`8e86a3f4`（P2-333 Work 每轮改了哪些文件），12-11 再升到 `94ccca19`、`f5060476`（P2-334～337 会话搬运和按会话取图片）；这次 `canter upgrade` 装好程序后卡在「Waiting for running turns to finish」（有个会话开着后台 http.server 一直不结束），改为先 `systemctl --user stop canter-server` 再 `canter upgrade`，慢的编译可先 `cargo build --release --locked -p canter` 预编（同一编译目录，之后 upgrade 很快、照样留备份），不要直接 `cargo install`（不留备份）。 12-22 用户要求再升到 `3976dc0b`（P2-338），这次没卡在等轮次；先 `cargo build` 预编了 19 分钟，随后 `canter upgrade` 仍重编了几个 canter 自己的包，又花十几分钟，预编没省多少；经 SSH 跑 upgrade 别设几分钟的限时，放后台等它完。上一版在 `~/.canter/backups/`。升级：`~/src/canter` 里 `git pull` 再 `canter upgrade`（release 编译约 25 分钟；经 SSH 非交互跑时 PATH 里没有 cargo，先 `export PATH=$HOME/.cargo/bin:$PATH`，否则报 `cannot inspect the canter repository`），升完和 5090 一样按 PID 停掉升级起的服务端、`systemctl --user start canter-server` 交回；退回 `canter rollback`。
+三台 12-22 起都是 `3976dc0`（P2-338），上一版 `f506047`。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
 
-- 11-05 用户同意，删了 `~/.canter` 根目录 51 个 11-01 以前手动留的旧程序（`canter-<提交号>`，1.5G）。下面写 `cp -p ~/.canter/canter-<提交号>` 的老退回办法都用不了了；现在只能 `canter rollback` 退到 `~/.canter/backups/` 里留着的几版。
-
-- 11-03 装 main `16fb98c`（用户自己跑 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 16fb98c`，服务端 pid 86706；11-02 第六十一次之后今天还装过 `467547e`、`55806f6`、`79e4572`、`327dd4c`，HANDOFF 没逐次记，备份都在 `~/.canter/backups/`。比 `55806f6` 多 P2-190 钩子用会话环境、P2-191 `--session-file` 和只看订阅、P2-192 `--close-on-exit`、P2-194 干活那一行醒目和每轮用时 / token、P2-195 卡片按类型上色）。用户试用：「看起来感官不错」。配置没改，仍是 opencode go。
-- 退回上一版 `327dd4c`：`canter rollback`。存盘格式没变。
-- 11-02 第六十一次装 main `c5b7faf`（用户自己跑 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · c5b7faf`，服务端 pid 2209；比上一版多 P2-102：每轮结束后输入框灰字建议下一句，Tab / → 放进输入框，Enter 才发；空会话给 git 示例，受限模式不给；`config.json` 的 `prompt_suggestions` 默认开，用户配置里没写）。配置没改，仍是 opencode go。
-- 退回上一版 `5e26ad5`：`canter rollback`（备份在 `~/.canter/backups/`）。配置里没写 `prompt_suggestions`，退回不用改配置。
-- 11-02 第六十次装 main `5e26ad5`（用户自己跑 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 5e26ad5`，服务端 pid 4538；比上一版多 P2-185：`config.json` 可写 `headers`，值里 `{session_id}` 换成会话 ID；所有模型请求带 `User-Agent: canter/0.1.0`）。装上后配置换成 opencode go 订阅：`base_url` `https://opencode.ai/inference/go/openai/v1`、模型 `deepseek-v4.1-flash`（另可选 `deepseek-v4-pro`）、`headers` `{"x-opencode-session": "{session_id}"}`、`prices` 照官网高峰非高峰两档，密钥从 pi 的 `~/.pi/agent/auth.json` 复制；压缩线 400000 等日常设置没变。用 opencode go 时没有 `web_search`。改前的官网 DeepSeek 配置在 `~/.canter/config.json.bak-before-opencode-go`（官网 DeepSeek 11-02 余额用完，充值前用不了）。
-- 退回上一版 `6c8a114`：先把 `config.json` 换回 `config.json.bak-before-opencode-go`（旧版会忽略 `headers`，不带会话请求头，opencode 会拒掉请求），再 `canter rollback`。在 opencode 下开的会话记的模型名是 `deepseek-v4.1-flash`，换回官网后要先 `/model` 换成 `deepseek-flash`。
-- 11-02 第五十九次装 main `6c8a114`（用户自己跑 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 6c8a114`；比上一版多 P2-177～P2-184：子 agent 整套（子会话、`spawn_agent` / `wait_agent` / `send_input` / `close_agent`、只读查找可自己开、通用要用户明说、批准转到主界面、输入框上方列表和 `/agents`、整屏切到子会话、`s` 停掉、专门卡片、`SubagentStart` / `SubagentStop` 钩子、`canter stats` 的 Sub-agents 一节、模型给的短名字、主会话在等时的黄色提示），后台命令状态和回退、审查里剩下的中文改成英文）。服务端已换好（pid 44327）。工具列表变了，已有会话第一次请求缓存冷一次。
-- 退回上一版 `5b39513`：`canter rollback`。会话存盘多了子会话（带 `parent`）和几种新事件，旧版打开子会话或带子 agent 的主会话能不能照常续聊没测过。
-- 11-02 第五十八次装 main `5b39513`（用户自己跑 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 5b39513`；比上一版多 P2-176：系统提示词 `[Context budget]` 那条改成让模型用 `update_plan` 记待办、说明压缩后自动带回，`update_plan` 说明末尾加「The checklist is restored automatically after compaction.」）。服务端已换好（pid 4559）。
-- 11-02 第五十七次装 main `4b123ce`（`canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 4b123ce`；比上一版多 P2-175：`[Context budget]` 提示末尾加「Compaction will then free space; this is not a limit on the task.」）。upgrade 已换好服务端（pid 80227）。系统提示词没变。这次下载 crates.io 索引两次报 `[16] Error in the HTTP2 framing layer`，加 `CARGO_HTTP_MULTIPLEXING=false` 后装上。
-- 退回上一版 `b255bfa`：`canter rollback`（备份在 `~/.canter/backups/canter-…-b255bfa`）。
-- 11-02 09:37 第五十六次装 main `b255bfa`（`canter upgrade`，代码同 `58e2620`，只多 HANDOFF 记录；P2-174 长程试跑跑在这一版上）。`58e2620` 备份在 `~/.canter/backups/canter-…-58e2620`。
-- 11-02 第五十五次装 main `58e2620`（`canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 58e2620`；比上一版多 P2-174：占用到压缩线 75%、90% 时各给模型一条 `[Context budget]` 提示，系统提示词加了空间不够时挑着读、边读边写；上次有进展之后连续 3 次自动压缩就停下这一轮、暂停目标，屏幕上一行 warning）。upgrade 已换好服务端（pid 92606）。系统提示词变了，已有会话第一次请求缓存冷一次。
-- 退回上一版 `1bba1ce`：`canter rollback`（备份在 `~/.canter/backups/canter-…-1bba1ce`）。会话存盘多了一种私有历史记录 `context_budget_notice`，旧版重开这类会话能不能照常续聊没测过。
-- 11-01 第五十四次装 main `1bba1ce`（第一次用 `canter upgrade`；`canter --version` 显示 `canter 0.1.0 · 1bba1ce`；比上一版多 P2-22：记忆，全局 `~/.canter/memory/`、项目 `~/.canter/projects/<键>/memory/`，`/memory` 查看改删）。upgrade 已换好服务端（pid 98593）。
-- 退回上一版 `f513989`：`canter rollback`（备份在 `~/.canter/backups/canter-…-f513989`）。存盘格式没变；退回后旧版不读记忆，记忆文件留着不动。
-- 11-01 第五十三次装 main `f513989`（`canter --version` 显示 `canter 0.1.0 · f513989`；比上一版多 P2-14：`canter service install/uninstall` 登录服务、`canter upgrade/rollback` 换版和退回（备份在 `~/.canter/backups`，留 5 份）、`/v1/runningTurns`，修 `--replace` 收尾竞态）。要 `canter serve --replace` 后生效。这是最后一次手动装，以后用 `canter upgrade`。
-- 退回上一版 `190b81e`：`cp -p ~/.canter/canter-190b81e ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变；装过服务的先 `canter service uninstall`。
-- 11-01 第五十二次装 main `190b81e`（`canter --version` 显示 `canter 0.1.0 · 190b81e`；比上一版多 P2-157：会话里 `/fork` 整份复制已完成的轮，切到新会话，名字加 ` (fork)`，原会话不动、用量不重算）。要 `canter serve --replace` 后生效。
-- 退回上一版 `02c02e5`：`cp -p ~/.canter/canter-02c02e5 ~/.cargo/bin/canter`，再 `canter serve --replace`。已有文件格式没变；分叉出来的会话多一种模型历史记录 `fork_notice`，旧版能不能打开没验证，退回后先别开分叉出来的会话。
-- 11-01 第五十一次装 main `02c02e5`（`canter --version` 显示 `canter 0.1.0 · 02c02e5`；比上一版多 P2-172：最后一个客户端离开 10 秒后、会话停下再发 SessionEnd(client_exit)，再连上先发 SessionStart，停机钩子 10 秒，`--replace` 期限 105 秒；P2-105：订阅追赶只读新增部分，会话摘要缓存在内存、启动时预热；P2-32：`/resume` 列表按 `d` 删会话进 `~/.canter/trash/`，`/rename` 改名；P2-173：不同会话的慢操作互不挡）。要 `canter serve --replace` 后生效。
-- 退回上一版 `ac16511`：`cp -p ~/.canter/canter-ac16511 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变；回收站里的会话旧版看不到，要用得手动移回 `~/.canter/sessions/`。
-- 11-01 第五十次装 main `ac16511`（`canter --version` 显示 `canter 0.1.0 · ac16511`；比上一版多 P2-153：`~/.canter/config.json` 的 `hooks`，照 Claude Code 九个事件，只能拦不能放行，受限会话不跑，坏钩子放行并提示；格式化钩子改了刚写的文件时提示模型重新读）。要 `canter serve --replace` 后生效；没配 `hooks` 时行为不变。
-- 退回上一版 `9ae9703`：`cp -p ~/.canter/canter-9ae9703 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变（新加的 `InputRemovalReason::Blocked` 旧版读成 Unknown）。
-- 11-01 第四十九次装 main `9ae9703`（`canter --version` 显示 `canter 0.1.0 · 9ae9703`；比上一版多 P2-91：每个会话一个固定的临时目录 `/tmp/canter-shell-<uid>-<16位哈希>` 作 shell 和 `!` 的 `$TMPDIR`，环境一段告诉模型路径和用途；沙箱开着时 write / edit 写进去免批准；会话关掉或服务端停掉时清空）。要 `canter serve --replace` 后才生效；已有会话重开时环境一段会重新生成，带上这一行。
-- 退回上一版 `f915ba9`：`cp -p ~/.canter/canter-f915ba9 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 11-01 第四十八次装 main `f915ba9`（`canter --version` 显示 `canter 0.1.0 · f915ba9`；比上一版多 P2-168：第一次在没信任过的仓库里开会话时弹框问信任，按 git 仓库根记在 `~/.canter/trusted_folders.json`，worktree 认回主仓库；选受限就这次不起 LSP、下次还问；`canter exec` 不问，没信任过的按受限跑、stderr 一行提示；记录坏了或目录没了按受限打开并提示）。新终端要求服务端有 `folderTrust`，用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `212c0bf`：这次装之前没留备份。要退就在 main 仓库 `git worktree add --detach /tmp/canter-212c0bf 212c0bf`，在那里 `cargo install --locked --path crates/canter`（单独的编译目录），再 `canter serve --replace`；用完删掉这个 worktree。`trusted_folders.json` 旧版不读，留着无害。
-- 11-01 第四十七次装 main `212c0bf`（`canter --version` 显示 `canter 0.1.0 · 212c0bf`；代码同 P2-154 合并后，之后只改了文档。比上一版多 P2-154：服务端盯着 `~/.canter/config.json`，保存后校验、下一轮生效，正在跑的轮用旧配置跑完；MCP、LSP 逐服务等旧轮结束再交接；改坏了沿用旧配置，终端一行英文提示，改对后恢复）。用户自己 `cargo install`，要 `canter serve --replace` 一次换上新服务端；之后改 `config.json` 不用再重启。
-- 退回上一版 `d948540`：`cp -p ~/.canter/canter-d948540 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-31 第四十六次装 main `d948540`（`canter --version` 显示 `canter 0.1.0 · d948540`；比上一版多 P2-171：压缩的前缀请求沿用会话的思考设置和普通输出上限，摘要只取正文）。同日第四十五次装 `eb6ffa4`（P2-144：压缩请求复用普通请求的前缀、末尾加总结说明，超窗、上下文太长、服务商拒收、回工具调用或空文字时退回拼稿；`canter stats` 记压缩走的哪条路），两次之间没留备份。11-01 长程试跑压缩请求命中缓存 96–98%（见 P2-144 任务文件）。服务端改了：用户 `canter serve --replace`。
-- 退回 P2-142 那一版 `3d70efb`：`cp -p ~/.canter/canter-3d70efb ~/.cargo/bin/canter`，再 `canter serve --replace`。
-- 10-31 第四十四次装 main `3d70efb`（`canter --version` 显示 `canter 0.1.0 · 3d70efb`；比上一版多 P2-142：压缩成功后自动把最近读过或改过的文件带回模型历史，最多 5 个、单个 5 千 token、大于 64 KiB 或超限只给名字；文件规则禁止的不带、要问的只给名字；压缩卡片下列 `Read <path> (N lines)` / `Referenced file <path>`；协议压缩项目加可省略的 `restoredFiles`）。只在压缩后多发带回的内容，平常请求不变。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `3d390b9`：`cp -p ~/.canter/canter-3d390b9 ~/.cargo/bin/canter`，再 `canter serve --replace`。新版压缩过的会话，旧版打开时会忽略卡片上的带回清单，模型历史里带回的那几条旧版不认、跳过。
-- 10-31 第四十三次装 main `3d390b9`（`canter --version` 显示 `canter 0.1.0 · 3d390b9`；比上一版多 P2-30：`canter exec "<任务>"` 跑一轮就退出，任务也能从标准输入读；默认「只问执行」加沙箱，要批准的自动拒、`ask_user` 自动答「没人在」，只属于这一轮、不改会话设置和档位；`--yolo` 这一轮全部允许；`--json` 每事件一行；`--resume <ID>` / `--last` 续跑；退出码 0/1/2/3/4/130；另加交互 `canter -r`）。交互会话的请求和行为不变。服务端改了：用户 `canter serve --replace` 后才能用 `canter exec`（旧服务端会提示重启）。
-- 退回上一版 `cd46f3a`：`cp -p ~/.canter/canter-cd46f3a ~/.cargo/bin/canter`，再 `canter serve --replace`。exec 跑过的会话存盘格式和交互会话一样。
-- 10-31 第四十二次装 main `cd46f3a`（`canter --version` 显示 `canter 0.1.0 · cd46f3a`；比上一版多 P2-170：`canter stats` 列最近 20 个会话（`--all` 全部），`canter stats <编号|ID>` / `--last` 看一个会话，`--json` 出明细，`--html` 在 `~/.canter/stats/` 写离线网页并打开；服务端新增 `GET /v1/stats`、`GET /v1/sessions/{id}/stats`，只读）。发给模型的请求不变。服务端改了：用户 `canter serve --replace` 后才能用 `canter stats`（旧服务端会提示重启）。
-- 退回上一版 `9644c7f`：`cp -p ~/.canter/canter-9644c7f ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-31 第四十一次装 main `9644c7f`（`canter --version` 显示 `canter 0.1.0 · 9644c7f`；比上一版多 P2-169：会话 `events.jsonl` 多 `telemetry.modelRequest` / `compaction` / `toolResult` / `approval` 四种记录，btw、handoff 的记在同目录 `private-telemetry.jsonl`；`config.json` 的 `telemetry` 默认 true，false 时新记录都不写，用量和花费照旧；`canter --tag key=value` 给会话打标签，派生会话继承）。发给模型的请求不变，缓存不冷。终端和服务端都改了：用户 `canter serve --replace` 后重开终端；没重启前新终端带 `--tag` 会报错提示重启。
-- 退回上一版 `f6b268a`：`cp -p ~/.canter/canter-f6b268a ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版读到 `telemetry.*` 事件按不认识的跳过（交叉审查确认），不读 `private-telemetry.jsonl`；带标签的会话旧版能不能照常打开没测过。
-- 10-31 第四十次装 main `f6b268a`（`canter --version` 显示 `canter 0.1.0 · f6b268a`；比上一版多 P2-167：`~/.canter/rules.json` 可选 `fileRules`，每条 `{"pattern": …, "decision": "forbidden" | "prompt"}`，管模型 read / write / edit，forbidden 三档都拒，prompt 询问档单次问、Allow all 放行；默认没有条目，行为不变；`/permissions` 多一组 File rules；`rules` 可省略。另外跳过了一项偶发失败的 LSP 测试）。工具列表和提示词没变，缓存不冷。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。用户 10-31 说暂不试用。
-- 退回上一版 `6114a33`：`cp -p ~/.canter/canter-6114a33 ~/.cargo/bin/canter`，再 `canter serve --replace`。`rules.json` 里加过 `fileRules` 的，退回前先删掉这一段：旧版会把整个文件当坏文件，模型 shell 每条都问，旧版文件工具也没有这层保护。
-- 10-30 第三十九次装 main `6114a33`（`canter --version` 显示 `canter 0.1.0 · 6114a33`；比上一版多 P2-163～P2-166 沙箱：模型的 shell 命令套 macOS Seatbelt 墙，只能写工作目录、新增目录、会话临时目录和 `~/Library/Caches/canter`，读不了 `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.canter`，`.git` 配置和 hooks、真实 `~/.cargo`、`~/.npm` 只读；Allow all 联网、另两档断网；询问执行档墙内命令免问，联网和写墙外由模型申请、单条批准；read / write / edit 守同一条边界；状态栏 `Sandbox on/off`、`/sandbox`、`!`/MCP/`web_fetch` 卡片标 `not sandboxed`。`config.json` 没写 `sandbox`，即缺省开）。shell 工具说明和提示词变了，已在用的会话缓存冷一次。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `62d1b5a`：`cp -p ~/.canter/canter-62d1b5a ~/.cargo/bin/canter`，再 `canter serve --replace`。只想关沙箱不退版本：`config.json` 写 `"sandbox": false` 再 `canter serve --replace`。存盘多了可选的 `sandboxEnabled` 设置和带 `sandboxRequest` 的 shell 调用，旧版能不能照常续聊没测过。
-- 10-30 第三十八次装 main `62d1b5a`（`canter --version` 显示 `canter 0.1.0 · 62d1b5a`；比上一版多 P2-162：配了 MCP 时工具列表换成 `mcp_search`、`mcp_call`，固定前缀多一份工具名加简介的清单，`config.json` 的 `mcp_tool_search` 默认 true、false 退回全量）。配了 MCP 的会话工具列表和提示词变了，缓存冷一次；没配 MCP 的请求不变。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `e33b425`：`cp -p ~/.canter/canter-e33b425 ~/.cargo/bin/canter`，再 `canter serve --replace`。用按需方式调过 MCP 的会话，旧版重开时历史里是 `mcp_search`、`mcp_call` 调用，工具列表里没有这两个，能不能照常续聊没测过；搜索卡片旧版按不认识的项目跳过。
-- 10-30 第三十七次装 main `e33b425`（`canter --version` 显示 `canter 0.1.0 · e33b425`；比上一版多 P2-152：`/clear`（同 `/new`）；P2-155：`/init` 发固定提示词让模型写或改进 AGENTS.md；P2-141：往上翻、那条 prompt 滚出屏幕时对话区顶上一行灰字 `› …`，单击跳回；P2-156：`/permissions` 查看和删除 `rules.json` 的规则，服务端新增 `GET /v1/commandRules`、`POST /v1/commandRules/delete`；P2-161：内置危险命令检查，删根、根下一级、家目录、工作目录及上级、删整层通配、目标认不清的 `rm`/`rmdir`，「全部允许」下拒绝并让用户用 `!` 跑，另外两档一定弹框、放行规则免不掉）。工具列表和提示词没变，缓存不冷。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `0cf6308`：`cp -p ~/.canter/canter-0cf6308 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-30 第三十六次装 main `0cf6308`（`canter --version` 显示 `canter 0.1.0 · 0cf6308`；比上一版多 P2-106：`config.json` 的 `base_url` 是 `https://api.deepseek.com` 时模型多一个 `web_search` 工具，用同一个 key 调 DeepSeek 搜索接口（每 1000 次成功搜索 0.75 美元），默认 10 条最多 20 条，批准和 `web_fetch` 一样；已在用的会话重开时工具列表多一项、缓存冷一次）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `16c8e96`：`cp -p ~/.canter/canter-16c8e96 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开搜过网页的会话：搜索项目按不认识的跳过（协议兼容测试查过），模型历史里的 `web_search` 调用旧版能不能照常续聊没测过。
-- 10-29 第三十五次装 main `16c8e96`（`canter --version` 显示 `canter 0.1.0 · 16c8e96`；比上一版多 P2-133～P2-136：LSP 文件同步、诊断交给模型、终端显示和 `/lsp`、内置 Rust / Python / TS/JS。`lsp.enabled` 仍默认关，关着时用户看不到变化，只多了 `/lsp` 命令（关着时提示怎么打开）；P2-145 只改测试）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `b317678`：`cp -p ~/.canter/canter-b317678 ~/.cargo/bin/canter`，再 `canter serve --replace`。关着 LSP 时存盘格式没变；开过 LSP 的会话里有诊断记录，旧版能不能照常打开没测过。
-- 10-29 第三十四次装 main `b317678`（`canter --version` 显示 `canter 0.1.0 · b317678`；比上一版多 P2-132：LSP 起停、通信、实例管理和资源上限，`lsp.enabled` 默认关、内置服务器表为空，用户看不到变化；P2-138：模型干活时状态行下面一行灰色 `Tip: …`，`tui.json` 写 `"tips": false` 关掉）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `6bce203`：`cp -p ~/.canter/canter-6bce203 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变；旧版不认 `config.json` 的 `lsp` 段（没写就没事）。
-- 10-29 第三十三次装 main `6bce203`（`canter --version` 显示 `canter 0.1.0 · 6bce203`；比上一版多 P2-131：`canter mcp add / list / remove` 改 `config.json` 的 `mcp_servers`，`canter mcp login / logout <名字>` 对远程 MCP 走 OAuth，令牌存 `~/.canter/mcp-auth/`（0700 / 0600），过期自动续，要重新授权时 `/mcp` 显示 `Login required: run \`canter mcp login <name>\``）。服务端改了：用户 `canter serve --replace`；`mcp add` / `login` 之后也要再 `canter serve --replace` 才生效。
-- 退回上一版 `74fecde`：`cp -p ~/.canter/canter-74fecde ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版不读 `mcp-auth/`，登录过的服务在旧版里当成不带令牌的 HTTP 服务；`config.json` 格式没变。
-- 10-29 第三十二次装 main `74fecde`（`canter --version` 显示 `canter 0.1.0 · 74fecde`；比上一版多 P2-130：`read` 读到 JPEG / PNG / GIF / WebP 把图交给模型，MCP 返回的图片、内嵌文字资源、只有 `structuredContent` 的结果也交给模型，工具卡片一行写图片名、格式、大小；P2-137：点名用技能的四处界面文字改成英文）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `33ede43`：`cp -p ~/.canter/canter-33ede43 ~/.cargo/bin/canter`，再 `canter serve --replace`。读过图片的会话旧版能不能照常打开没测过（模型历史多了 `ToolImages`，`fileRead` / `mcpToolCall` 多了可选 `contentItems`）。
-- 10-29 第三十一次装 main `33ede43`（`canter --version` 显示 `canter 0.1.0 · 33ede43`；比上一版多 P2-127：技能说明改用 YAML 解析，多行、单引号的说明读对；P2-129：输入框 `/技能名 [要说的话]` 点名用技能，补全里和内置命令一起列，服务端读全文发给模型，对话里一行「用了技能」，压缩后补回）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。
-- 退回上一版 `50446e4`：`cp -p ~/.canter/canter-50446e4 ~/.cargo/bin/canter`，再 `canter serve --replace`。点过技能的会话旧版能不能照常打开没测过（`UserInput` 多了 `skill`，私有历史多了可省略的 `skill_input` 和 `skill_notice`）。
-- 10-29 第三十次装 main `50446e4`（`canter --version` 显示 `canter 0.1.0 · 50446e4`；比上一版多 P2-108：`~/.canter/rules.json` 按命令前缀放行 / 要问 / 禁止，批准框一键「以后这个前缀都不问」，shell 的「本会话都放行」只放行这个前缀；P2-109：`/goal` 目标续跑和美元预算，所有会话多了 `get_goal`、`update_goal` 两个工具，缓存冷一次）。终端和服务端都改了：用户 `canter serve --replace` 后重开终端。同时照 P2-108「装的时候」写入 `~/.canter/rules.json`（0600）17 条放行规则（cargo 常用 6 条、`git add` / `commit` / `worktree add` / `rev-parse` / `ls-remote` / `push`、`npm install`、`pnpm install`、`lsof`、`ps`、`sleep`）。
-- 退回上一版 `97e503a`：`cp -p ~/.canter/canter-97e503a ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版不读 `rules.json`；设过 `/goal` 的会话旧版能不能照常打开没测过（新事件 `session.goal.updated`、快照可选 `goal`）。
-- 10-29 第二十九次装 main `97e503a`（`canter --version` 显示 `canter 0.1.0 · 97e503a`；比上一版多 P2-125：`canter serve --replace` 在后台换上新服务端（日志写 `~/.canter/server.log`），打出 `canter server ready · <版本> · pid <pid>` 后退出；不带 `--replace` 的 `canter serve` 照旧前台跑）。升级只要 `canter serve --replace`，不再占着窗口。
-- 退回上一版 `f99462a`：`cp -p ~/.canter/canter-f99462a ~/.cargo/bin/canter`，再 `canter serve --replace`（旧版的 `--replace` 留在前台）。存盘格式没变。
-- 10-29 第二十八次装 main `f99462a`（`canter --version` 显示 `canter 0.1.0 · f99462a`；比上一版多 P2-124：`canter serve` / `--replace` 能接客户端后打一行 `canter server ready · <版本> · pid <pid>`，自动起的写进 `~/.canter/server.log`）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `fd2ec78`：`cp -p ~/.canter/canter-fd2ec78 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-29 第二十七次装 main `fd2ec78`（`canter --version` 显示 `canter 0.1.0 · fd2ec78`；比上一版多 P2-122：`/new`、`/handoff`、计划批准选「清空上下文实施」开的新会话带上原会话加的目录，目录被删了提示一句、照样开）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `4f38b0b`：`cp -p ~/.canter/canter-4f38b0b ~/.cargo/bin/canter`，再 `canter serve --replace`。只改了终端，存盘格式没变。
-- 10-29 第二十六次装 main `4f38b0b`（`canter --version` 显示 `canter 0.1.0 · 4f38b0b`；代码同 P2-118 合并后，之后只改了文档。比上一版多 P2-118：`canter --add-dir <路径>`（可写几次，配合 `-c` / `--resume`）和 `/add-dir <路径>` 给会话加目录，跟着会话存盘；写进系统提示词，中途加的往后追加一条说明；`@` 能选到这些目录里的文件；「只问执行」下改工作目录和加的目录以外的文件要批准）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `058a564`：`cp -p ~/.canter/canter-058a564 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开加过目录的会话不坏（忽略 `additionalDirectories`，目录说明记录按不认识的跳过），只是没有目录边界和 `@` 里的那些目录。
-- 10-28 第二十五次装 main `058a564`（`canter --version` 显示 `canter 0.1.0 · 058a564`；比上一版多 P2-120：一轮出错停下（重试用完、或认证这类不重试的错误）时，最近一次写出内容的半截回答和思考留给模型，说「继续」能接着写，Esc 没变；P2-121：重试那一行不再带 `retried N times`，最后的错误照旧写次数）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `157db9f`：`cp -p ~/.canter/canter-157db9f ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-28 第二十四次装 main `157db9f`（`canter --version` 显示 `canter 0.1.0 · 157db9f`；比上一版多 P2-110：模型请求出错（限流、5xx、过载、网络、超时）最多重试 10 次，0.5 秒起翻倍、最长 32 秒，`Retry-After` 最多等 60 秒；回复到一半断了丢掉半截整段重发；等重试时对话里有一行 `Retrying in …`；`config.json` 写 `"model_max_retries": N`（0～100）可改，0 不重试，改了要重启服务端；按 Esc 打断的行为没变）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `4a5bb91`：`cp -p ~/.canter/canter-4a5bb91 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开带重试行的会话不坏（不认识的项目跳过），断流丢掉的半截读成正常回答（旧版不认 `status`）；旧版不认 `model_max_retries`，按旧的 3 次重试。
-- 10-28 第二十三次装 main `4a5bb91`（`canter --version` 显示 `canter 0.1.0 · 4a5bb91`；比上一版多 P2-101：模型起的后台命令结束、`monitor` 盯到匹配的输出时，模型空闲就自己开一轮；没人说话最多连续叫醒 10 次，`config.json` 写 `"auto_wake_limit": N` 可改，0 关掉，改了要重启服务端）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `aa2a18a`：`cp -p ~/.canter/canter-aa2a18a ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开带叫醒卡片的会话不坏（跳过不认识的项目），只是不显示卡片、不再叫醒。
-- 10-28 第二十二次装 main `aa2a18a`（`canter --version` 显示 `canter 0.1.0 · aa2a18a`；比上一版多 P2-117：输入框上方 `▸ N background commands` 可以用鼠标点开 `/ps` 列表，点某一条看日志）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `48ae357`：`cp -p ~/.canter/canter-48ae357 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-28 第二十一次装 main `48ae357`（`canter --version` 显示 `canter 0.1.0 · 48ae357`；比上一版多 P2-28 后台长命令：模型 `shell` 放后台、`shell_output`、`shell_stop`，`!cmd &`，Ctrl+B 转后台，`/ps`、`/stop`，命令外套看护进程，服务端被强杀时命令进程组也跟着没）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `ced920e`：`cp -p ~/.canter/canter-ced920e ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开用过后台命令的会话不坏（不认识的事件和项目跳过），后台命令的卡片按已完成显示，`/ps` 没有。
-- 10-28 第二十次装 main `ced920e`（`canter --version` 显示 `canter 0.1.0 · ced920e`；比上一版多 P2-115：计划模式里状态栏写 `Plan (then <档位>)`）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `1736cf5`：`cp -p ~/.canter/canter-1736cf5 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-28 第十九次装 main `1736cf5`（`canter --version` 显示 `canter 0.1.0 · 1736cf5`；比上一版多 P2-103 计划模式：Shift+Tab 第四档 Plan、`/plan`、`submit_plan` 批准框）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `c8d9451`：`cp -p ~/.canter/canter-c8d9451 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开在计划模式里的会话不坏，但按底下那一档照常干活、没有计划模式的限制，方案批准框看不到（P2-103 交叉审查第 9 条）。
-- 10-28 第十八次装 main `c8d9451`（`canter --version` 显示 `canter 0.1.0 · c8d9451`；比上一版多 P2-114：状态栏 `context` 是以压缩线为满的进度条，分支后面 `(+加,-删)`）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `b19fb3a`：`cp -p ~/.canter/canter-b19fb3a ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-28 第十七次装 main `b19fb3a`（`canter --version` 显示 `canter 0.1.0 · b19fb3a`；比上一版多 P2-113：状态栏 `xx% to compact`、各项上色，`config.json` 写 `"auto_compact_tokens": 400000` 可把压缩线调低，改了要重启服务端）。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `4516c70`：`cp -p ~/.canter/canter-4516c70 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版不认 `auto_compact_tokens`（照旧忽略不认识的项，按窗口压缩），存盘格式没变。
-- 10-28 第十六次装 main `4516c70`（`canter --version` 显示 `canter 0.1.0 · 4516c70`；P2-34 合并后的正式版：计划和待办默认开，`config.json` 写 `"plan_enabled": false` 可关）。服务端要用户自己 `canter serve --replace`。
-- 退回到装 P2-34 之前的 `2302c00`：`cp -p ~/.canter/canter-2302c00 ~/.cargo/bin/canter`，再 `canter serve --replace`；旧版打开用过清单的会话不坏，清单不显示。上一次的分支版 `583ef2e` 备份在 `~/.canter/canter-583ef2e`。
-- 10-28 第十五次装 **未合并的分支** `p2-34-todo` 的 `583ef2e`（`canter --version` 显示 `canter 0.1.0 · 583ef2e`；比上一版多清单拖着不勾时提醒模型、工具说明加「做完一步立刻更新」）：用户长程回测用。服务端要用户自己 `canter serve --replace`。
-- 退回上一版 `12ffad2`：旧程序备份在 `~/.canter/canter-12ffad2`，`cp -p ~/.canter/canter-12ffad2 ~/.cargo/bin/canter`，再 `canter serve --replace`。存盘格式没变。
-- 10-28 第十四次装 **未合并的分支** `p2-34-todo` 的 `12ffad2`（`canter --version` 显示 `canter 0.1.0 · 12ffad2`；比上一版多 P2-34 计划和待办，清单默认开）：用户要亲自开着清单测一个长程任务，测完定默认开关再合并。服务端已换新版（用户自己跑的 `canter serve --replace`，10-28 10:20 起）。
-- 退回上一版 `2302c00`：旧程序备份在 `~/.canter/canter-2302c00`，`cp -p ~/.canter/canter-2302c00 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版打开用过清单的会话不坏，清单项目读成 Unknown 不显示（P2-34 交叉审查查过）。
-- 10-28 第十三次装 main `2302c00`（`canter --version` 显示 `canter 0.1.0 · 2302c00`；比上一版多 P2-112 `!` 做成 shell 模式：品红、提示符换成 `!`、下边框 `! for shell mode`）。只改了终端，没重启服务端（还是 `9eb44dd` 起的那个）。
-- 退回上一版 `d69e2f7`：旧程序备份在 `~/.canter/canter-d69e2f7`，`cp -p ~/.canter/canter-d69e2f7 ~/.cargo/bin/canter`，重开终端即可。只改了终端，新旧互相读没问题。
-- 10-28 第十二次装 main `d69e2f7`（`canter --version` 显示 `canter 0.1.0 · d69e2f7`；比上一版多 P2-111 `!` 命令在输入框和对话卡片里标红）。只改了终端，服务端代码没变，没重启服务端（还是 `9eb44dd` 起的那个，不影响）。
-- 退回上一版 `9eb44dd`：旧程序备份在 `~/.canter/canter-9eb44dd`，`cp -p ~/.canter/canter-9eb44dd ~/.cargo/bin/canter`，重开终端即可。只改了终端，新旧互相读没问题。
-- 10-27 第十一次装 main `9eb44dd`（`canter --version` 显示 `canter 0.1.0 · 9eb44dd`；比上一版多 P2-100 全局说明改读 `~/.canter/AGENTS.md`，不再读 `~/.agents/AGENTS.md`）。服务端已换新版（`canter serve --replace`，nohup 起在后台）。`~/.canter/AGENTS.md` 是从 `~/.codex/AGENTS.md` 复制的一份（10-27，用户要用自己实际用的），两份各自独立，改一份另一份不跟着变。
-- 退回上一版 `b78205d`：旧程序备份在 `~/.canter/canter-b78205d`，`cp -p ~/.canter/canter-b78205d ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版读 `~/.agents/AGENTS.md`（现在没有这个文件），不读 `~/.canter/AGENTS.md`。
-- 10-27 第十次装过 main `b78205d`（`canter --version` 显示 `canter 0.1.0 · b78205d`；比上一版多 P2-95 搜不到不画成失败和提示词加 rg、P2-25 输入历史、P2-31 外部编辑器 Ctrl+G、P2-27 做完提醒、P2-26 `!` 直接跑命令、P2-97 干活时 Tab 插队、P2-99 打断时排队的消息放回输入框）。服务端已换新版（`canter serve --replace`，nohup 起在后台）。
-- 退回上一版 `a669963`：旧程序备份在 `~/.canter/canter-a669963`，`cp -p ~/.canter/canter-a669963 ~/.cargo/bin/canter`，再 `canter serve --replace`。P2-26 给 `commandExecution` 加了可选的 `source`，交叉审查查过旧版读新存盘不坏：旧版把 `!` 跑的命令显示成普通命令卡片、回退列表里没有命令轮。旧版不认 `tui.json` 里的通知设置，留着无害；`~/.canter/input_history.jsonl` 旧版不读。
-- 10-27 第九次装过 main `a669963`（比再上一版多 P2-93 输入框鼠标单击定位）。
-- 退回再上一版 `e4259d0`：旧程序备份在 `~/.canter/canter-e4259d0`，`cp -p ~/.canter/canter-e4259d0 ~/.cargo/bin/canter`，再 `canter serve --replace`。只改了终端，新旧互相读没问题。
-- 10-27 第八次装过 main `e4259d0`（比再上一版多 P2-89 `/export` 导出 Markdown 和 `canter -c` / `--continue`）。
-- 退回再上一版 `04db0a3`：旧程序备份在 `~/.canter/canter-04db0a3`，`cp -p ~/.canter/canter-04db0a3 ~/.cargo/bin/canter`，再 `canter serve --replace`。这一版没改存盘格式，新旧互相读没问题。
-- 10-27 第七次装过 main `04db0a3`（比再上一版多 P2-86 handoff 后按两次 Esc 回原会话、P2-87 终端挂断时不再卡住、P2-77 `/theme` 代码配色和 `~/.canter/themes/`，`/statusline` 和 `/theme` 存 `tui.json` 互不覆盖）。服务端已换新版（`canter serve --replace`，nohup 起在后台）。
-- 退回再上一版 `8c29af9`：旧程序备份在 `~/.canter/canter-8c29af9`，`cp -p ~/.canter/canter-8c29af9 ~/.cargo/bin/canter`，再 `canter serve --replace`。旧版不认 `tui.json` 里的 `theme`，照旧用 `ansi`；旧版的 `/statusline` 保存时会整个重写 `tui.json`，把 `theme` 冲掉。
-- 10-27 第六次装过 main `8c29af9`（比再上一版多 P2-76 压缩和 `/handoff` 的语言规矩、P2-49 按词编辑、P2-50 大段粘贴收起、P2-51 拒绝并说一句、P2-52 标签页标题、P2-53 `?` 帮助弹框、P2-54 每轮改了哪些文件和 `/diff`、P2-55 路径中间省略、P2-82 文字发送失败放回草稿）。服务端已换新版（`canter serve --replace`，nohup 起在后台）。
-- 退回再上一版 `011bdc9`：旧程序备份在 `~/.canter/canter-011bdc9`，`cp -p ~/.canter/canter-011bdc9 ~/.cargo/bin/canter`，再 `canter serve --replace`。用过「拒绝并说一句」（P2-51）的会话，P2-51 交叉审查查过新旧版本不会互相读坏，旧版不显示那句话。
-- 10-27 第五次装过 main `011bdc9`（P2-74 `/context` 弹框、P2-75 `/files`、`/mcp`、`/skills` 弹框和排版）。再往前 `a6af4ae` 备份在 `~/.canter/canter-a6af4ae`。再往前的 `71c3507`（换提示词之前；不认 `tui.json`，留着无害；会话存盘多出的 `segments` 旧版读时忽略）、`f2c02d6`、`c5d2efe` 备份在 `~/.canter/canter-<提交号>`。
-- 10-27 装过 main `a6af4ae`（含 P2-69～P2-71 新的系统提示词、工具说明、压缩和 /handoff 说明，P2-73 一次拖多张图片，P2-63 `/statusline` 选择框和 `~/.canter/tui.json`）。
-- 10-27 装过 main `71c3507`（含 P2-66 跳到底部提示）。
-- 10-27 装过 main `f2c02d6`（含 P2-65 命令卡片显示整条命令并上色、输出用粗竖线）。
-- 10-27 装过 main `c5d2efe`（`canter --version` 显示 `canter 0.1.0 · c5d2efe`；比上一版多 P2-48 用户消息底色、P2-61 diff 上色和行号栏、P2-56 流光、P2-59 Esc 撤回刚发的消息、P2-62 压缩时显示 Compacting、P2-60 状态栏定制）。服务端已换新版（`canter serve --replace`，nohup 起在后台）。用户的 `~/.canter/config.json` 加了 `statusLine` 指向 `~/.canter/statusline.sh`（10-27 主控写的，用 `/usr/bin/jq`），改前的配置备份在 `~/.canter/config.json.bak-p2-60`（0600）。
-- 退回上一版 `87259d5`：旧程序备份在 `~/.canter/canter-87259d5`，`cp -p ~/.canter/canter-87259d5 ~/.cargo/bin/canter`，再 `canter serve --replace`；旧版不认 `statusLine`，留着无害。
-- 10-26 装过 main `87259d5`（0.1.0，`canter --version` 显示 `canter 0.1.0 · 87259d5`；含 P2-47 启动欢迎头和 `--version`、P2-46 可点的链接和路径、P2-44 对话搜索 Ctrl+F、P2-45 拖选复制和 `/copy`、P2-58 思考用时从发出请求算起和网页标题、P2-40 Ctrl+O 展开和思考、P2-41 工具卡片、P2-42 空行和状态行、P2-43 每轮用时、P2-38 markdown 表格、P2-39 代码块语法色和批准框命令上色、MCP 每个服务可配 `startup_timeout_sec` / `tool_timeout_sec`、P2-23 撤销和回退、P2-35 网页编码、P2-36 展示层颜色、P2-37 diff 新画法、P2-13 网页抓取、P2-24 @ 引用文件、P2-12 MCP、P2-29 服务端启动误报修复、P2-16 全屏界面、P2-1 斜杠命令、P2-15 缓存命中、P2-2 思考档位和切模型、P2-3 技能、P2-19 全局 AGENTS.md、P2-4 提问框、P2-6 两行状态栏、P2-20 Shift+Tab 轮换权限、P2-5 图片输入、P2-7 用量和花费、P2-8 /context 和 /files、P2-9 /btw、P2-10 /handoff、P2-11 /review；上一版是 `37489fe`）：`cargo install --locked --path crates/canter`，程序在 `~/.cargo/bin/canter`。不是系统服务，服务端由客户端在后台起，状态在 `~/.canter/`（DESIGN 第 15、16 条）。
-- 换版本：在 main 上重新 `cargo install --locked --path crates/canter`，再 `canter serve --replace`（`97e503a` 起换完自己退出）。
-- 退回：按 `~/.canter/server.json` 的 pid 停服务端（SIGTERM），`cargo uninstall canter`。`~/.canter/` 有会话和 key，删不删问用户。
-- 用过 `/rewind` 退回对话的会话，不要用 `49216a5` 以前的版本打开：旧版不认退回记录，会显示退掉之前的完整对话、并把它发给模型；在旧版里接着聊过再升级回来，对话会乱（P2-23）。已退回的文件不受影响。
+- Mac：在本仓库里 `canter upgrade`。服务端由 `canter service install` 装的登录服务起。12-10 有一次装好程序后卡在替换服务端半小时，没查出在等什么，停掉后 `canter upgrade --now` 换上。
+  - 远程 `5090` → `http://127.0.0.1:8791/`，隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.5090.plist`（经中转机，登录自起、断了重连），日志 `~/Library/Logs/canter-tunnel-5090.log`。停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.5090`。
+  - 远程 `gcp` → `http://127.0.0.1:8792/`（令牌在 gcp-canter-dev 上发，客户端名 `mac`），隧道 `local.canter-tunnel.gcp.plist`（直连 `gcp-canter-dev`），日志 `~/Library/Logs/canter-tunnel-gcp.log`。停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.gcp`、`canter remote remove gcp`，GCP 上 `canter remote token remove mac`。
+- 5090（`my-5090d-host`）：源码 `~/canter-linux/canter`（GitHub 克隆），程序 `~/.cargo/bin/canter`。升级：`git pull` 再 `canter upgrade`；连不上 GitHub 时从 Mac 打 git bundle 经 SSH 传过去再 `git pull` bundle。
+  - 服务端归 systemd 用户服务 `canter-server.service` 管，去中转机的隧道是 `canter-relay-tunnel.service`（断了 10 秒重连），linger 开着。停用：`systemctl --user disable --now canter-relay-tunnel canter-server`。
+  - `config.json` 有 `"remote": {"listen": ["127.0.0.1:8790"]}`，令牌 `mac` 一个；模型只有 deepseek 一家，含 key（用户同意）。
+  - 评测留下的东西还在：测试 HOME `~/canter-linux/accept-home`（里面另有一份同样的 key）、`~/canter-linux/p2-274-*`、89 个题目镜像。P2-274 已关，删不删要问用户。
+- gcp-canter-dev（GCP 上跑 canter 的开发机，不是中转机 `gcp-relay`；2 核 4 GB）：源码 `~/src/canter`，程序 `~/.cargo/bin/canter`，服务端同样归 `canter-server.service` 管。升级：先 `export PATH=$HOME/.cargo/bin:$PATH`（非交互 SSH 没有 cargo，否则报 `cannot inspect the canter repository`），`git pull` 再 `canter upgrade`；编译约 25 分钟，放后台等它完，别设几分钟的限时，先 `cargo build` 预编没省多少。
+- 5090 和 GCP 升级完都要交回 systemd（P2-304 做完前）：按升级输出里「Server ready (pid …)」的 PID 停掉升级起的服务端，再 `systemctl --user start canter-server`。PID 取错、旧的没停掉会触发重启频率保护，`systemctl --user reset-failed canter-server` 后再起。
+- 升级卡在「Waiting for running turns to finish」：有会话的一轮没结束（比如开着后台 `http.server`）。能打断时先 `systemctl --user stop canter-server` 再 `canter upgrade`。
+- 退回到老版本前注意：退到 `07545fd` 之前，先删掉只跑一次的定时任务（旧版读不出含 once 的任务文件）；退到 P2-330、P2-332 之前，聊天和 Work 会话会变成普通写代码会话，回到新版种类还在。
 
 ## 机器和环境
 
@@ -145,375 +32,77 @@
 
 ## 还没派的
 
-第一期 P1-1 到 P1-14 都做完了（P1-10 第 1 到 3 条除外）。排着的：
+12-23 清过一遍，关掉 25 件，只留这 6 件。以后有想法了再加，不提前占号。
 
-- 第二期：总单是任务 P2-96（`docs/任务/P2-96-第二期剩下的先后次序.md`）；最早的需求单 P2-0 10-29 已关，只留作来源。10-27 晚起：第二期扩成 23 件（另加 P2-103 计划模式、104 沙箱、105 用久变慢、106 搜网页、107 安装部署、108 按命令放行的规则、109 花费上限、110 中断后接着跑），以 P2-81 收尾。做完了 P2-1～P2-13、P2-15、P2-16、P2-19、P2-20、P2-23、P2-24、P2-29、P2-35，P2-18 展示层分件 P2-36～P2-42 和补充 P2-43～P2-48、P2-58、P2-61 做完，P2-18、P2-33 出了方案（P2-17 并进 P2-18）。
-  - 10-27 做完 P2-64（别家提示词调研）、P2-65（命令卡片），已装 `f2c02d6`。
-  - P2-14、P2-22、P2-25～P2-28、P2-30～P2-34、P2-49～P2-55、P2-57、P2-63：各有一份入队的任务文件，要做时主控补全、给用户看过、说派才派。顺序见 P2-0「10-26 重排剩下的」：展示层一件接一件（10-26 改成 P2-58 → P2-45 → P2-44 → P2-46 → … → P2-56）（P2-43～P2-56 是 10-26 补的；P2-44～P2-48 等用户试完 P2-43 那一版再分解），然后是 P2-57 系统提示词（先出方案），之后是支持长任务的 P2-34 → P2-28（P2-27 可同时做），再往后 P2-25 等（P2-0 经过 10-26 最后一条）；P2-33 实现前要用户定方案 §7 的 4 个问题。
-  - P2-21 插件系统 10-26 挪到第三期。
-- P2-302 隧道自动重连（`docs/任务/P2-302-隧道自动重连.md`）：装好了，等用户测断代理、Mac 睡醒、重启 5090 三项，再收尾。
-- P2-304 Linux 升级后服务端不归 systemd 管（`docs/任务/P2-304-Linux升级后服务端不归systemd管.md`）：只记下，碰到再修。
-- P2-310 远程版本提示只在真不兼容时报（`docs/任务/P2-310-远程版本提示别乱报.md`）：接在 P2-294 后做（用户 11-17）。
-- 远程连接后续（11-17 从 P2-300 拆出，P2-300 只留作来源），按先后：
-  - P2-149 外部通知（推到手机）：下一件；只靠 canter 服务端发，不经 corral、paddock；开工前定用哪家推送、发哪些事。
-  - P2-306 iPadOS 客户端（高，比 canter-desktop 先）：先出方案（原生 App、网页还是 SSH 终端 App；iPad 怎么连）给用户定。
-  - P2-305 端到端加密（先试 SSH 直连，iPad 要走 HTTPS 时变高）、P2-307 网页客户端、P2-308 canter-desktop 连远程（转给 canter-desktop）、P2-309 令牌分权限：低，用户定。
-- P2-303 paddock 加 canter 远程这一路（`docs/任务/P2-303-paddock加canter远程这一路.md`）：需求单，ssh + corral 那一路保留，另加 canter 这一路；用户以后转给 paddock 主控。
-- P1-10 修第一期已知问题（`docs/任务/P1-10-第一期已知问题.md`）：第 4、5 条拆成 P1-13、P1-14 已派；第 1 到 3 条（性能）先不做。
+- P2-304 Linux 升级后服务端仍归 systemd 管：下一件。
+- P2-148 续跑时断网久了接着重试：现在断网超过约 2.5 分钟长任务就停，还显示 active。
+- P2-329 定时任务第三步：只做「每次在新 worktree 里跑」，等用户真常用定时任务再做。
+- P2-305 远程端到端加密：暂不做；风险还在（令牌和内容在中转机上是明文）。
+- P2-277 GitHub 发布：等用户觉得稳定了再做。
+- P2-98 贴身助理：长期方向，方案在任务文件里。
 
 ## 已知没修的问题
 
-- 会话搬到另一台机器第一步（P2-334，12-11 合并）交叉审查没改的，详见 `docs/任务/P2-334-交叉审查.md`（用户 12-11 同意不挡合并）：首轮必须改降为建议改的 ① 搬回 A 替换目录的过程中进程恰好崩溃，新旧目录可能各剩一半（4）② `.upload-` 开头、含反斜杠的附件名和 Chat 目录里的空子目录搬不过去（8）③ A 上冻结的那份超过保留期会被清理（B 那份是超集，不丢数据）（10）④ 用户消息恰好以搬家说明开头时压缩会漏掉它（11）⑤ 回退、撤回后搬家说明重复，往返后有两条（12）⑥ 上传或聊天根目录被换成符号链接时打包会带出目录外的东西（14）；首轮建议改 1、2、4、5（导入时按存储的严格规则验证、源端早报 `tooLarge`、终端搬运中仍能按 Enter 发送、新订阅者拿不到当前搬运状态）；复核遗留：旧操作过期后又搬到第三台时客户端可能误判已确认（原 2 余下）。（子会话迁移语义、等输入建议记账没超时、冷会话确认尾部缺关闭事件三项已由 P2-335 修掉。）
-- Code 会话搬到另一台机器（P2-335，12-11 合并）交叉审查没改的，详见 `docs/任务/P2-335-交叉审查.md`（按规矩建议改不挡合并）：① 第一次搬到没有这个仓库的机器、克隆失败（私有远端拿不到非交互凭据，或 120 秒克隆不完）时只回笼统的 `Git could not complete the workspace operation.`，发生在 A 确认之后，客户端取消并收回 A，不丢东西但说不出原因（建议改 2）② 原地还原中途超时、写盘失败或进程崩溃时，A 的工作区可能停在半截、`.git/index.lock` 可能留着，备份引用 `refs/canter/move-backup/<id>` 能恢复但没地方提示它的名字（建议改 3）③ 增量包基点只看同名远端跟踪分支，本地特性分支退回完整历史（可以不改 1）④ 目标上的 worktree 是游离 HEAD，DESIGN 没写、搬家说明没告诉模型原分支名（可以不改 2）⑤ sparse-checkout、skip-worktree、assume-unchanged 标记原地还原后会丢（可以不改 3）。
-- Work 会话搬到另一台机器（P2-336，12-11 合并）交叉审查没改的，详见 `docs/任务/P2-336-交叉审查.md`（按规矩建议改不挡合并）：① 原文件夹改名、挪走、删掉或被整个换掉后（或清理过对面 `~/canter-moved/<id>` 再搬过去），搬回导入回 `workspaceChanged`，会话回不来，Work 没有 Code 那种「搬到新位置」兜底；改法是原文件夹不可用时按首次搬入处理（建议改 3）② 写回 A 时进程崩溃，文件夹可能停在一半，旧版本留在文件夹里的 `.canter-move-*`，没有提示、下次搬出会被打包（建议改 4）③ 搬走期间 Finder 打开过文件夹会多一条 `.DS_Store` 冲突（可以不改 1）④ B（Linux）上只差大小写的两个文件名搬回 macOS 会整次回滚，提示没说清原因（可以不改 2）⑤ 搬过去的目录一律 0700，B 改过的文件到 A 上不保留扩展属性和硬链接（可以不改 3）。另：带符号链接（如 `.venv`、`node_modules/.bin`）的文件夹整次拒绝搬运，是有意的取舍。
-- 定时任务测试 `canter-server` 的 `http::schedules_tests::history_cap_preserves_active_waiting_run_and_prevents_overlap` 在全套并行负载下偶发失败（12-11 P2-335、P2-336、P2-337 合并前全套各失败一次，每次约 33 秒；单独复跑 0.6 秒通过。P2-334 合并前全套没失败，从 P2-335 起每次全套都失败，可能是并行负载变重后撞上它自己的超时），和这三件改动无关，没查根因。
-- 浏览器 MCP（rein 需求第 33 条第 1 点，12-11 主控评估，用户同意先不做）：MCP 进程整个服务端只起一份、工作目录是服务端的（`~/.canter`），canter 不声明 MCP roots。Playwright MCP 只许写它的工作目录和其下 `.playwright-mcp`，所以 agent 指定存到项目目录或 `/tmp` 的截图会被拒、重试一次才成，截图都堆在 `~/.canter/.playwright-mcp`；Playwright 只在启动时读一次 roots，共用进程下声明 roots 解决不了。所有会话共用一个浏览器，几个会话同时用会互相看到对方的标签页。根治要每个会话一份 MCP 进程（大改，GCP 4 GB 内存也是问题）；不改 canter 的缓解办法是给 Playwright 配 `--output-dir`。截图本身照常进会话，客户端用 P2-337 的 `sessionImages` 取。
+只记会碰到的、会丢东西的和放宽安全的。各件审查没改的小意见看 `docs/任务/<编号>-交叉审查.md`。
 
-- 定时任务第一步（P2-325，12-09 合并）交叉审查没改的，详见 `docs/任务/P2-325-交叉审查.md`：首轮必须改降为建议改的 ① 两个客户端并发改同一任务可能把权限档等写回旧值（1）② 睡醒后 60 秒宽限内的那次照跑（2）③ 系统钟往回拨同一时刻再跑一次（3）④ 写盘失败时接口结果和实际执行不一致（5）⑤ 停机与刚开的定时轮、关闭期间到点的那次没记错过（7、8）⑥ 重启时运行状态判定可能覆盖真实状态（9）；首轮建议改 4 条（改和恢复不校验目录、长停机错过次数封顶 10000、只指定思考档位时默认模型变了静默改档、子会话转发的批准不显示等批准）；复核降级的 ⑦ 等批准时人工 `/btw` 的花费算进运行记录 ⑧ 运行结束时还有后台命令的会话之后不释放；复核建议改 2 条（活跃运行在长历史里查不到、恢复与订阅之间定时轮结束会 409）；第二轮复核 ⑨ 服务器用带夏令时的 POSIX `TZ` 时列表时差标签混用，以及 `TZ=:/etc/localtime` 时返回空时区名。都要碰罕见时机或出错，不放行该问人的事；三台（上海、UTC）没有夏令时。
-- 定时任务只跑一次（P2-327，12-09 合并）交叉审查没改的，详见 `docs/任务/P2-327-交叉审查.md`：必须改降为建议改的 ① 到点那一刻改名，并发写回可能让原定那次跑两次（1）② 预留已落盘、开会话前开始升级，原定那次不跑、记中断（2）③ 写盘失败时可能漏跑或重跑（3）④ 服务端时区是 POSIX 写法又有夏令时、或时区名为空时客户端换算 `--once` 会错（6）⑤ 夏令时跳过的钟点被换到下一小时（7）⑥ 跨夏令时补跑后列表里原定时间差一小时，只影响显示（8）⑦ 醒来晚不到 60 秒不写晚跑说明、失败原因会覆盖晚跑说明（9）；建议改：到点前手动暂停、到点后只改名字的会显示成 `done`；读到认不出的类型再写盘会丢掉原定义（回滚到 `07545fd` 之前先删掉 once 任务，旧服务端读不出含 once 的任务文件）；复核另记 `once.at` 取时在拿写入锁之前。
+会丢东西或停在半截（都要碰上崩溃、超时或少见操作）：
 
-- 定时任务新结果提醒和已读（P2-326，12-10 合并）交叉审查可以不改、没做的，详见 `docs/任务/P2-326-交叉审查.md` 意见 3：TUI 每次切到或重连到定时会话都发一次标已读，已读的也照样写一遍 `schedules.json`、推一条 `runChanged`，结果对，只是多写盘、多推送；想省就在 `mark_read` 里状态没变时只回计数。
-- Work 每轮文件清单（P2-333，12-10 合并）交叉审查可以不改、没做的，详见 `docs/任务/P2-333-交叉审查.md`：大文件夹（超过 10,000 项或 1 秒扫不完）每轮都显示 `Workspace scan incomplete`，嫌吵再改；P2-333 之前建的 Work 会话重开后旧轮末尾不再列工具改动，新终端连旧服务端时 Work 轮末不列文件（过渡期）；轮末扫描持会话锁最多约 1 秒。（意见 1 已在 main 上补：子目录读不了只标不全。）
-- Work 会话（P2-332，12-10 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-332-交叉审查.md` 意见 2：子 agent 不记种类，直接对 Work 会话的子会话 `POST /v1/sessions/{子 id}/resume` 会按写代码会话打开（写代码提示、全局指令、钩子，没有自带技能）；终端和 rein 现在都不直接 resume 子会话，碰不到；改法：`create_child` 也写种类，或 resume 时沿父链取种类。退回 P2-332 之前的版本时，Work 会话按写代码会话恢复，`work-skills/` 留在磁盘上旧版不清，回到新版种类还在。（意见 1、3 已在 main 上补：exec --last 只接写代码会话；Work 提示补被拒不绕、不复述密钥、压缩摘要。）
-- 会话文件下载（P2-331，12-10 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-331-交叉审查.md` 意见 1：整份文件读进内存再发，几个下载同时进行各占最多 100 MiB（GCP 只有 4 GB），`HEAD` 也会整份读，没有整体超时、客户端断开也不停；以后改成流式读，按打开文件的长度定 `Content-Length`，加按大小放宽的超时。
-- 聊天会话（P2-330，12-10 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-330-交叉审查.md` 意见 1、4、5（意见 2、3 已在 main 上补：聊天提示写明 write/edit 只维护记忆、带打开日期）：① 用 apply_patch 的模型（OpenAI freeform）下聊天写不了全局记忆（白名单加 `apply_patch` 即可，执行器已限定只写全局记忆）；④ fork 出来的聊天读不了原聊天上传的文件（README 已写明 fork 另起上传范围）；⑤ 退回旧版时聊天会话变成普通写代码会话（cwd 是 `…/canter/chats/<id>`，信任后有 shell/write），旧版不清 `chats/`，旧版 `canter chat` 会把 chat 当第一句话开写代码会话；回到新版种类还在，不丢数据。
+- 会话搬到另一台机器（P2-334～P2-336）：
+  - 搬回来写盘途中进程崩溃，目录可能新旧各一半。Code 的备份在引用 `refs/canter/move-backup/<id>`，Work 的旧版本在文件夹里的 `.canter-move-*`，界面都不提示。
+  - Work 的原文件夹改名、挪走或删掉以后搬不回来（`workspaceChanged`）。
+  - 对面没有这个仓库、克隆又失败时，只报 `Git could not complete the workspace operation.`，不说原因；会话收回原机器，不丢。
+  - 带符号链接的 Work 文件夹（`.venv`、`node_modules/.bin`）整次拒绝搬，是有意的。
+- 删 detached worktree（P2-317）时，只在它 HEAD 上的提交删后没有引用（用户 12-06 定先不补）；删除会连被忽略的文件（`.env`）一起删。
+- 建 worktree 途中被超时或断开杀掉，会留下 locked 的半截 worktree，要回终端 unlock、`remove --force`。
+- `/rewind` 只退 canter 自己的 `write`、`edit`、`apply_patch`，shell 和 MCP 改的不退。
 
-- 自动审查档（P2-323，12-09 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-323-交叉审查.md`：① 子 agent 判定时档位和只读标志分两次借父会话的 watch（第二轮复核），父会话恰在两次借用之间从「autoReview + Plan」切到「alwaysAsk」时，子会话可能用旧档位采用之前的模型批准；改法是一次借出整份 `AgentPolicy`，用户 12-9 选不改。② 从子会话 fork 出的会话，主 agent 派的任务被当成用户原话（意见 4）。③ 「清上下文实施计划」的计划全文算用户原话（意见 5，主控认为合理）。④ 审查回答被截断或带 Markdown 围栏仍可批（意见 6）。⑤ 审查费触发目标预算收尾后仍开批准框（意见 8）。⑥ 收集历史时字符上限和取消边界太晚（意见 9）。⑦ 新终端连旧服务端时 Shift+Tab 卡在询问档，三台一起升级碰不到（意见 10）。⑧ 子会话里用户直接发的话也被标成主 agent 写的（复核建议改 2）。
+长任务和花费：
 
-- 往会话里传文件（P2-322，12-08 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-322-交叉审查.md` 意见 1、2（三台都没设 `XDG_DATA_HOME`、默认路径上没有符号链接，碰不到）：① Linux 上导出了绝对路径的 `XDG_DATA_HOME`、只换 HOME 不设 `CANTER_HOME` 另起服务端时，两个服务端共用上传根，启动时的孤儿清理会把对方所有会话的上传文件删掉；改法：上传根里记属主状态目录，不是自己的就跳过清理。② 默认上传路径中间某级是符号链接（如 stow 把 `~/.local` 折成链接）时，每次上传回 500；改法：上传根及以上按配置路径跟随链接打开，会话目录往下照旧不跟随。
-- 会话工作区按内容搜（P2-321，12-08 合并）主控和交叉审查同一条建议改、没做的，详见 `docs/任务/P2-321-交叉审查.md` 意见 1：每个候选文件都重做一遍 `/file` 的受保护路径准备和逐级解析，估算每个文件约 0.3 毫秒，几万个文件的仓库可能 5 秒内搜不完、回 `incomplete: true`。有时限兜底，不越权、不挂住。真常碰到时另开一件：按请求只准备一次受保护路径和根，要动 canter-tools 共用代码，先问用户。
-- 撤销带预期状态（P2-318，12-06 合并）交叉审查建议改、没做的：`expect` 不一致时 `changed` 消息里的路径是相对仓库根的写法，不是客户端传来的原样（cwd 是子目录时 `a` 显示成 `sub/a`，cwd 是仓库根时 `./~/x` 显示成 `~/x`），只影响提示文字。
-- 偶发测试：`canter-core::suggestions no_example_for_non_git_empty_git_disabled_or_timed_out_git` 12-06 合并 P2-318 后的全套里失败一次（跑了 7 秒，单跑 3 秒通过），像是负载下的时间抖动，没查原因。
+- 目标续跑：服务端重启或请求最终失败后，目标仍显示 active，其实已停；发一句话或 `/goal resume` 才接着做（P2-148）。
+- 用订阅跑 `/goal` 时美元预算算不到订阅的请求，拦不住原地打转。
+- 自动审查档转给人的批准会一直等，没人在就停在那里。
+- `canter exec` 因客户端出错退出（比如 `| head -n 1`）时，服务端那一轮会接着跑、接着花钱；开终端按 Esc 打断。
+- 没有终端连着时，一轮结束仍会发一次「下一句建议」请求。
+- 压缩线设到约 4 万以下时，压缩后带回的文件会让它反复压缩。
+- 长程护栏会把输出一直不变的合法轮询（`sleep 30; tail log`）在第 5 次停下；发一句就能继续。
 
-- git 分支和 worktree（P2-317，12-06 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-317-交叉审查.md`（README 已写明这三条）：① 删 detached worktree 时，只在它 HEAD 上的提交（`checkout --detach` 后又提交、交互式 rebase 停在中途）删后没有引用，接口回 200；改法：detached 时删前 `git rev-list -n1 HEAD --not --branches --tags --remotes` 非空就拒绝；用户 12-06 定先不补，记着。② 建 worktree 检出途中被超时或客户端断开杀掉，留下 locked（`initializing`）的半截 worktree 和已建的分支，经 canter 删不掉、重建不了，要回终端 unlock、`remove --force`、删分支；改法：建不跟着客户端断开，或接受现状。③ 删除会连被忽略的文件（`.env`、构建产物）一起删；只被全局 ignore 忽略的文件，列表算 dirty、删除却放行。
+安全边界：
 
-- 会话工作区 git 写操作（P2-316，12-06 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-316-交叉审查.md` 第 4～7 条：① 撤销超过 60 秒只回 `timedOut`，不说已有文件挪进了哪个回收目录（文件在 `~/.canter/workspace-trash/` 下，没丢）。② 指向仓库外的符号链接、悬空链接不能按路径暂存或撤销（`all` 暂存不受影响）；未跟踪目录里有这种链接时整个目录撤销不了。③ 钩子输出里带 `'Cargo.lock'` 之类、服务端 cwd 恰有同名文件时，钩子失败会被报成 409 `locked`。④ 提交签名要 pinentry、macOS 钥匙串弹窗时会等到 5 分钟超时（不卡死）。回收处 `~/.canter/workspace-trash/` 不自动清理。
+- 沙箱只挡 `~/.ssh`、`~/.aws`、`~/.gnupg` 和状态目录，别处的凭证（`~/.cargo/credentials.toml`、`~/.npmrc`、`~/.netrc`、`~/.config/gh/hosts.yml`、`~/.docker/config.json`、`~/.git-credentials`）可读，「全部允许」下能联网带出。
+- Linux 沙箱里能连 HOME 里 Docker Desktop、1Password 的 socket。
+- 「全部允许」下的 rm 检查只管关键路径本身，家目录下的文件夹和兄弟项目照旧直接删（用户 10-30：「暂时这样」）；`bash -c "rm -rf $DIR"` 这类不查。
+- 禁止规则只看每段命令开头，`X=1 cargo publish`、`timeout 600 cargo publish`、`bash -c "…"` 认不出。
+- `read` 读 PDF 时起的 `pdftoppm` 在沙箱外跑。
+- 按 `write|edit` 配的 PreToolUse 钩子拦不到 `apply_patch`，要另加 matcher，也拿不到补丁内容。
 
-- 可选会话环境（P2-295）交叉审查建议改、没做的，详见 `docs/任务/P2-295-交叉审查.md` 第 1 条：passwd 里查不到服务端用户，或 passwd 的 HOME/SHELL 不能用（含 SHELL 为空）时，服务端直接起不来；改之前不读 passwd，这类机器照样能起。用户的 Mac、5090、Terminal-Bench 容器都碰不到；会碰到的是 `docker run --user <没登记的 uid>`、musl 静态版跑在 LDAP/SSSD 账号上。改法：拿不到可用账号时退回进程环境的 HOME、跳过探测，doctor 写原因。
-- 远程客户端（P2-297）复核「可以不改」的两条，详见 `docs/任务/P2-297-交叉审查.md` 复核意见：`canter remote add` 等令牌输入时被 SIGQUIT/SIGTERM 直接杀掉，终端回显不恢复（Ctrl+C、Ctrl+Z 没事；碰到时 `stty sane`）；远程 `canter exec` 断线期间会话被删，会一直重试不退出，只打一次原因。
-- 工作区查询搬到服务端（P2-299）交叉审查建议改、没做的，详见 `docs/任务/P2-299-交叉审查.md`：① 状态栏的工作区请求失败（服务端 `serve --replace`、升级换进程那几秒，或会话被别的终端关掉）时分支名和改动行数被清空，原来本机读文件不会；改法：出错保留上一次的值。② Linux 上 `canter upgrade` 换掉程序文件后、服务端换掉前，`@` 的文件遍历 worker 按旧路径起不来，提示 `could not start workspace file scan`（PDF worker 同样；macOS 不受影响）；换一下服务端就好。③ `docs/DESIGN.md` 开头多了一段 P2-299 摘要，和第 8、15 条重复，该并进去。
+远程和 Linux：
 
-- Linux 沙箱（P2-272，11-10 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-272-交叉审查.md`：
-  - seccomp 连 netlink 也挡，node 的 `os.networkInterfaces()` 在 Linux 沙箱里报错；启动时打印局域网地址的开发服务器（create-react-app `npm start`、webpack-dev-server、`next dev`）可能起不来。改法是放行 `NETLINK_ROUTE`，属于放宽限制，要先问用户。
-  - HOME 里的 Docker Desktop（`~/.docker/desktop/docker.sock`）、1Password（`~/.1password/agent.sock`）的 socket 没盖住，墙里能连；macOS 上连不上。
-  - cwd 是 HOME 且还没有 `~/.cargo`、`~/.npm` 时，命令运行期间墙外会出现同名空文件（应建目录占位）。
-  - 每条命令启动前把 cwd 整棵树走一遍找 `.git`：cwd 是 HOME 时每条命令多十几秒；新增目录在 cwd 里时同一棵树走两遍。
-  - 命令输出里出现 `bwrap:` 就被当成沙箱没起来，末尾会追加「Install bubblewrap」的提示。
-  - 批准写 `/tmp`、`XDG_RUNTIME_DIR` 本身时，实际给的是空的只读目录，命令报 Read-only file system、看不出原因；cwd 是 `/tmp` 时同样。
-  - 两个平台都有：批准写一个不叫 `.git` 的独立 gitdir（`--separate-git-dir` 建的、裸仓库）时，里面的 config、hooks 不锁。
+- 5090 的隧道断线后偶尔几分钟挂不上（11-18 碰到一次，约 7 分钟，`remote port forwarding failed for listen port 8790`），之后自己恢复。推测是中转机上旧连接半死占着端口，没查清；再碰到先把中转机 sshd 日志级别调高（经过见 P2-302）。
+- 会话文件下载把整份读进内存，几个同时下各占最多 100 MiB，GCP 只有 4 GB。
+- 按内容搜在几万个文件的仓库里可能 5 秒搜不完，回 `incomplete: true`。
+- 开发服务器在 Linux 沙箱里可能起不来：netlink 被挡，node 的 `os.networkInterfaces()` 报错。改法是放宽限制，要先问用户。
+- Linux 沙箱里 cwd 是 HOME 时，每条命令多十几秒（整棵树找 `.git`）。
 
-- Terminal-Bench 适配器（P2-260，11-10 合并），详见 `docs/任务/P2-260-交叉审查.md`：
-  - canter 本身：没有「只停子 agent、不停后台命令」的办法，题目结束时还有子 agent 在跑，适配器只能停服务端，模型起的后台服务跟着停（结果 metadata 标 `server_stopped_for_sub_agents`，全套跑完逐题看）。
-  - 适配器建议改、没做的：exec 被 KILL 或报错退出（没确认回合停了）时不停服务端，主回合可能还在跑；取消路径停 canter 失败只记 `metadata.errors` 照样判分，`report.py` 不在顶层列出带 errors 的题；运行时不检查 Harbor 版本、依赖没锁；结果文件里 `credential_scan`、`binary_sha256` 等字段 README 没写怎么生成；结果文件不记适配器版本（试跑三题是 `126beac` 的适配器跑的）；改了超时逻辑后没再跑无模型超时探针。
+ChatGPT 订阅：
 
-- Linux 支持（P2-160，11-10 合并）交叉审查「可以不改」、没做的：缺系统 CA 的英文提示靠比对 rustls 报错原文认出（`crates/canter-server/src/model_catalog.rs` 约 193 行），升级 reqwest / rustls 改了原文时退回成通用报错（照样退出 1、不崩）；钉住它的测试只在 Linux 跑，升级这两个依赖后在 Linux 上跑一下 `missing_system_ca_certificates_reports_installation_help_without_panicking`。开发时 Linux 全套里 `mcp::http_mcp_ignores_server_proxy_environment` 偶发一次记到 2 个连接，单跑和 10 轮重跑都没复现。其余审查建议记在 P2-272、P2-260 任务文件里。
+- 登录失效后，目录里的模型从 `/model` 整个消失，只剩配置里手写的，界面不说原因；`canter auth login chatgpt` 后恢复。取目录失败的原因也不进日志。
+- 换另一个 ChatGPT 账号登录会报 `IdentityMismatch`，要手动删 `~/.canter/auth/chatgpt/` 里的文件。
 
-- eval 工具（P2-257，11-09 合并）交叉审查建议改、没做的：
-  - 「用时」取会话第一条到最后一条事件，一轮结束后的「下一句建议」请求和 corral 关闭时的状态也算进去，所以 `collect` 早跑晚跑差十几二十秒（P2-261 重出第一轮的表时三次各多 16～24 秒）。改法：算到最后一个 `turn.completed`（`eval/src/collect.rs` `metrics`）。
-  - 源模型写了 `supported_reasoning_efforts`、里面没有题目要的档位时，`set_reasoning` 会自己把档位补进列表，不报错（`eval/src/config.rs`）。
-  - `prepare` 中途失败（worktree 或 setup 失败、`state.json` 还没写）会留下半截 run，`canter-eval clean` 清不掉，同名 run 也不能再 `prepare`；只能换 run 名或手动删 run 目录（`eval/src/prepare.rs`）。P2-264 后一道题可以有几个仓库：第二个仓库的 worktree 或 setup 失败时，前面已建的 worktree 也留着、没有记录，要手动 `git worktree remove`（P2-264 交叉审查第 2 条，主控降为建议）。
-  - 可以不改：eval 状态目录只拒绝 canter 状态目录的直接上级，更上面的没拦；缺省 `~/.canter` 时碰不到（`eval/src/paths.rs` `refuse_daily_state`）。
-  - 子 agent 题（P2-258，11-10 合并）交叉审查建议改、没做的，都要少见的操作或故障才碰到，详见 `docs/任务/P2-258-交叉审查.md`：
-    - 主会话对已结束的子 agent `send_input` 让它补查，`steer` 仍当它已结束，可能提前退出；
-    - 插话发出去了但进度没落盘就重开 `steer`，会重发；
-    - 重新 `grade` 时采集失败，沿用上次的 `session-data.json`，可能假过；
-    - `blockedRgReplace` 按空格分词，引号和 `--` 后面的 `-r` 会数错；
-    - 插话按原文回退匹配轮次，没限定发送之后、没一对一占用；
-    - 答案检查不认毫秒的逗号千分位（`10,000 ms`）。
-  - 没有主仓库的题（子 agent 题）`clean` 以后不能重新 `grade`：判分命令在已删掉的会话目录里跑，报 `No such file or directory`。P2-269 验收时临时 `mkdir -p <worktrees>/<轮次>/@repos/<次>` 跑完再 `rmdir`（判分只读 `$RUN_DIR/session-data.json`）。
-- `wait_agent` 交互轮不等（P2-270，11-10 合并）交叉审查建议改、没做的，详见 `docs/任务/P2-270-交叉审查.md`：
-  - 不等时 `wait_agent` 仍不计入长程护栏的重复保护（`crates/canter-core/src/long_run.rs:28`，11-08 用户定的规则）。模型不理提示、连着用同样的 ids 调，会一个接一个地发请求、不提醒也不停。改法：只在真等了时豁免。要改先问用户；验收真跑时看有没有出现。
-  - `wait_agent` 说明措辞：「user-started and report-woken turns return at once」主语是轮次；讲「会等」的那句没列 exec。行为没错，下次改工具说明时顺带（`crates/canter-core/src/agent_tools.rs:79`）。
-- Sub-agents 任务弹框（P2-255，11-08 合并）开发记下、没做的：弹框开着时状态行仍写 `Esc to interrupt`（此时 Esc 只关弹框）；鼠标滚轮在弹框上滚的是底下的对话；终端太矮、弹框画不出来时按键仍先给弹框。
-- 几家同时配（P2-200、P2-201）以后，订阅（opencode go、Kimi Code 等）没有按 token 的价格：状态栏花费显示 `unknown`，和有价格的混用时显示 `$X+?`；`/goal` 的美元预算（P2-109）算不到订阅的请求，用订阅跑长任务时拦不住原地打转烧额度。缓存命中靠服务商报 `cached_tokens` 或 DeepSeek 的字段，不报的家显示 0%。11-04 主控提了两个方向（配置里标订阅、花费显示 `plan` 并按家列 token；`/goal` 能按 token 设预算），用户：「没事，你考虑到这些事情就好了」，没开任务。
-- 界面里跨家选模型（P2-201）开发记下、主控没让改的：`/model` 第二层说明栏的窗口按十进制（1048576 显示 `1049k`，不是 `1024k`）；第二层按键行仍写 `Esc cancel`，实际按 Esc 是回第一层；某一家正好叫 `default` 时第一层会有两行 `default`（`crates/canter-tui/src/commands.rs`）。
-- 几家同时配（P2-200）交叉审查建议改、没做的（第 2 条状态栏并进 P2-201）：
-  - 混用写法时，旧顶层 `models` 里的名字前缀可能和家名撞上（比如旧顶层接 OpenRouter 有 `deepseek/deepseek-v3.2`，又配了一家叫 `deepseek`）：`/v1/models` 把它显示成旧单家的，实际按家名发给了那一家。改法：`load` 里对旧 `models` 每项做和默认模型一样的检查（`crates/canter-server/src/config.rs`）。
-  - 父会话一轮结束、子 agent 还在跑时，父会话能换模型；子 agent 继续用派出时的模型和那一家（key 和地址配对，不串）。改法：换模型时按 `running_agents` 拒绝，或 DESIGN 写明子 agent 一直用派出时的模型。
-  - 路由认不出家名（比如删掉一家后打开它的旧会话）时只回无状态码的 `InvalidRequest`，用户看到 "invalid request"，不知道去改配置。改法：给一句 `model X is not configured` 之类的英文提示。
-- GPT 登录凭证（P2-202，11-04 合并，还没接命令和界面，用户用不到）交叉审查建议改、没做的：
-  - 崩溃留下的 `.tmp*` 临时文件（0600，里面有令牌）不会自动清掉。
-  - P2-203 真登录时留意（审查「可以不改」）：回调地址收到第一个 `state` 不对的请求就判这次登录失败（本机进程能打断登录，Codex 是回 400 接着等）；`CANTER_HOME` 本身是符号链接、或 `auth/chatgpt/` 里有 `.DS_Store` 这类不认识的文件时整个凭证目录打不开；HTTP 客户端写了 `no_proxy`，要靠代理环境变量才能连 OpenAI 时会连不上（11-04 用户真登录没用代理环境变量，走通了）。
-- GPT 登录命令（P2-203，11-04 合并）交叉审查建议改、没做的：
-  - 当前账号退出或要重新登录以后，`canter auth login chatgpt` 一定复用这条记录的注册，换不了另一个 ChatGPT 账号（浏览器里登别的账号会报 `IdentityMismatch`），命令行里也没有新建注册的办法，只能手动删 `~/.canter/auth/chatgpt/` 里的文件。改法：不带 accountId 时一律新建注册、换回来的身份和已有记录相同就当复登那条；或者给 `login` 加一个新建的选项（命令形状要问用户）。至少换成看得懂的英文提示。真登录时顺带看：当前账号已登录时再登同一个人，真服务器给新 client id 还是同一个。
-  - 记录按随机 UUID 排序，新登录一个账号可能让已有账号的序号整体变掉，照记住的序号 `use`、`logout` 会选到别的账号。改法：按加入顺序排（`chatgpt_auth/mod.rs`、`crates/canter-server/src/account.rs`）。
-  - 可以不改：`login/start` 返回前（有待作废令牌、连不上 OpenAI 时最长约一分钟）按 Ctrl+C 没反应；错误提示直接打内部名字，比如 `ChatGPT credentials: Network (HTTP None, code None)`；`status` 的列没对齐。
-- GPT 接入对照官方文档（P2-208 前半，11-05 Codex 核对，详见 P2-208 任务文件「文档核对」差异第 2～5 条）和官方要求不一样、用户 11-05 同意先不改的（差异第 1、6、7 条 P2-229 已修）：
-  - 套餐提示：官方希望输入框或选模型附近常驻显示「正在用套餐」和 Usage 链接，首次说明能由用户确认关掉；现在首次只打印说明，状态栏要等第一笔请求后才显示套餐用量，切到别家后仍显示历史套餐用量。
-  - 套餐权限被拒后没有专门的重新授权：官方要求用已保存的 client id 带 `prompt=consent` 重走，canter 的普通复登可能跳过同意页。
-  - 新注册换令牌失败（invalid_grant）后，再登会重新动态注册，官方要求复用这次拿到的 client id。
-  - 账号序号会变、同邮箱分不清、没有新建注册的入口：见上面 P2-203 两条。
-- GPT 登录和报错补齐（P2-229，11-05 合并）交叉审查建议改、没做的：
-  - 退出先把 refresh token 记成待作废落盘，再去远程作废（最坏约一分钟）；这段时间服务端被杀，盘上会留着这枚 refresh token，直到再跑 logout 或复登。`auth status` 显示 `revocation pending`，但已不提示怎么清。改法：服务端启动时对 `signed_out` 且带待作废令牌的记录尽力作废一次后清掉，或 `auth status` 看到时提示再跑 logout（`chatgpt_auth/manager.rs` `logout`、`storage.rs` `begin_logout`）。
-  - 可以不改：JWKS 取到了、但里面没有 ID token 的 `kid` 时按令牌无效清登录；OpenAI 轮换密钥时有可能误清。旧版 CLI 连新服务端时退出仍提示「再跑一次 logout」，照做无害。流里报错的那行日志 `status` 总是 200（流本身的 HTTP 状态）。
-- Responses 接口（P2-204，11-04 合并，还没真调）交叉审查「可以不改」、没做的：`"api": "responses"` 这一家写了 `headers` 不报错，直接忽略（README 写了不用自定义请求头；`base_url`、`api_key` 是报配置错）。replay 白名单丢掉 message、function_call 项上的 `encrypted_content`，留给 P2-210 看。
-- GPT 缓存（P2-212 查出、没修的显示问题）：每轮后的「下一句建议」请求会覆盖状态栏的 `last` 缓存率，并计入会话累计；服务端没报 `cached_tokens` 时 `runner.rs` 的 `unwrap_or(0)` 把「不知道」显示成 0%。
-- GPT 思考档位（P2-206，11-04 合并）交叉审查建议改、没做的：
-  - 在配置里删掉某个模型以后，`/new` 退回默认模型时仍带着原来的档位；默认模型不支持这一档时，新建会被拒绝并提示，不会发出错误的请求。
-  - 一轮正在跑时恢复会话，会按这一轮冻结的旧配置核对档位（`crates/canter-core/src/configuration.rs` `resume_snapshot`）。比如热重载给模型新加了 xhigh，这一轮没结束时设了 xhigh，再从另一个终端恢复，会被退回默认档并提示。改法：有一轮或 btw 在跑时不核对，留给下一轮的 `apply_configuration`。
-- GPT 模型目录（P2-216，11-05 合并，还没真调）主控和交叉审查记下、没做的（用户试用后再定要不要另开一件）：
-  - 取目录失败的原因全被吞掉（`model_catalog.rs` `fetch` 的 `map_err(|_| ())`），服务端日志没有任何记录，真调失败时分不出网络、401 还是回复读不懂。
-  - 「切到未核实模型」的提示只在 TUI 里拼（`crates/canter-tui/src/app.rs` `unverified_warning`），128000、medium 在客户端又写了一遍；`canter exec` 和以后的桌面、网页客户端没有这条提示。
-  - 资料按整个模型覆盖、不是按字段：配置里手写了这个模型（哪怕只写了窗口），目录带来的档位就不用了，落到 P2-206 的旧四档默认（`apply` 里 `model_limits.contains_key` 就跳过）。
-  - 当前账号变成 `NeedsLogin` 时目录模型从 `/model` 里整个消失，不是标旧显示上次的。
-  - 不用 ChatGPT 的人启动时、每次打开 `/model` 也会打开 ChatGPT 登录存储，建出 `auth/chatgpt/`；登录过但配置里删了 GPT 这一家时照样后台取目录。改法：`catalog_provider()` 为 None 时不调 `auth.get()`。
-  - 别家有同名模型时会被当成目录模型显示（`details()` 只按 `/` 后的 slug 找，不核对家名）。
-  - README 说「目录里有了的模型不用再手写」，但 GPT 这一家仍必须手写至少一个模型（`models must not be empty`）。
-  - 历史目录资料 `known` 退出账号后内存里不清，各账号混在一起用（只影响恢复已从目录消失的模型时用谁的资料）。
-  - 复核建议改：给子会话 PATCH 换模型时，`session.rs` 换上 `next_options` 会把继承来的沙箱值换成配置里的值（`apply_configuration` 专门保留了它）。TUI 和 agent 工具目前都不会这么做。改法：换模型时保留原 `sandbox`。
-- GPT 加密思考回传（P2-210，11-05 合并，还没真调）交叉审查建议改、没做的（真调后再定）：
-  - 被拒后能不能自动重发，看 GPT 怎么报：只认 HTTP 错误和不带用量的流内错误；如果 GPT 用 `response.failed` 附带用量来报 `invalid_encrypted_content`，就不会去掉密文重发，用户直接看到 `ChatGPT rejected encrypted history`，也不记被拒，之后每轮再被拒。真调碰到被拒时看 `server.log`。改法：被拒判断只看有没有模型输出，不把终止事件上的用量算作输出（`crates/canter-model/src/responses.rs` 的 `observed`）。
-  - fork 两种情况会丢掉被拒记录：从还没结束的那一轮 fork、源会话做过回退。新会话第一次请求会再被拒一次、自动重发，不会失败（`crates/canter-core/src/fork.rs`）。
-  - `canter-model/tests/streaming.rs` 的 `responses_replay_metadata_never_changes_chat_completions_bytes` 没和不带 replay 的请求比，是空转测试；结论由别的逐字节测试保证。
-  - 可以不改：一轮工具循环中途被拒，这一轮剩下的请求都只发普通文字；没有轮次标识的 replay 被拒后记不下来（正常路径到不了）；同一 ChatGPT 账号退出重登算不同账号，之前的 replay 只发普通文字。
+MCP 和钩子：
 
-- GPT 套餐用量显示（P2-217，11-05 合并，还没真调）没做的：
-  - 只用 GPT 跑 `/goal` 时，目标花费显示 `goal $0.00/$5.00`（以前是 `$0.00+?`），和「不把套餐显示成 $0.00」对不上；服务端写进对话的 `Goal … · $0.00 / $5.00` 也一样。改法：`crates/canter-tui/src/goal.rs` 的 `bar` 在 `cost.chatgpt_plan` 时补 ` + ChatGPT plan`；发给模型的 goal 提示（`core/src/goal.rs:104`）是 prompt，不动。
-  - 状态栏 Cost 项另写一份金额格式，没复用 `usage::cost`，两处都用格式化后的文字是否等于 `"$0.00"` 判断别家有没有花钱（`app.rs`、`usage.rs`）。核心选项名 `chatgpt_plan_providers` 带 ChatGPT。
-  - 可以不改：别家的新请求存盘多了 `"billingKind":"tokenMetered"`（显示不变）；跨升级的会话同一模型新旧记录混在一起时显示 `unknown + ChatGPT plan` / `$0.00+? + ChatGPT plan`。
+- MCP 进程整个服务端只起一份，所有会话共用一个浏览器；Playwright 只许写 `~/.canter` 下，截图存到项目目录会被拒，都堆在 `~/.canter/.playwright-mcp`。根治要每个会话一份 MCP 进程，用户 12-11 同意先不做。
+- 连 GitLab 的 MCP OAuth 没验证过：发现授权服务器不读 401 里的 `resource_metadata`，也不跟随重定向。报「cannot discover MCP authorization server」先查这里。
+- `config.json`、`rules.json` 是软链接时，`mcp add/remove`、一键放行、`/permissions` 删除会把链接换成普通文件。
+- 钩子里用 `&` 放后台的子进程会随钩子退出被杀掉。
+- 配了 UserPromptSubmit 钩子时，`corral send` 给空闲的 canter 送话会报 `not_delivered`，其实送到了；问题在 ranch 的 corral。
 
+启动：
 
-- 受管理模式（P2-192，11-03 合并，没装）交叉审查建议改、没做的（用户可以试用后再定）：
-  - 正在 `--replace` / `upgrade` 换服务端的那段（旧服务端排空，最长约 60 秒加关会话的时间）里受管终端正常退出，显式收尾不起作用，会话由排空按 `ServerShutdown` 关；另有普通终端连着时，它会在新服务端把会话恢复回来，「照样收尾」没做到。改法：排空时只停 10 秒宽限的收尾，显式退出照常关（`crates/canter-server/src/managed.rs` `finish`）。
-  - 受管终端收到 TERM 时外层直接丢掉界面：标签页标题和进度标记留在终端上，不打 `To resume` 提示；开着外部编辑器时编辑器留着（`crates/canter-tui/src/run.rs` 受管分支的 `select!`）。改法：先给内部正常退出一小段时间再丢，总共仍在 5 秒内。
-  - 终端还活着、服务端已经替它收尾（比如保活断了超过 10 秒）时，终端一直显示 `Reconnecting: managed client has exited`，不停也不说清；未知 ID、已退出、服务端正在停止回的是同一句。
-  - 可以不改：每次受管运行在服务端内存里留一个空墓碑；协议 README 新加的一节是英文；升级时排空先关了会话，服务端日志会误报一句 `could not close a managed session`。
+- stdin 被重定向时（`canter < /dev/null`、`… | canter`），macOS 上启动就卡住，空屏、CPU 100%，只能从外面杀。
+- 加过的目录被删掉以后，这个会话的模型命令都报 `Could not start sandbox: No such file or directory`，不说是哪个目录。
 
-- 界面美化第三件（P2-188，11-03 合并，没装）：MCP、网页抓取、子 agent 卡片的内容仍挂在 `┃` 后面，没换成 `└`；标题左移两格后，这些内容比标题文字多缩两格。读文件等批准时和 `Explored` 同时出现的情况没有专门的测试。
-- 界面美化第二件（P2-187，11-03 合并，没装）：`NO_COLOR` 下 `##` 标题没有颜色，和正文加粗分不开；开发看到没改的：`/rewind` 确认前的预览还写进对话，`/goal` 弹框正文没有左边一格缩进。
-- 界面美化（P2-79，11-03 合并，没装）主控审查建议改：`crates/canter-tui/src/cells.rs` 新加的 `Retry` 插在 `agent_message` 的文档注释和函数之间，`app.rs` 新加的 `waited` 插在 `open_request` 的文档注释和函数之间，两处文档注释挂错了函数。开发记下的：最后失败时重试总结行和报错有点重复；同时多个批准框时结果行不一定紧贴它的卡片；`/statusline` 预览不缩目录，80 列下预览第二行末尾会被截掉几个字。
-- 预测下一个 prompt（P2-102，11-02 合并，没装）交叉审查没改的（用户定只修第 1 条受限模式和 git 加固）：
-  - 建议改 2：没有终端连着时也生成建议（`crates/canter-core/src/suggestions.rs` `start`），一轮跑着时关了终端，这一轮结束仍发一次请求，花钱没人收到，还会让「连续 20 条没用」提前计数；可改成没有订阅者就不出。
-  - 可以不改：接受建议后删掉重打仍记「用了」，接受后按 Shift+Tab 再发则不记（只影响少出计数）；`canter exec` 打开空会话极少数情况下 `--json` 会多一行 `seq: 0` 的 `session.promptSuggestion`；别的客户端 rewind 后本终端已显示的灰字不清；进计划模式、rewind、切模型时不取消在跑的建议请求（不会发出，只多花一次钱）；建议请求自己因长度停下时可能发出半句（主线 `max_output_tokens` 很大，基本遇不到）；git 示例没设 `GIT_NO_LAZY_FETCH=1`，部分克隆里可能联网补取，最多 2 秒超时后不出示例。
-- 子 agent 起名（P2-183，11-02 合并，没装）主控审查建议改：每开一个子 agent 都 `list_all` 列全部会话摘要来查重名（`crates/canter-core/src/agents.rs` 的起名处），会话很多时开子 agent 会变慢；可改成只列本主会话的子会话。
-- 接 opencode go（P2-185，11-02 合并，已装）交叉审查建议改：`config.json` 的 `headers` 写错（头名、头值不合法，或写了 `User-Agent` 这类保留名）时，报错只说「第几行第几列不对」，不说原因（`crates/canter-server/src/config.rs` 映射 serde 错误处）；可改成原因是那三句固定文字时附上，serde 自带的类型错误仍只给行列（会带出值）。
-- 子 agent 工具和批准（P2-178，11-02 合并，没装）交叉审查没改的：
-  - 建议 4（用户定不改）：父会话打开时，子会话的请求只算进父会话的目标，子会话自己的目标永远不记账。只有用户按 ID 打开子会话、手动给它设带预算的目标才会碰到，这时预算上限不生效，目标会一直续跑。
-  - 复核时新提的建议：主会话一轮开始后、模型还没有任何输出前（包括首个请求等第一个字的几秒），某个子 agent 正好做完，完成通知写进这一轮；用户这时按 Esc 撤回这一轮，通知随历史被删，撤回时只补回后台命令的通知、不补子 agent 的，之后不会再交给模型或叫醒。结果还在子会话里，模型自己调 wait_agent 能拿到。改法：撤回时对未交付的子 agent 通知同样补回。
-  - 可以不改：exec 里开的子 agent 还在跑时，用户打开主会话交互、让模型 send_input，仍报 `input with turn-scoped settings requires an idle session`（说明里写的是「交互会话里排队」）；模型可以先 wait 再发。
+测试：
 
-- 压缩空转（P2-174，11-02 合并，没装）交叉审查可以不改的：
-  - 排队（Queue）的消息在接收时就清零计数，但要等这一轮结束才进对话；这一轮接着空转到停下时，走中断路径会把这条排队消息丢掉，用户得重发。按 Esc 也会这样丢，不是 P2-174 改出来的。插话不受影响。
-  - `update_plan` 按步骤文字比较新完成项：已完成步骤改措辞会算新完成；同一步骤先改回 in_progress 再标 completed 每次都算进展；两项文字相同时可能漏掉一次真完成。
-  - 空转停下走 Interrupted，终端不弹做完提醒（只在 Completed 时弹）；用户 11-02：「外部提醒我还没打算做」。
-- P2-22 记忆（11-01 合并，没装）交叉审查没改的：
-  - 已打开的受限会话转可信时，记忆加载失败的那条警告写在快照游标之前，正在打开的客户端看不到（之前已连着的看得到）；例外和提示词是对的。
-  - 可以不改：每次打开可信会话都会建 `projects/<键>/memory` 空目录；用 shell 在记忆目录建的符号链接 `/memory` 不列、也删不了，只能手动清；没存分段的旧会话被可信分叉后信任又变时，前缀只用记忆段重建，下次普通打开整段重算；`canter-core/tests/prompts.rs` 用 `include_str!` 读任务文件里的批准原文，改那个代码块测试会失败。
-- 测试 `canter::deployment service_environment_survives_every_start_and_path_based_mcp_connects`（P2-14 加的）在 P2-22 合并前全套刚开跑时失败一次（第 20 个），报 `["serve", "--replace"]: … stderr: "canter: cannot connect to the registered server; it was not replaced"`（`crates/canter/tests/deployment.rs:189`），单独重跑通过。和下面 discovery 那两个一样像负载高时的偶发；再失败时看是不是旧服务端已登记、还没开始接连接时被探测。 11-03 P2-198 合并前全套里 `upgrade_keeps_five_backups_and_rollback_can_switch_back_again` 报同一句（`deployment.rs:125`），单独重跑通过。
-- P2-14（11-01 合并，已装 `f513989`）交叉审查可以不改：
-  - `canter upgrade` 编译时 cargo 打一行 `warning: be sure to add `/var/folders/…/canter-install-…/bin` to your PATH`（11-01 第一次用时看到）：cargo 装进临时目录时的固定提醒，canter 随后自己把程序换到原路径，没影响。要去掉可以给 `cargo install` 加 `--quiet` 或过滤这一行，属于显示问题。
-  - 会话写盘失败（事件文件写不进去）后，`/v1/runningTurns` 可能一直报 `Continuing a goal`，upgrade 默认会一直等；Ctrl-C 后 `canter serve --replace`。要补就在条件里加 `state.available()`。
-  - 运行轮查询一直失败时，upgrade 等待每秒悄悄重试、不打印。
-  - `--replace` 只放宽「连不上」：探测刚连进旧服务端 backlog、监听随即被丢时会报连接被重置，窗口微秒级。
-  - 等待列表在 activity 变了（跑命令、读文件）就整段重印，等得久屏幕多出不少行。
-  - 经符号链接运行 canter 时，upgrade / rollback 替换的是链接本身（换成普通文件）；`cargo install` 装的是普通文件，不受影响。
-  - 用户 `!` 起的长期后台命令（开发服务器、`tail -f`）会让每次默认的 upgrade / rollback 一直等（用户 11-01 定要等，列表显示命令前 60 个字）；终端退出后会话仍在内存里。
-- 改配置不用重启（P2-154 交叉审查建议改第 2 条和可以不改，11-01 用户没选）：
-  - 旧轮还在用某个 MCP 服务时连着改它两次（间隔超过 200ms），中间那一版也会起一次再马上关；这段时间所有会话的新轮多等它启动（默认最多 10 秒）。不泄漏、不会两份同时跑。改法：交接时查自己是不是这个名字最新的槽，不是就不起。
-  - 防「读到的不是观察到的那份」是再读一次文件来比，文件在两次读之间变了又变回会装上中间那份；直接比 `Config::load` 读到的内容就行。
-  - 每个会话都有一个 200ms 的 LSP 定时任务（没开 LSP 也有），开销小。
-  - 排队的输入出队后开轮失败会被直接丢掉（排队时模型还能收图、出队前 `image_models` 被改掉；停服务端时交接没完成）。很少见。
-  - 等交接时停服务端（含 `--replace`），这一轮记为失败而不是打断。
-
-- 偶发失败的测试（10-29，main 上也有，单独跑 3 次约挂 1 次）：canter-tools 的 `rss_limits_stop_busy_process_trees_and_require_explicit_retry`。 10-31 用户：「我建议先关掉这个测试。不然之后会耽误时间」，已加 `#[ignore]`，全套不再跑；修好后去掉，单独跑用 `cargo nextest run -p canter-tools --run-ignored only rss_limits`。内存上限设成 1 字节、每 300 ms 查一次，假服务器启动慢时还没起完就被停掉，`for_file` 拿不到实例（`service.rs` 第 1038 行）。用户说 LSP 的问题先不往下查。 11-01 修复一并记到 P2-146。
-- LSP 终端显示（P2-135 合并的是第一版，晚到显示的改动留在分支 `p2-135-late-display`，10-29 用户说先不修）：
-  - 一轮里最后一次改文件的诊断晚到时，屏幕上那张卡片一直显示 `LSP: pending`，模型下一次请求前才拿到结果。
-  - 改完文件等了 60 秒以上用户才说话，模型拿到的是「60 秒窗口过期」，而不是已经到了的诊断。
-- LSP 诊断交给模型（P2-134 交叉审查建议改和可以不改，10-29 不改；LSP 默认关，现在碰不到）：
-  - 晚到批次没有新内容也会发一条 `[LSP diagnostics update]`（只有文件头、计数、`Resolved since last report: 0.`）；假服务器没复现，P2-136 接真实服务器时确认。
-  - 重开会话后第一次改同一个文件，会把仍在历史里的诊断再列一遍（标了 First report）。
-  - 每次打开会话都给记录过的每个服务器追加一条 `languageServer.updated`，LSP 后来关掉的会话也一直显示待重连。
-- LSP 文件同步（P2-133 交叉审查建议改，10-29 按「只有必须改挡合并」不改；LSP 默认关、内置表为空，现在碰不到；第 1 条审查建议在 P2-136 拿真实项目试之前改，到时问用户）：
-  - 监视逐个目录装：macOS 上第一次同步随目录数变慢（1000 个约 6 秒、4000 个约 83 秒）；超过 4096 个目录监视装不上时，write / edit 本身也不同步、每次修改都重扫。本机 C/C++、Swift 项目（`build/`、`.build`）会碰到；canter、三个测试仓库碰不到。
-  - 关注文件只增不减、上限 1024：一次外部大改（大的 `git checkout`）会占满，之后会话里新文件都拿不到诊断。
-  - 每次 shell 结束，服务器注册过的配置文件即使没变也发一次「改了」，真实服务器可能每次重新分析项目。
-  - 计划模式、审查轮里的监视事件和推送直接丢掉，恢复后外部新建的文件和目录服务器不知道。
-  - shell 改了配置文件时，要等语言服务器停完 shell 结果才返回（最多约 3 秒）。
-  - 可以不改：回退删掉一个没打开的文件不回批次，票据等到调用方超时（P2-134 接时顺手补）；pull 出错把所有已打开文档标 stale（P2-136 实测再看）。
-- LSP 起停（P2-132 交叉审查建议改，10-29 按「只有必须改挡合并」不改；LSP 默认关、内置表为空，现在碰不到）：
-  - 内存超限时把所有空闲实例都停掉并锁住（要显式 retry，`/lsp` 到 P2-135 才有），方案写的是先回收空闲的、仍超限才停超限的那个；单个超限也会连带锁住无关的空闲实例。
-  - 采样任务在池锁外判断回收，极少数时候新会话会拿到正在被停的实例并报一次错；不留进程、不起两份，下次修改重新起。
-- MCP OAuth（P2-131 交叉审查建议改和可以不改，10-29 按「只有必须改挡合并」不改）：
-  - OAuth 的授权、令牌、注册三个端点不核对是不是 https，授权网址交给 `open` 前也不核协议；用了自己的 reqwest 客户端，丢了 rmcp 对内网地址的过滤。只在服务配置错了或有恶意时有影响。
-  - 某一个工具权限不够（`InsufficientScope`）也会让整个服务标「要登录」。
-  - 同一个服务同时跑两次 `canter mcp login`，第二次没有提示地等到第一次结束（最多 5 分钟）。
-  - 登录成功页 `Content-Length` 少算一个字节，浏览器里少显示一个句号。
-  - 发现授权服务器只按 well-known 路径推，不先读 401 里的 `resource_metadata`，也不跟随重定向；GitLab 上能不能用没验证过。用户真连 GitLab 若报「cannot discover MCP authorization server」或「OAuth dynamic client registration failed」，先查这两处。
-  - `config.json` 是符号链接时，`mcp add/remove` 会把链接换成普通文件（内容不丢）。
-- 看图片（P2-130，10-29 用户试用时看到）：
-  - MCP 工具卡片的结果里显示了给模型看的那句 `Image "…" is attached in the next user message after this tool-result batch.`；卡片下面已有图片那一行，这句只该给模型。
-  - 工具图片在压缩、回退、撤回、重开上只做了代码自查，没有专门的测试（主控审查建议）。
-- 目标续跑（P2-109 交叉审查建议改和可以不改，10-29 按「只有必须改挡合并」不改）：
-  - 请求没回用量时按 0 记进目标花费、不标未知；DeepSeek 正常都回用量，只有断流重试那次少算。
-  - 每次服务端启动后第一次打开有目标的会话，都再追加一条目标说明（只往后加，多几十个 token）。
-  - 服务端重启后或模型请求最终失败后，目标仍显示 active，其实已不自动续跑；要用户发消息或 `/goal resume`。
-  - `/goal <目标>` 或 `/goal resume` 请求还没返回时按 Esc，请求失败的话这次 Esc 会丢。
-- LSP 计时测试（10-31 P2-169 合并前全套时看到，main 上也有）：机器负载高（约 8～10）时 canter-core `lsp` 有 6 项超时失败，负载低时通过。和改动无关，全套里见到先看负载。 11-01 用户：「先封掉。我日常现在也不用LSP，把这个几个封掉的记到146就好了」，P2-168 分支上先关 6 项，合并前全套又挂 3 项后用户：「全部封掉，记到146」，`canter-core` `tests/lsp.rs` 的 22 项全部 `#[ignore]`（合并后生效），名字和单独跑的命令见 P2-146。`canter-server` 的 `lsp_tests`、`reload_tests` 和 `canter-tools` 的 LSP 单元测试（除 `rss_limits`）照常跑。 11-02 P2-178 合并前全套（负载约 6.8），这些没封的也挂了 8 项：7 项 `canter-tools lsp::sync::tests::*` 和 `reload_tests::disabling_then_enabling_lsp_still_waits_for_the_original_turn`，都是 `Waiting for LSP diagnostics timed out`；单独复跑 lsp::sync 挂 10 项，main 上同样挂，每次挂的不是同一批。用户：「封」，`lsp::sync::tests` 20 项和这 1 项 `reload_tests` 也加了 `#[ignore]`，名字和单独跑的命令见 P2-146；`canter-server` 的 `lsp_tests` 和其余 `reload_tests` 照常跑。
-- 非交互模式（P2-30 复核建议改和可以不改，10-31 按「只有必须改挡合并」不改，等用户试用）：
-  - 轮开始后 exec 因客户端出错退出（`canter exec --json … | head -n 1` 让标准输出提前关掉、事件流中断）时不打断服务端那一轮，没人看着会一直跑完、继续花钱；终端能接上按 Esc 打断。同一个错误 stderr 打两遍（`canter exec: Broken pipe`、`canter: Broken pipe`）。改法：已有 turn_id 时出错前尽量 interrupt 一次；stdout 写失败后不再写结局行。
-  - exec 那一轮在跑时，终端用户打字收到 `input with turn-scoped settings requires an idle session`，看不懂原因；改法是区分「当前是非交互轮」和「这次输入带了临时设置」分开报。
-- 压缩请求复用前缀（P2-144 交叉审查建议改第 4 条和可以不改，10-31 用户选不改）：
-  - 压缩现在多数走前缀，拼稿只在退回时用。`plan_mode.rs`、`lsp.rs`、`restore_files.rs` 三条旧测试改成只测前缀，退回拼稿时计划模式提示不进拼稿、`Tool diagnostics:` / `Tool file restoration:` 标签照旧，这几样没有测试了；拼稿代码没改，风险小。
-- 压缩后带回文件（P2-142 交叉审查建议改第 1 条和可以不改，10-31 用户选不改）：
-  - 带回的文件（最多约 2.5 万 token）是在压缩后另加的，不看离压缩线还剩多少。压缩线设得低于约 4 万时，压缩完仍超线，之后每批工具结果都再压缩一次（审查实测压缩线 30000：4 批工具结果压缩 4 次）。压缩线 60000 时不会这样，但压缩后的余量少了，压缩次数会比改之前多，对比试跑时算进去。改法：带回的合计取 `min(50000, 压缩线减压缩后占用的一部分)`，超出的只给名字。
-  - `rules.json` 读不了时，Allow all 会话里模型自己 `read` 被拦，带回却给文件名（不带内容）。
-- 遥测查看（P2-170 复核建议改和交叉审查可以不改，10-31 按「只有必须改挡合并」不改，等用户试用）：
-  - 旧会话、关了遥测的会话没有截断和状态记录时，工具行的失败数、截断数给 0、终端显示 `0 (+N unknown)`；同一行平均值、最大值没有已知样本时给 null（显示 `unknown (+N unknown)`）。口径不一致，eval 只读 `truncatedCount` 会把旧会话当 0 次截断。改法：一个已知样本都没有时两个计数也给 null，显示不加后缀。
-  - `canter stats` 列表先 `store.list()` 回放全部会话，再为第一句话把每个会话 events 读一遍；`--all` 加长会话会慢些（只读、不挡写入）。两次读之间会话被删，整个列表 404。
-  - `--html` 报告在 `CANTER_HOME/stats/` 只增不删。
-  - `canter stats --help` 报 `unknown stats option: --help` 并打整份帮助，没有 stats 自己的用法；要看用法得 `canter --help`（10-31 试跑时看到）。
-  - 计划信号把改名当删除：模型给一步改了名（`12 interactive confirmation` → `12 interactive confirmation (fix TTY answer reading, then commit)`），`removed` 里报这一步被删，步骤其实还在（10-31 canter-test-ts 试跑第 15 次压缩）。按步骤文字对比就会这样，看信号时留意。
-- 自动压缩会超线（10-31 canter-test-ts 试跑，压缩线 60000）：一批工具结果一次进来多时，到 75948、72568 才压缩；判断在请求之间做。离窗口还远，暂不影响。
-- 遥测记录（P2-169 交叉审查可以不改，10-31 不改）：
-  - 压缩时为了算前后大小，持着状态锁多复制一份完整历史；btw、压缩请求发出前在 blocking 线程上估算一遍。每次压缩或 btw 只一次，DESIGN「不为遥测再复制长历史」只对普通请求成立。
-  - 「占用超阈值」和「服务商报上下文超长」两种自动压缩都记 `trigger=auto`，阈值本身没记；要分开时给枚举加一个值。
-- 文件规则（P2-167 交叉审查建议改和可以不改，10-31 用户选改第 2、3 条和 `rules` 可省略，其余记这里）：
-  - 审查轮里用户拒绝一次「要问」的读文件，模型收到的是 `review is read-only`，用户写的反馈被吞掉（`runner.rs` 的 `Deny` 分支）。
-  - `fileRules` 里 JSON 写错时，提示开头写的是 `invalid command rules JSON`，后面带行列，不影响定位。
-  - write / edit 为了算 diff，在权限判断前就读了原文件；diff 进界面卡片和会话记录，不进模型上下文。
-- 命令规则（P2-108 交叉审查建议改，10-29 用户选只改 1、5，其余记这里）：
-  - 「本会话放行」的批准框开着时规则文件被改坏或加了要问规则，再点本会话放行，这一轮以 `invalid approval decision` 失败、命令没跑；不会放宽。
-  - 禁止规则只看每段开头：`X=1 cargo publish`、`timeout 600 cargo publish`、`bash -c "…"`、括号包着的认不出；「总是问」「只问执行」下照旧问，「全部允许」下会直接执行。
-  - 命令里有 `~/`（`cd ~/proj && cargo test`）时放行规则和会话前缀用不上、框上没有前缀选项，只是多问。
-  - 旧终端连新服务端时，shell 框「本会话都放行」仍写着放开所有命令，实际只放行前缀；`rules.json` 做成软链接时第一次一键放行后会变成普通文件。
-- 模型重试（P2-110 交叉审查，10-28 主控按「只有必须改挡合并」不返工；`retried N times` 那条 P2-121 已修）：
-  - 出错停下时拿回来的那段半截（P2-120），正在看着的终端里可能还挂着 `[Interrupted]`，改窗口宽度、按 Ctrl+O 或重开会话才去掉；模型历史、存盘、导出不受影响（P2-120 复核建议改，读代码判断、没实测）。
-  - 以后接会逐项报完成的接口（P2-80 Responses），「保留收完整的接着做」那条路不出重试行、不算进 `model_max_retries`；DeepSeek 走不到。接 P2-80 时再看。
-  - 存盘事件里回答、思考的 ID 前缀从 `message-`、`reasoning-` 变成 `model-`，回复结束时的完成事件先后也变了；快照、界面、导出不受影响，记一笔。
-- /permissions（P2-156 交叉审查，10-30 不改）：
-  - 建议改：`rules.json` 是软链接时，`/permissions` 删一次也会把链接换成普通文件（和「以后都放行」同一个写法，见下面「命令规则」那条）；改法是写之前发现是链接就报错，或解析到目标再替换目标，会同时改到 `append`，要另开一件。
-  - 可以不改：列表还没画出来时按 Esc 被吞掉，要再按一次；删除失败时提示写 `Could not read command rules`，没说是删；新终端连旧服务端时 `/permissions` 报 404，没用 `/v1/info` 的 features 提前提示。
-- `/context` 里出现两行 `System prompt`（10-31 用户看到）：第二行其实是 MCP 工具清单（`prompt.rs` 把 `SegmentKind::McpCatalog` 归成 `ContextSectionKind::System`），数字没错，只是标签错。改法：加一类 `McpTools`，终端显示 `MCP tools`。等哪件活顺路一起改。
-- MCP 工具按需加载（P2-162 交叉审查，10-30 主控按「只有必须改挡合并」不改，等用户试用）：
-  - 试用时留意：MCP 服务给的参数格式本身编不过（外部 `$ref`、不认识的 `$schema`）时，按需模式下这个工具永远调不了，只能关 `mcp_tool_search`；改法是区分「格式编不过」和「参数不对」，前者只查参数是对象就照常批准、调用。模型照清单里的全名直接调（不经 `mcp_call`）时只拿到 `Unknown tool`，没提示改用 `mcp_call`。
-  - 清单简介取说明第一行，第一行为空（Python `"""` 换行写法）时简介是空的；`THIRD-PARTY-NOTICES.md` 没补 jsonschema 及带进来的约 30 个包；`crates/canter-server/README.md`、`crates/canter-tools/README.md` 没写 `mcp_tool_search` 和两个工具。
-  - 可以不改：提示词那句放在「Asking the user」下；清单里服务说明的 `<`、`>` 没转义；搜索结果和报错里的 schema 不截断；每次调用重编 schema；切换开关后重开用过另一种方式的会话和老会话同样可能对不上，开关关掉时请求不变只有结构断言、没有字节锁。
-- 删关键路径的 rm（P2-161，10-30 主控按「只有必须改挡合并」不改）：
-  - 只管 A 定的关键路径本身：家目录下的文件夹（`~/Documents`、`~/Desktop`）、工作目录旁边的兄弟项目（`rm -rf ../ranch`）不算，「全部允许」下照旧直接删。主控建议过改成「工作目录和加进来的目录以外的 rm 都拦（临时目录除外）」，用户 10-30：「暂时这样」。
-  - 交叉审查建议改：`bash -c "rm -rf $DIR"` 这种双引号里带变量的脚本、`bash -o pipefail -c '…'` 里的 rm 不查；`rm -rf target/{debug,release}` 这种花括号展开一律算认不清，「全部允许」下被拒。
-  - 偏严、按设计：「全部允许」下 `find … | xargs rm`、`rm -rf "$TMPDIR/x"`（目标来自变量或标准输入）被拒；项目在家目录下时 `rm ~/.zcompdump*`、`rm -rf ../foo-*` 被拒（不做通配匹配，按「通配前的目录下面有关键路径」算）；`pushd` 不跟踪。
-  - 危险检查用 tree-sitter 拆命令，禁止规则仍用老的扫描，两套拆法可能不一样；新依赖 `tree-sitter`、`tree-sitter-bash`（MIT）没补进 `THIRD-PARTY-NOTICES.md`。
-  - 脚本、`make`、`npm run` 里面的删除，`find -delete`、`git clean` 这类别的删除命令都不管，要靠沙箱（P2-123）。
-- 往上翻时顶上那一行（P2-141，10-30 主控定先不改，等用户试用）：拖选时视图在滚，这一行可能突然出现或消失，对话跟着上下错一行（选中的字照旧跟着文字走）；要按住鼠标时把它定住得再加一份状态。另：「这一行上不开链接、搜索不搜它」靠结构保证，没有单独的测试。
-- 搜网页（P2-106 交叉审查可以不改，10-30 不改）：
-  - 工具说明里的查询写法（`lang:`、`after:`、`before:`）和 128 字上限是 DeepSeek 的规矩，写在核心的工具定义里；加第二家时改成让对接给写法提示，或只写各家通用的。
-  - DeepSeek 对接直接用协议类型 `WebSearchResult` 解析 DeepSeek 的响应，协议类型以后改了会连带改解析；可以给对接一个自己的响应结构。
-  - 只认 `base_url` 为 `https://api.deepseek.com`（末尾 `/` 可有可无），带 `/v1` 的不算；装版后看不到搜索工具先查这个。
-  - `crates/canter-server/README.md` 里搜网页那段放在「网页抓取（P2-13）」标题下，MCP 段那句「网页搜索仍经 MCP」已过时。
-  - 导出写 `· 1 results`，单复数没分（终端卡片分了）。
-- add-dir（P2-118 交叉审查建议改；新会话不带目录那条 P2-122 已修）：
-  - 会话中途 `/add-dir` 后，目录说明以 `role: system` 消息加在历史中间；用户 10-29 简单试过能用（「后期用的时候碰到问题再修」）。万一哪次请求因此报错，改成和计划模式说明一样的发法。
-
-- 后台叫醒（P2-101 复核建议改，用户 10-28 定不再返工）：
-  - 事件排着叫醒的 2 秒里用户敲 `!cmd`，就不再叫醒，卡片要等用户下次说话才出来（用户在场时才会碰到）。
-  - Esc 只压住已经看到的事件；盯着的命令之后再匹配，2 秒后照样叫醒（受上限挡）。要不要「Esc 后暂停叫醒到用户下次输入」是新规矩，要问用户。另有 Esc 前后几毫秒的时机会漏压。
-  - 一轮在请求发出前失败（压缩失败且放不下）时会 2 秒后再叫醒，每次多发一次压缩请求，直到上限。
-  - 匹配留在缓冲里不取走时，那条命令每出一块输出都跑一次完整同步，只费 CPU。
-- 后台命令看护进程（P2-28 第二轮复核建议改，用户 10-28 定不再返工）：
-  - macOS 上 std 建管道和设 CLOEXEC 不是一步，锁外（MCP 起进程、HTTP 接连接、模型连接）建的描述符可能被看护进程捡到，拿到命令结束为止；反方向（MCP 进程捡到看护管道）读代码可能、实测没复现。改法：看护脚本 exec 后关掉 `/dev/fd` 里除 0 以外的，或把所有起进程的地方收到一把锁。
-  - 起命令时 `spawn()` 在 tokio 工作线程上同步阻塞约 5 ms、拿着锁；可放进 `spawn_blocking`。
-  - 看护进程 `execv` 继承服务端的环境变量（推测没测），改 `execve` 传空环境。
-  - macOS 上进程组只剩僵尸时 `killpg` 返回 EPERM，`kill_group`/`terminate` 只认 ESRCH，取消或超时恰好碰上时会报 IO 错误（main 原来就有）。
-  - `restate_background_notices` 靠文字前缀认后台说明，用户自己写同样开头的话，回退时会被多补一次（R5，几乎碰不到）。
-- 计划模式选「清空上下文再做」后，作答的终端要等原会话这一轮结束才建新会话，等的时候没有超时、不收按键；原会话收尾写盘失败（比如磁盘满）时可能一直卡住，等待中出错时新会话不建、提示也没说方案没开工（P2-103 交叉审查复核建议改第 1 条，读代码推断）。另：新会话建好、切过去失败时提示写成「没能开始」，用户可能再选一次、两个会话做同一份方案（第 2 条，很少见）。
-- `canter-model` 的 `cancellation_interrupts_retry_after_and_local_backoff`（`crates/canter-model/tests/streaming.rs`）在全套并行跑时偶发失败过一次（10-28 P2-34 交叉审查），之后连跑多次都过，原因未知；测试里有 50ms、250ms 两个时间窗口，怀疑高负载时超出。没查。
-- P2-173（11-01 合并）交叉审查可以不改：删会话时 SessionEnd 钩子回头调同一个会话或全局 `/v1/usage` 会卡到 10 秒钩子被杀，删除照常完成；全局 `/v1/usage`（只有命令行 `canter usage` 用）会等任何一个会话正在做的长操作；在长会话上挂事件流会从头扫一遍文件，期间同一会话的命令排队。
-- 测试 `canter::discovery` 在全套刚开跑、机器负载高时偶发超时（11-01 P2-173 合并前四遍里两次）：`replace_detaches_a_ready_server_with_and_without_an_existing_server`（报错没留下）、`startup_failure_returns_the_log_error_without_waiting_for_the_deadline`（`discovery.rs:253` 3 秒限时到，Elapsed）。单独跑都过；怀疑起真进程的测试限时太紧，没查。
-- P2-105（11-01 合并）留下的：
-  - 启动期限（DESIGN「--replace 分两层期限」）的前提是首次预热或补算会话摘要不超过 10 秒（和 MCP 并行）；按轮造的历史约 128 MB/s，约 1.3 GB 以上普通启动碰上慢 MCP 会超过 15 秒。
-  - 可以不改：启动中途收到退出信号，要等正在读的历史读完才退出（800 MB 约晚 4 秒）；普通启动开 sessions 目录出错，要等 MCP 初始化完才报。
-  - 可以不改：`EventReader` 发现不了「同一个 inode 原地重写且变长」（只有手工改 `events.jsonl` 才会）；摘要缓存锁中毒后 list 一直失败（目前没有能触发的 panic）。
-  - SSE 断线重连带 `after` 和读没开着的会话（`disk_events`、`disk_snapshot`），以及 `canter stats`，仍从头读整份事件文件，每次请求一遍。
-- P2-32（11-01 合并）交叉审查可以不改：
-  - 删会话全程拿着登记表锁；最后一个终端离开不到 10 秒就删时会在锁里等 SessionEnd 钩子，最长约 10 秒，期间别的会话打开、读取排队（P2-173 一并看）。
-  - 关掉会话后移目录失败（如 `sessions` 是指向别的卷的软链接，EXDEV），会话已关、目录还在原处，能重开能再删，但报错只写 `session operation failed`，看不出原因。
-  - 只读事件流看着没加载的会话不算挂着，删除放行、那条流随后结束；终端打开会话是先 resume 再 subscribe，两步之间删除能插进来，终端拿到 SessionNotFound。
-  - `/v1/usage`、`/v1/stats` 汇总到一半有会话被删，整次请求 404，重试即好。
-  - 手动清名后，之前没有轮的会话被别的终端打开、发第一句时仍会自动起名（`AutoName::new` 只看无名且没有轮）。
-- 终端连上新服务端时「先读快照、再 resume」是两次请求，另一个客户端恰好在中间关掉会话，本终端会把它重开（P1-13 交叉审查，只推演没复现，窗口一次本机往返）。要堵死得给 resume 加前置条件（如 `ifEventSeq`），是协议改动。
-- 批准框：选项出现后 300 ms 保护期挡不住超过 300 ms 的终端卡顿（P1-7）。程序看不到终端真正显示的时刻，没有可靠修法；要更强保证得换成更明确的确认方式。换回输入框时的 Enter 已由 P1-14 修好。
-- 测试 `canter::discovery discovery_recovers_from_a_reused_pid` 在全套高负载时偶发失败过一次（P2-37 开发时），没留下报错，单独跑 25 次复现不了；再失败时把报错留下来再查。
-- 测试 `canter-model::streaming cancellation_interrupts_retry_after_and_local_backoff` 在全套并行跑时偶发失败过一次（P2-39 审查时），单独跑和再跑全套都过；这条测试等 50 毫秒后数请求，机器忙时可能没等到。
-- 链接（P2-46 复核 1）：取消 `/resume` 会话列表、返回原会话的同步重绘期间，在仍显示的列表画面上按下鼠标，事件会被当成原对话那一帧，同格松开约 0.4 秒后可能打开原对话那一格的链接。时机很窄，用户 10-26：「先合并，记成建议改」。改法：会话列表占屏时结束对话帧的有效区间，查列表帧返回没有链接，补一条回归测试。
-- 压缩没压成功的显示（P2-62）：终端按核心写进摘要的那句固定的话（`Compaction did not finish; the original context is kept.`）原样比对，核心改了措辞，失败会显示成「Context compacted」。彻底的改法是给压缩项加状态字段（协议改动）。
-- stdin 被重定向时（`canter < /dev/null`、`… | canter`），macOS 上 canter 启动就卡在 crossterm 查询键盘增强，空屏、CPU 100%，只能从外面杀（P2-60 第二轮复核建议改 2，main 原来就有）。另外 P2-60 的读键盘线程对 `/dev/tty` 调 `poll()` 在 macOS 上得 POLLNVAL，会当成挂断（建议改 1），现在被前一条挡着碰不到。改法：stdin 不是终端时直接报错退出，或跳过查询并让读线程在 POLLNVAL 时退回原读法；走后一种要改两处，P2-87 起 `Input::recv` 也调 `terminal_input_open` 查挂断，`/dev/tty` 上第一次就会当成输入结束（可在 POLLNVAL 或 poll 报错时设 `self.tty = None`、只等通道）。卡住时 CPU 100% 可能就是下一条 crossterm 的空转循环（没核实）。
-- crossterm 0.29.0 终端挂断时读线程会在 `try_read` 的 EOF/EIO 循环里空转、不返回（P2-87 查到）：canter 另外每 50 ms 查一次挂断、走原来的退出清理，空转的读线程只活到进程退出（约 150–200 ms）。启动时查询键盘增强正好碰上挂断时主线程会卡住，窗口只有一次终端往返，没修。
-- 沙箱（P2-163，10-30 合并，没装；交叉审查建议改、可以不改，按「只有必须改挡合并」不改，四件做完统一试用时碰到再说）：
-  - 加过的目录被删掉以后，这个会话里每条模型命令都报 `Could not start sandbox: No such file or directory`，不说是哪个目录（审查第 7 条）。改法：不存在的新增目录跳过，或在错误里写出路径。
-  - 只挡 `~/.ssh`、`~/.aws`、`~/.gnupg` 和状态目录，别处的凭证可读，「全部允许」下能联网带出：`~/.cargo/credentials.toml`、`~/.npmrc`、`~/.netrc`、`~/.config/gh/hosts.yml`、`~/.docker/config.json`、`~/.git-credentials` 等（第 10 条）。
-  - 兼容面没放：`ipc-posix-sem`（Python multiprocessing）、`pseudo-tty`、`user-preference-read` 和 cfprefsd、`com.apple.TrustEvaluationAgent`；Go、pip/uv、pnpm 的缓存在墙外（第 11 条）。HTTPS push 失败先查后两项。
-  - 共用的 `.git` 可写，模型能动其他分支引用和兄弟 worktree 的 HEAD、index（第 12 条，允许提交的代价）。
-  - 共享缓存所有会话都能写：一个会话写进 `~/Library/Caches/canter/cargo/config.toml` 的设置会影响之后墙里所有 cargo。
-  - `/usr/bin/git` 是 xcrun 转发程序，缓存过期时在墙里写不了 `xcrun_db`，多打一行拒写报错，提交照常成功；不为它放开写（放开等于能改墙外 git 实际运行的程序）。
-  - 子模块到两三百个时规则可能超过命令行长度上限，命令失败关闭（第二次复核第 2 条）；改法是给上级目录的拒绝行去重。
-  - cwd 是家目录、`/`、`/Users` 时整个目录可写（用户 10-30 选 B，维持现状）。
-- 沙箱越界批准（P2-164，10-30 合并，没装；交叉审查建议改、可以不改，不改）：
-  - 沙箱关闭时模型给 shell 传错参数，报错文字会列出新参数名 `sandboxRequest`、`justification`（第 2 条）；正常请求逐字节不变。改法：沙箱关闭时用旧参数结构解析。
-  - 空申请 `sandboxRequest: {}` 加理由也会弹一个只有 `Reason:` 的批准框（第 3 条）。
-  - 批准请求类型按工具名字符串 `"shell"` 和参数里有没有 `sandboxRequest` 判断（第 4 条），现在不会判错。
-  - 断网时 curl 只报 `Couldn't connect`，不带拒绝特征，询问档拿不到「带申请重试」的提示，模型只能靠工具说明知道可以申请。
-- 沙箱文件工具（P2-165，10-30 合并，没装；交叉审查建议改、可以不改，不改）：
-  - 目标的上级目录里有解析不了的 `.git` 指针（比如整份拷进项目的子模块目录），该目录下所有 write / edit 都失败，模型只看到 `No such file or directory`；shell 往同一目录写不受影响（第 1 条）。改法：文件工具一侧把解析不了的指针当作没有元数据。
-  - 新测试没覆盖大小写写法（`.SSH`、`.GIT/CONFIG`），代码读下来是对的（第 2 条）。
-  - 最后一次检查到写入之间，上级目录被换成链接仍可能写偏，和原有私有路径检查同一种限制（第 3 条）。
-  - 沙箱起不来时 read / write / edit 全部失败；`sandbox` 在任何系统都缺省开，以后做 Linux 时文件工具会整个不可用，要一起考虑（第 4 条）。
-- 沙箱界面显示（P2-166，10-30 合并，没装；开发没做的）：
-  - `/sandbox` 弹框打开时取一次数据，另一个客户端切了权限档，要关掉重开才看到新的 Network。
-  - `/sandbox` 不列单条命令批准的 `writePaths`，也不列 worktree 在主仓库里那份可写的 Git 元数据目录。
-  - 沙箱起不来时（比如会话缺 HOME）状态栏仍显示 `Sandbox on`（命令照样失败、不到墙外跑），`/sandbox` 只列 cwd 和新增目录。
-- 文件夹信任（P2-168，11-01 合并，没装；交叉审查建议改，合并前没改，等用户试用）：
-  - 家目录本身是 git 仓库时，信任一个不在别的仓库里的文件夹，会解析成信任整个家目录（Claude Code 家目录不存信任）。
-  - 开了 LSP 时，每检查一个文件都要重读 `trusted_folders.json`，worktree 还要多读最多四个 git 元数据文件，`cargo build` 写大量文件时开销会上去；LSP 默认关。
-  - 恢复一个没打开的长会话，终端和服务端为拿工作目录各多读一遍会话记录。
-  - 已信任仓库里的子模块、嵌套仓库按单独的仓库判断，里面的文件不起 LSP、也不弹框，要在那个目录里单独开一次 canter 信任（DESIGN 写明）。
-  - 撤销信任只能手改 `~/.canter/trusted_folders.json`；改坏了按受限打开并提示，不挡会话。
-  - 第一次全套时 `reload_tests::disabling_then_enabling_lsp_still_waits_for_the_original_turn` 并行挂过一次，单独 4 次、开发 2 次都过，没复现。
-- 会话临时目录（P2-91，11-01 合并，没装；交叉审查「可以不改」，等用户试用）：
-  - 沙箱开着时，「总是询问」档 write / edit 写临时目录也不弹框（比 shell 宽：非只读 shell 在这一档仍要批准）；写进去的脚本要跑仍得批准 shell。
-  - 目录名按会话存储路径算，残留目录权限不对或删不掉时，这个会话以后每次打开都没有临时目录，提示里带路径，要手动删；会话目录本身读不到时提示里显示的是 `/tmp`。
-  - 建会话时执行器挪到了写会话记录之后，执行器建失败会留下一个只有设置事件的会话（服务端事先校验 cwd，实际碰不到）。
-- 钩子（P2-153，11-01 合并，没装；交叉审查没改的，等用户试用）：
-  - （P2-172 11-01 合并后：最后一个客户端离开 10 秒后发 SessionEnd(client_exit)，停机时通知钩子预算 10 秒，`--replace` 等锁 90 秒、命令期限 105 秒。）
-  - P2-172 没测到的几处「在干活」和断开时机（交叉审查可以不改 1），读代码确认过。
-  - 预算到期用 abort 取消通知任务，某个钩子正好在那时失败、写提示时，这次关会话可能报错（数据不丢，恢复会话能好；读代码推出来的，没复现）。
-  - 目标运行时用户的话被 UserPromptSubmit 拦下，目标停止自动续跑，要再发一句话才恢复。
-  - `canter exec` 的提示被拦时退出码仍是 0，只有 stderr 一行 warning。
-  - 钩子里用 `&` 放到后台的子进程会随钩子退出被整组杀掉（比如 Stop 钩子里 `afplay x.aiff &` 会被立刻掐掉；通知事件本来不让这一轮等，不用写 `&`）。
-  - 被拦的空轮、`!命令` 轮、手动压缩轮结束时也触发 Stop（`last_assistant_message` 为空串）。
-  - 被 UserPromptSubmit 拦下时界面留一个空轮（照主控定的退路）。
-  - 格式化钩子改了刚写的文件时会提示模型；但 `cargo fmt` 顺带改了别的文件，模型不知道，试用时留意改文件常不常报 `oldText not found`。
-- P2-205 apply_patch 交叉审查的建议改（11-05 没改，合并后看用户试用再定）：
-  - 批准框显示模型写的路径，不是解析后的实际路径（`approval.rs` `patch_body` 用 `change.path`，write/edit 优先显示 `resolvedPath`）；符号链接时看不出真正的目标。
-  - 改名到已存在的文件时，批准框看不出目标原内容会被覆盖（备份里有，`/rewind` 能退）。
-  - hook 收到的 `tool_input` 是 null（补丁是纯文本），按 `write|edit` 配的 PreToolUse hook 拦不到 apply_patch；要拦得在 matcher 里加 `apply_patch`，且拿不到补丁内容。
-  - 换到别的模型后，历史里的补丁调用按普通函数调用发出、参数是补丁原文不是 JSON，DeepSeek 等会不会拒没查证；P2-207 做跨家转换时一并处理。
-  - 写到一半失败时，已改的文件不进终端的改动文件列表（`canter-tui/src/files.rs` 只算 Completed）。
-  - 11-05 用户试用：改名的卡片写成 `Edit a → b`，用 `Move` 更准（只是文字）。补丁结果交回 GPT 的那次请求缓存命中 0（只见过一次），后面多用再看日志。
-- P2-207 GPT 和别家切换交叉审查的意见（11-05 没改，合并后看用户试用再定）：
-  - GPT 思考中按 Esc、只留下思考摘要的消息，切到别家时去掉摘要后会发出空的 assistant 消息（`canter-model/src/wire.rs`），有的服务端可能拒收（没查证）；改法：只在因 Responses 来源去掉思考、又没有文字和调用时不发这条。
-  - 只用 DeepSeek/Kimi 的会话里，模型如果调了没提供给它的 `apply_patch`，这条也会被转成文字（只按名字判断），请求和以前不同；平常碰不到。
-  - 切到目录里不是 freeform 的 GPT、补丁和普通调用混在一批时，Responses 请求里补丁结果夹在 `function_call` 和它的结果之间，订阅接口会不会拒没查证。
-  - GPT 的消息发给 DeepSeek、Kimi 时不再带思考；按「切换只在空闲时」推断不会被拒，官方 DeepSeek、Kimi 没实测。
-- 自定义子 agent 角色（P2-223，11-06 合并）交叉审查「可以不改」、没做的：子 agent 卡片和导出里显示模型在 `spawn_agent` 里原样填的类型名（屏幕上控制字符已滤掉，导出的 Markdown 里可能出现很长或很怪的名字；改法：TUI 对 `Custom` 套 `visible()`）；`/roles` 的 Custom 一节标题写死 `~/.canter/agents`，改过 `CANTER_HOME` 时不一致；写错的角色那一行仍显示 `inherits model · can edit`。
-- doctor 自检（P2-224，11-06 合并）交叉审查建议改、没做的（用户试用后再定）：
-  - Chat Completions 那家查模型列表时没带配置里的 `headers`（`crates/canter-server/src/doctor.rs` `provider`）。靠自定义头鉴权的网关会被误报成 key 无效；用户的 opencode-go 配了 headers（P2-185 按会话标记，不是鉴权），试用时留意它会不会被误报。改法：照真实请求带上这家的请求头，值设 sensitive。
-  - MCP 还在启动或热重载握手时报 fail「is not connected」，按「判断不了报 skip」应报 skip（`doctor.rs` `mcp`）；改法：按 slot 的明确状态判断，别匹配错误文字。
-  - 可以不改：服务端版本借 `build.rs` 带上提交号（以后终端和服务端提交不同时会出现 `still using the old server` 提示；合并后第一次升级会提示一次；canter-server 每次 git 暂存或提交都重编），更小的做法是用 `serve()` 运行时拿到的 CLI 版本；`canter doctor` 连不上服务端时不显示具体原因；离线读整份 `server.log`。
-- `canter mcp add/remove` 改完配置仍打印 `Takes effect in new sessions after canter serve --replace`（`crates/canter/src/mcp.rs` `RESTART`，测试 `crates/canter/tests/mcp_cli.rs` 照这句断言）。P2-154 以后服务端自动读新配置，不用重启；11-06 用户删 `fs` 后没重启，`canter doctor` 已看不到它。改法：换成说明会自动生效的英文提示，测试一起改。
-- 读 PDF（P2-226，11-06 合并）交叉审查建议改、没做的（用户试用后再定）：
-  - 开着沙箱时，read 起的 `pdftoppm`（C 写的 poppler，解析模型指定的任意 PDF）和文字转换子进程都在沙箱外跑（`crates/canter-tools/src/pdf.rs` `run`）。权限检查没被绕过（子进程拿不到路径），只是恶意 PDF 打穿 poppler 时不受沙箱约束；改法：沙箱开着时两个转换进程套最严的配置（不可写、不联网）。
-  - `pdftoppm` 按服务端进程的 PATH 找，不是会话环境的 PATH（`pdf.rs` `Converter::default`）；服务端从不含 `/opt/homebrew/bin` 的环境拉起时，装了 poppler 也会提示 `brew install poppler`。
-  - 页面图超过 8 MiB 直接报错，没有降分辨率再试（`pdf.rs` `render`，现在 `-scale-to 2400`）；照片多的页可能看不了。
-  - 可以不改：要页面图前先跑一遍完整文字转换拿页数，最坏 60 秒、库解析不了的 PDF 也要不到图；扫描页提示写 `OCR needed`，但库对字很少的页也会报，页码多时一长串；服务端和转换子进程之间的 JSON 没有版本号；新加的超时分类对所有 read 生效。
-- 记住上次模型（P2-234，11-06 合并）主控审查记下的：改模型或档位的 PATCH 会持全局 `last_model` 锁直到 `session.update` 完成（`crates/canter-server/src/http.rs` `update`），这期间新建会话和 `GET /v1/models` 要等。平时改设置很快碰不到；那个会话的状态锁被别的操作长时间占着时，新建会话会跟着等。改法：只在 `rememberSelection` 为真时取锁，或改完设置后再取锁写记录。
-- 网页测试技能（P2-237，11-06 合并）主控审查记下的：`crates/canter/skills/web-testing/SKILL.md` 里没有浏览器 MCP 时让模型提示「按 `docs/usage.md` 的 MCP 一节配置」，这是 canter 仓库里的文件，模型在别的项目里读不到，只能原样转告。改法：写成 canter 使用说明的 GitHub 地址，或直接给出最小配置片段。
-- 结构化搜索 `ast_grep`（P2-241，11-07 合并）交叉审查建议改、主控定先不做的（用户用了再定）：
-  - 按 Esc 只是不再等，已经开始的解析和匹配在后台线程里跑完才停（`spawn_blocking` 不能中途取消），大文件上会多占一阵 CPU。
-  - 读文件和结果没有大小上限：整份读进内存再解析，一个文件的全部匹配都复制下来再分页，每条预览只限三行、不限字节；碰到提交进仓库的压缩 JS、大生成文件会占不少内存，协议里的 `matches[].text` 也不截断。
-  - 「跳过了几个文件」「几个文件有语法错误没搜」「某语言模式解析不了」只写给模型，终端卡片和导出看不到，卡片也只显示本页条数、不显示总数（`crates/canter-tui/src/cells.rs`、`export.rs` 没用 `total_matches`）。
-- canter 命令环境里 `canter-tools::guardian concurrent_commands_do_not_inherit_each_others_pipes` 失败（spawn 报 NotFound），普通终端通过（P2-241、P2-244 开发时都碰到，原因没查）。canter 派的 agent 跑 canter 自己的测试时会看到这条失败，不是改动引入的。
-- 长程护栏（P2-251，11-08 合并）交叉审查「可以不改」、留着试用中观察的：
-  - 第 5 次重复调用停下时走取消，排队中的输入像按 Esc 一样退回给用户。
-  - 11-08 试用：模型一次回复里发 5 个相同的 read 时，「Stopped before the fifth repeated tool call…」那行显示在 Explored 读取卡片上面（顺序反了），回合底部显示 `Turn interrupted`，像用户按了 Esc。功能对，只是显示；用户没说要改。
-  - 用其它工具做、输出一直不变的合法轮询（比如反复 `sleep 30; tail log` 而日志没动）仍可能第 5 次被停；`shell_output`、`wait_agent` 已排除。用户发一句就能继续；开着 `/goal` 无人值守时目标会暂停到用户回来。11-08 主控提过在系统提示词里加一句「等长命令用后台加 `monitor` / `shell_output`，不要 sleep 轮询」，用户：「先观察吧」。
-- corral 给 canter 送话总报没送到（11-11 装上 cairn 钩子后碰到，问题在 ranch 的 corral，canter 不用改）：canter 配了 UserPromptSubmit 钩子时，按 P2-153 一轮开始的 `turn.started.input` 是空的，放行后才发 `userMessage` 项目。之后 `corral send` 给空闲的 canter 送话，都报 `not_delivered`（「no matching input event; not resending」），但话其实送到了。pony 也跟着在 Slack 线程里说「送了但 canter-desktop/main 没收到」，用户可能再发一遍，造成重复。改法是 corral 确认送达时认 `userMessage` 项目或 `turn.completed` 的输入，不只看 `turn.started`。用户 11-11：「暂时不写」，以后要修时写成需求交 ranch。
+- 关掉的：`canter-core` 的 `tests/lsp.rs` 22 项和服务端几项 LSP 测试（用户不用 LSP，P2-146 已关、不修）；`canter-tools` 的 `rss_limits_stop_busy_process_trees_and_require_explicit_retry`（计时不稳）。
+- 全套高负载时偶发失败、单跑都过的：`canter::discovery` 几项、`canter::deployment` 两项（报 `cannot connect to the registered server`）、`canter-model::streaming cancellation_interrupts_retry_after_and_local_backoff`、`canter-core::suggestions no_example_for_non_git_empty_git_disabled_or_timed_out_git`。单跑一遍，过了就当负载。
+- 在 canter 派的 agent 里跑 `canter-tools::guardian concurrent_commands_do_not_inherit_each_others_pipes` 会失败（spawn 报 NotFound），普通终端通过，不是改动引入的。
