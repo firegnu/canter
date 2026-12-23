@@ -3385,6 +3385,52 @@ async fn slash_resume_esc_goes_back_to_the_same_session() {
     world.stop_server(Signal::SIGTERM).await;
 }
 
+/// `/retry` after a turn failed goes on in the same session: the model gets
+/// what the failed turn already did, then `Continue`.
+#[tokio::test]
+async fn slash_retry_continues_after_a_failed_turn() {
+    let mut world = World::new(vec![
+        shell_reply("echo step-one-done"),
+        // A malformed reply is a model error that is not retried.
+        "data: {\"choices\":\"invalid\"}\n\n".into(),
+        text_reply("Finished the rest."),
+    ])
+    .await;
+    world.start_server().await;
+    let a = world
+        .open(&["--yolo", "do two steps"], "canter-tui a")
+        .await;
+    a.wait_for("✗ ").await;
+    a.wait_idle().await;
+    let id = world.only_session().await;
+    let turns = world.snapshot(&id).await.turns;
+    assert_eq!(turns.last().unwrap().status, TurnStatus::Failed);
+
+    a.type_line("/retry").await;
+    a.wait_for("Finished the rest.").await;
+    a.wait_idle().await;
+    let turns = world.snapshot(&id).await.turns;
+    assert_eq!(turns.len(), 2);
+    assert_eq!(turns[1].status, TurnStatus::Completed);
+    {
+        let requests = world.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        let messages = requests[2]["messages"].as_array().unwrap();
+        assert!(
+            messages.iter().any(|message| message["role"] == "tool"
+                && message.to_string().contains("step-one-done")),
+            "{messages:?}"
+        );
+        assert!(
+            messages.last().unwrap().to_string().contains("Continue"),
+            "{messages:?}"
+        );
+    }
+
+    a.quit().await;
+    world.stop_server(Signal::SIGTERM).await;
+}
+
 /// `/compact` compacts the session; the screen shows it the way it shows
 /// any compaction.
 #[tokio::test]

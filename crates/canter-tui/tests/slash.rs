@@ -447,8 +447,65 @@ fn review_command_dispatches_and_hides_assembled_prompt() {
     assert!(!screen.text().contains("PRIVATE ASSEMBLED"));
 }
 
+/// `/retry` sends the fixed text `Continue`, and only when the session is
+/// idle and its last turn failed; otherwise it says why and sends nothing.
+#[test]
+fn retry_sends_continue_only_after_a_failed_last_turn() {
+    let ended = |status: &str| {
+        let mut screen = Screen::new();
+        screen.start_turn("t1");
+        screen.event(json!({ "type": "turn.completed", "turn": turn_json("t1", status) }));
+        screen.event(json!({ "type": "session.status", "status": "idle" }));
+        screen
+    };
+    let refused = |mut screen: Screen, why: &str| {
+        assert_eq!(screen.enter("/retry"), None, "{why}");
+        screen.draw();
+        assert!(screen.text().contains(why), "{}", screen.text());
+        assert_eq!(screen.input(), "› /retry", "the draft stays");
+    };
+
+    let mut screen = ended("failed");
+    assert_eq!(
+        screen.enter("/retry"),
+        Some(Action::Send("Continue".into()))
+    );
+    screen.draw();
+    assert!(screen.input().contains("Type a message"));
+
+    let nothing = "Nothing to retry: the last turn did not fail";
+    let mut screen = Screen::new();
+    screen.event(json!({ "type": "session.status", "status": "idle" }));
+    refused(screen, nothing);
+    refused(ended("completed"), nothing);
+    refused(ended("interrupted"), nothing);
+
+    // An earlier failure does not count once a later turn has ended well.
+    let mut screen = ended("failed");
+    screen.start_turn("t2");
+    screen.event(json!({ "type": "turn.completed", "turn": turn_json("t2", "completed") }));
+    screen.event(json!({ "type": "session.status", "status": "idle" }));
+    refused(screen, nothing);
+
+    let busy = "/retry works only when the session is idle";
+    let mut screen = ended("failed");
+    screen.start_turn("t2");
+    refused(screen, busy);
+
+    // A message queued during the failed turn is about to start the next one.
+    let mut screen = Screen::new();
+    screen.start_turn("t1");
+    screen.event(json!({
+        "type": "input.queued",
+        "input": { "id": "i1", "input": [{ "type": "text", "text": "next" }], "clientName": "test" },
+    }));
+    screen.event(json!({ "type": "turn.completed", "turn": turn_json("t1", "failed") }));
+    screen.event(json!({ "type": "session.status", "status": "idle" }));
+    refused(screen, busy);
+}
+
 /// Every command, in the list's order (by name), with what the list says about it.
-const COMMANDS: [(&str, &str); 41] = [
+const COMMANDS: [(&str, &str); 42] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -496,6 +553,7 @@ const COMMANDS: [(&str, &str); 41] = [
     ("/ps", "List background commands and inspect or stop one"),
     ("/rename", "Rename this session; omit the name to clear it"),
     ("/resume", "Switch to another session"),
+    ("/retry", "Continue after the last turn failed"),
     (
         "/review",
         "Review uncommitted changes or a PR number/URL (read-only)",
@@ -1023,7 +1081,10 @@ fn a_long_list_scrolls_with_the_group_title_on_top() {
 #[test]
 fn a_narrowed_list_stays_by_name() {
     for (typed, left) in [
-        ("/re", vec!["/rename", "/resume", "/review", "/rewind"]),
+        (
+            "/re",
+            vec!["/rename", "/resume", "/retry", "/review", "/rewind"],
+        ),
         (
             "/s",
             vec![

@@ -264,6 +264,12 @@ pub(crate) const COMMANDS: &[Command] = &[
         run: |_, _| Ok(Some(Action::PickSession)),
     },
     Command {
+        name: "retry",
+        about: "Continue after the last turn failed",
+        takes_args: false,
+        run: |app, _| app.retry().map(Some),
+    },
+    Command {
         name: "review",
         about: "Review uncommitted changes or a PR number/URL (read-only)",
         takes_args: true,

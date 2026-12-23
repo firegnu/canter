@@ -2749,6 +2749,23 @@ impl App {
         self.start_private_answer(question, false)
     }
 
+    /// `/retry`: goes on after a failed last turn with an ordinary message.
+    /// Clients share the condition and the text (rein's Retry button).
+    pub(crate) fn retry(&self) -> Result<Action, String> {
+        if self.snapshot.status != SessionStatus::Idle
+            || !self.snapshot.queued_inputs.is_empty()
+            || self.handoff_in_progress()
+            || self.sending_image.is_some()
+            || self.uploading_files.is_some()
+        {
+            return Err("/retry works only when the session is idle".into());
+        }
+        match self.snapshot.turns.last() {
+            Some(turn) if turn.status == TurnStatus::Failed => Ok(Action::Send("Continue".into())),
+            _ => Err("Nothing to retry: the last turn did not fail".into()),
+        }
+    }
+
     pub(crate) fn start_handoff(&mut self, direction: &str) -> Result<Option<Action>, String> {
         if self.sending_image.is_some()
             || self.uploading_files.is_some()

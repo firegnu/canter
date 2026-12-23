@@ -12,7 +12,7 @@ const SESSION: &str = "s1";
 const NOW: i64 = 0;
 
 /// Every command, in the command list's order, with its line.
-const COMMANDS: [(&str, &str); 41] = [
+const COMMANDS: [(&str, &str); 42] = [
     ("/add-dir", "Add a directory to this session"),
     ("/agents", "List sub-agents and open or stop one"),
     (
@@ -60,6 +60,7 @@ const COMMANDS: [(&str, &str); 41] = [
     ("/ps", "List background commands and inspect or stop one"),
     ("/rename", "Rename this session; omit the name to clear it"),
     ("/resume", "Switch to another session"),
+    ("/retry", "Continue after the last turn failed"),
     (
         "/review",
         "Review uncommitted changes or a PR number/URL (read-only)",
