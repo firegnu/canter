@@ -1560,12 +1560,14 @@ fn load_file(path: &Path) -> Result<StoredState, String> {
 }
 
 fn save_file(home: &Path, data: &StoredState) -> Result<(), String> {
+    // Serialize first: writing straight to the file costs one system call per JSON token.
+    let mut bytes = serde_json::to_vec_pretty(data).map_err(|error| error.to_string())?;
+    bytes.push(b'\n');
     let mut file = tempfile::NamedTempFile::new_in(home).map_err(|error| error.to_string())?;
     file.as_file()
         .set_permissions(fs::Permissions::from_mode(0o600))
         .map_err(|error| error.to_string())?;
-    serde_json::to_writer_pretty(&mut file, data).map_err(|error| error.to_string())?;
-    file.write_all(b"\n").map_err(|error| error.to_string())?;
+    file.write_all(&bytes).map_err(|error| error.to_string())?;
     file.as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
