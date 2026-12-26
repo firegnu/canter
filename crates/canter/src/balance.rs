@@ -3,11 +3,9 @@ use canter_protocol::BalanceResponse;
 
 type Failure = (&'static str, String);
 
-fn server_unreachable<E>(_: E) -> Failure {
-    (
-        "serverUnreachable",
-        "Could not reach the canter server.".into(),
-    )
+/// These errors are already written for the user, as in `canter usage`.
+fn server_unreachable(error: impl std::fmt::Display) -> Failure {
+    ("serverUnreachable", error.to_string())
 }
 
 async fn fetch(context: Result<Context, String>) -> Result<BalanceResponse, Failure> {
@@ -33,7 +31,7 @@ async fn fetch(context: Result<Context, String>) -> Result<BalanceResponse, Fail
     client
         .balance()
         .await
-        .map_err(server_unreachable)?
+        .map_err(|_| server_unreachable("Could not reach the canter server."))?
         .ok_or_else(|| {
             (
                 "serverTooOld",

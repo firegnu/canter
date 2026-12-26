@@ -85,3 +85,13 @@
 - 拿主意的地方：上游响应限 64 KiB，同时检查声明长度和分块累计长度。只接受 CNY、USD 和十进制金额字符串，不转浮点。测试编译才允许注入本机回放端口，正常构建固定请求官方地址。没有需要主控决定的事。
 - 没做的事：真实 DeepSeek 调用 0 次，没读用户的 `~/.canter`。没加缓存、轮询、提醒或终端界面展示，没改 `canter usage`、协议版本或其他仓库。未合并、未推送。
 - 踩过的坑：最初的临时目录清理命令被执行环境拦下，改用 `rmdir` 只清理本次测试创建的空目录，后续命令均在前台跑完。
+
+## 主控审查（12-26，canter/main）
+
+- 看了 diff：只加了接口、能力名、命令和文档；认 DeepSeek 官方那一家的规则从 `Config::options()` 抽成 `deepseek_key()`，搜网页的行为没变。查不到时返回里没有金额字段，错误信息都是固定句子，不带上游正文和 key。对方列的取舍都同意（响应限 64 KiB、只认 CNY 和 USD、测试编译才能换地址）。
+- 交叉审查（Claude Code，opus[1m] / xhigh）：可以合并，必须改 0 条，建议改 1 条，可以不改 2 条。
+  - 建议改的采纳，主控直接改了：`--server` 名字写错、令牌不对、协议版本不同时，`message` 原来一律是 `Could not reach the canter server.`，现在给出原来的说明，`code` 仍是 `serverUnreachable`。先加断言确认失败，再改。
+  - 可以不改的两条没动：`base_url` 带 `/v1` 时 `notConfigured` 的说明会误导；`README.md` 和 `docs/remote.md` 的例子没提这条命令。
+- 合并前全套（在改上面那处之前跑的）：`cargo nextest run --all-targets` 2449 项全过，50 项跳过；`cargo test --doc --workspace` 通过。改完后重跑 `canter` 包的测试、clippy、fmt、diff check。
+- 还没做：真查一次 DeepSeek，和网页上的余额对一下，等装好后用户在场时做。
+- 结果：一次过

@@ -67,6 +67,15 @@ async fn balance_distinguishes_old_and_unreachable_servers() {
         }),
     );
     let task = remote(root.path(), app).await;
+    let unknown = response(
+        &cli(root.path(), &["balance", "--json", "--server", "nosuch"]).await,
+        1,
+    );
+    assert_eq!(unknown["code"], "serverUnreachable");
+    assert_eq!(
+        unknown["message"],
+        "Unknown server 'nosuch'; use canter remote add"
+    );
     let args = ["balance", "--json", "--server", "test"];
     let old = response(&cli(root.path(), &args).await, 1);
     assert_eq!(old["code"], "serverTooOld");
