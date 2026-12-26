@@ -190,6 +190,15 @@ impl LiveConfig {
         self.current.read().unwrap().config.clone()
     }
 
+    pub fn deepseek_key(&self) -> Option<String> {
+        self.current
+            .read()
+            .unwrap()
+            .config
+            .deepseek_key()
+            .map(str::to_owned)
+    }
+
     pub fn configured_model(&self, model: &str) -> bool {
         self.current
             .read()

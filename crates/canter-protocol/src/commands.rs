@@ -62,6 +62,7 @@ pub mod routes {
     pub const GIT_WORKTREES: &str = "/v1/git/worktrees";
     pub const GIT_WORKTREE_REMOVE: &str = "/v1/git/worktrees/remove";
     pub const DOCTOR: &str = "/v1/doctor";
+    pub const BALANCE: &str = "/v1/balance";
     pub const RUNNING_TURNS: &str = "/v1/runningTurns";
     pub const FOLDER_TRUST: &str = "/v1/folderTrust";
     pub const COMMAND_RULES: &str = "/v1/commandRules";
@@ -453,6 +454,48 @@ pub struct DirectoryCreateParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct DirectoryCreateResponse {
     pub path: String,
+}
+
+/// GET /v1/balance. Amounts retain the provider's decimal precision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BalanceResponse {
+    Ok {
+        provider: String,
+        available: bool,
+        balances: Vec<Balance>,
+        #[ts(type = "number")]
+        fetched_at: i64,
+    },
+    Error {
+        code: BalanceErrorCode,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Balance {
+    pub currency: String,
+    pub total: String,
+    pub granted: String,
+    pub topped_up: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum BalanceErrorCode {
+    NotConfigured,
+    AuthenticationFailed,
+    RateLimited,
+    Timeout,
+    Network,
+    UpstreamError,
+    InvalidResponse,
 }
 
 /// GET /v1/models. The configured catalog is returned in full.

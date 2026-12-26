@@ -10,6 +10,7 @@ use canter_tui::client::Client;
 use canter_tui::{CLIENT_NAME, Connected, Connector, Launch, Open};
 
 pub mod auth;
+pub mod balance;
 pub mod deployment;
 pub mod doctor;
 pub mod exec;
@@ -47,6 +48,7 @@ Usage:
   canter rollback [--now]    restore the latest backup and replace the server
                               waits for running turns; --now waits at most 60s
   canter usage               show daily token usage and cost by model
+  canter balance [--json]    check the official DeepSeek API balance
   canter doctor              check configuration, sign-in, providers, MCP and sandbox
   canter skills install [--force]  install bundled skills; --force overwrites
   canter auth                sign in, select an account, or sign out (chatgpt)
@@ -75,7 +77,7 @@ Usage:
                                      move a session to another server or back to local
 
 Options:
-  --server <name>       connect to a saved remote (chat, work, exec, move, usage, stats, doctor, schedule)
+  --server <name>       connect to a saved remote (chat, work, exec, move, usage, balance, stats, doctor, schedule)
   --cwd <path>          absolute server directory; required for new remote sessions
   -m, --model <model>  use this model (default: the server's config)
   --add-dir <path>      add a directory to the session (repeatable)
@@ -97,6 +99,7 @@ pub enum Command {
     WithServer { name: String, command: Box<Command> },
     Serve { replace: bool, foreground: bool },
     Usage,
+    Balance { json: bool },
     Doctor,
     Auth(auth::Command),
     Stats(stats::Args),
@@ -252,6 +255,13 @@ fn parse_words(args: Vec<String>) -> Result<Command, String> {
     }
     if args.first().map(String::as_str) == Some("stats") {
         return stats::parse(&args[1..]).map(Command::Stats);
+    }
+    if args.first().map(String::as_str) == Some("balance") {
+        return match &args[1..] {
+            [] => Ok(Command::Balance { json: false }),
+            [flag] if flag == "--json" => Ok(Command::Balance { json: true }),
+            _ => Err("use canter balance [--json]".into()),
+        };
     }
     if args.first().map(String::as_str) == Some("doctor") {
         return if args.len() == 1 {

@@ -9,6 +9,8 @@ use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::process::Command;
 
+#[path = "support/balance.rs"]
+mod balance;
 #[path = "support/response_compression.rs"]
 mod response_compression;
 #[path = "support/workspace_search.rs"]

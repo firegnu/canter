@@ -63,6 +63,9 @@ pub(crate) mod account;
 #[path = "doctor.rs"]
 pub(crate) mod doctor;
 
+#[path = "balance.rs"]
+mod balance;
+
 #[path = "directories.rs"]
 mod directories;
 
@@ -444,6 +447,7 @@ fn router_with_accounts(app: Arc<App>, accounts: Router) -> Router {
             post(workspace::write::worktrees::remove),
         )
         .route(routes::DOCTOR, get(doctor::handle))
+        .route(routes::BALANCE, get(balance::handle))
         .route(routes::RUNNING_TURNS, get(running_turns))
         .route(routes::FOLDER_TRUST, get(folder_trust).post(trust_folder))
         .route(routes::MCP, get(mcp))
@@ -767,6 +771,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "managedClients".into(),
             "accounts".into(),
             "doctor".into(),
+            "balance".into(),
             "subagentSessions".into(),
             "subagentTools".into(),
             "agentRoles".into(),

@@ -120,6 +120,9 @@ async fn run(arguments: Vec<std::ffi::OsString>, parsed: Result<Command, String>
                 .map(|report| print!("{report}")),
             Err(error) => Err(error),
         },
+        Ok(Command::Balance { json }) => {
+            return ExitCode::from(canter::balance::run(context(), json).await);
+        }
         Ok(Command::Doctor) => match context() {
             Ok(context) => {
                 return match canter::doctor::run(context).await {
