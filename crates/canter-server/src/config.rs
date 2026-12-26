@@ -383,23 +383,25 @@ impl Config {
         providers
     }
 
-    pub fn options(&self) -> CoreOptions {
-        let mut prices = canter_core::usage::builtin_prices();
-        prices.extend(self.prices.clone());
+    pub fn deepseek_key(&self) -> Option<&str> {
         let official = reqwest::Url::parse("https://api.deepseek.com").expect("official base URL");
-        let search_key = std::iter::once((&self.base_url, &self.api_key))
+        std::iter::once((&self.base_url, &self.api_key))
             .chain(self.providers.values().filter_map(|provider| {
                 Some((provider.base_url.as_ref()?, provider.api_key.as_ref()?))
             }))
             .find_map(|(url, key)| {
-                (reqwest::Url::parse(url).ok().as_ref() == Some(&official)).then_some(key)
-            });
-        let web_search = search_key.map(|key| {
+                (reqwest::Url::parse(url).ok().as_ref() == Some(&official)).then_some(key.as_str())
+            })
+    }
+
+    pub fn options(&self) -> CoreOptions {
+        let mut prices = canter_core::usage::builtin_prices();
+        prices.extend(self.prices.clone());
+        let web_search = self.deepseek_key().map(|key| {
             canter_tools::web_search::WebSearch::new(Arc::new(
                 canter_tools::web_search::deepseek::DeepSeek::new(
-                    key.clone(),
-                    official
-                        .join("/v1/tools/search")
+                    key.to_owned(),
+                    reqwest::Url::parse("https://api.deepseek.com/v1/tools/search")
                         .expect("official search URL"),
                 ),
             ))

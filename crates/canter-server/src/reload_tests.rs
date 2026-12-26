@@ -7,6 +7,7 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::{fs, process::Stdio};
 use tokio::sync::{mpsc, oneshot};
+mod balance;
 mod hooks;
 mod last_model;
 mod providers;
@@ -90,6 +91,7 @@ impl Fixture {
                 },
             ),
         );
+        let router = router.route("/user/balance", axum::routing::get(balance::replay));
         let model = tokio::spawn(async move {
             axum::serve(endpoint, router).await.unwrap();
         });
@@ -106,6 +108,7 @@ impl Fixture {
             .env("HOME", &home)
             .env("CANTER_HOME", &state)
             .env("CANTER_RELOAD_TEST", "1")
+            .env("CANTER_RELOAD_TEST_PORT", address.port().to_string())
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)

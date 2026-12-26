@@ -198,6 +198,39 @@ No API-key, device-code, or externally supplied token login variant is exposed.
   `lastEventSeq`；`lastEventSeq` 是该会话的续传游标。`info` 本身没有全局序号，
   各会话自带游标，和 `GET /v1/sessions` 的 `data` 项相同。
 
+### GET /v1/balance
+
+`/v1/info.features` 含 `balance` 才能调用。服务端用当前生效的配置向 DeepSeek 官方查询，
+每次现查，不缓存。没有请求参数。查询成功和失败都返回 HTTP 200，用 `BalanceResponse.status` 区分。
+
+```json
+{"status":"ok","provider":"deepseek","available":true,"balances":[{"currency":"CNY","total":"110.00","granted":"10.00","toppedUp":"100.00"}],"fetchedAt":1798285796911}
+```
+
+`provider` 固定为 `deepseek`。`available` 表示余额是否足够继续调用 API，取值为 false 时仍然算查询成功。
+`balances` 是非空数组，`currency` 为 `CNY` 或 `USD`，两者可以同时出现。`total` 是总余额，
+`granted` 是赠送余额，`toppedUp` 是充值余额，均保留上游的十进制字符串。`fetchedAt` 为取到余额时的 Unix 毫秒。
+
+```json
+{"status":"error","code":"timeout","message":"DeepSeek did not answer within 10 seconds."}
+```
+
+查不到时只返回 `status`、`code` 和一句英文 `message`，不填金额。
+
+| `code` | 原因 |
+| --- | --- |
+| `notConfigured` | 没配官方 DeepSeek 或没有 API key |
+| `authenticationFailed` | key 不能用作请求头，或官方返回 401、403 |
+| `rateLimited` | 官方返回 429 |
+| `timeout` | 10 秒内没读完官方响应 |
+| `network` | 无法连接官方服务或传输失败 |
+| `upstreamError` | 官方返回其他非 200 状态，`message` 含 HTTP 状态码 |
+| `invalidResponse` | 响应超过 64 KiB、格式不对、余额列表为空或金额不是数字 |
+
+`canter balance --json` 还会在本机服务端未运行时返回 `serverNotRunning`，在服务端缺少
+`balance` 能力时返回 `serverTooOld` 和升级提示，其他连接问题返回 `serverUnreachable`。
+这三个错误码只由命令生成。
+
 ### Managed terminal lifetime (P2-192)
 
 `info.features` includes `managedClients`. Before opening any managed session,

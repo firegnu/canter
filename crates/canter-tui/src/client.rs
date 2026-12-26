@@ -617,6 +617,23 @@ impl Client {
         })
     }
 
+    /// None means the server did not advertise balance queries.
+    pub async fn balance(&self) -> Result<Option<canter_protocol::BalanceResponse>, ClientError> {
+        if !self
+            .info()
+            .await?
+            .features
+            .unwrap_or_default()
+            .iter()
+            .any(|feature| feature == "balance")
+        {
+            return Ok(None);
+        }
+        decode(self.http.get(self.url(routes::BALANCE, &[])).send().await?)
+            .await
+            .map(Some)
+    }
+
     pub async fn doctor(
         &self,
         client_version: &str,

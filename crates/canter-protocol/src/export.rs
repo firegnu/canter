@@ -65,6 +65,7 @@ pub fn export_protocol(directory: &Path) -> Result<(), Box<dyn std::error::Error
         ModelListResponse,
         ModelCatalogStatus,
         UsageResponse,
+        BalanceResponse,
         StatsListParams,
         StatsListResponse,
         StatsResponse,

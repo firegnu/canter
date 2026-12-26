@@ -273,6 +273,7 @@ canter service install | uninstall
 canter upgrade [directory] [--now]
 canter rollback [--now]
 canter usage
+canter balance [--json] [--server <name>]
 canter doctor
 canter skills install [--force]
 canter auth <subcommand>
@@ -324,11 +325,12 @@ By default it waits for running turns, goals and background work to finish befor
 
 `canter rollback [--now]` restores the newest backup, first backing up the current program so you can switch back. It keeps the newest five backups and only manages backups it created. `--now` behaves as above.
 
-### Usage, statistics and doctor
+### Usage, balance, statistics and doctor
 
 | Command | Meaning |
 | --- | --- |
 | `canter usage` | Daily token usage and cost by model, across sessions, in the server's local time zone. Uses the server, starting it if needed. |
+| `canter balance [--json] [--server <name>]` | Check the official DeepSeek API balance on a running local or saved remote server. Shows the total, granted and topped-up amounts for each currency and warns if the balance is insufficient for API calls. |
 | `canter stats` | List recent sessions with number, last activity, directory and first message. |
 | `canter stats --all` | List every non-sub-agent session, not only recent ones. |
 | `canter stats <number\|id>` | Show one session's report. Numbers are positions in the current list. |
@@ -337,6 +339,10 @@ By default it waits for running turns, goals and background work to finish befor
 | `--html` | Print one session's report as HTML; needs a session number, ID or `--last`. |
 | `canter doctor` | Check configuration, sign-in, providers, MCP and sandbox. It prints `ok`, `fail` or `skip` per check, with a reason and fix under failures, and exits non-zero when any check fails. It never starts, replaces or repairs the server and supports no `--fix`. When no compatible server is reachable, it runs local checks and marks server-dependent checks `skip`. |
 | `canter skills install [--force]` | Copy the bundled `docx`, `pptx`, `web-testing` and `xlsx` skills to `~/.agents/skills/`. Existing skill directories are skipped unless `--force` is given, which overwrites only `SKILL.md` and keeps other files. Applies to new sessions. Browser scripts cannot run while the sandbox is enabled: use `canter --yolo` for a session that needs headless scripts, or use Playwright MCP instead. |
+
+Each `canter balance` request uses the first provider in the server's active configuration whose `base_url` is `https://api.deepseek.com`, just like web search. The command never starts the server or uses a cached balance. The server allows 10 seconds for DeepSeek to respond.
+
+`canter balance --json` writes one [balance response](../crates/canter-protocol/README.md#get-v1balance) to stdout. A successful query includes the currency, decimal amounts as strings, `available` and the retrieval time in Unix milliseconds. It exits with code 0 even when `available` is false. A failed query exits with code 1 and returns an error code and message without amounts. In plain text mode, the error goes to stderr.
 
 ### Authentication
 
