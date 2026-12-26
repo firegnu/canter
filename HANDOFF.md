@@ -4,7 +4,7 @@
 
 ## 装的哪一版、怎么退回
 
-三台 12-23 起都是 `a6056eb`（P2-339 定时任务存盘、P2-340 `/retry`），上一版 `3976dc0`。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
+Mac 12-26 起是 `b7fee31`（P2-341 `canter balance`），上一版 `a6056eb`（P2-339 定时任务存盘、P2-340 `/retry`）；5090、gcp 12-23 起还是 `a6056eb`。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
 
 - Mac：在本仓库里 `canter upgrade`。服务端由 `canter service install` 装的登录服务起。12-10 有一次装好程序后卡在替换服务端半小时，没查出在等什么，停掉后 `canter upgrade --now` 换上。
   - 远程 `5090` → `http://127.0.0.1:8791/`，隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.5090.plist`（经中转机，登录自起、断了重连），日志 `~/Library/Logs/canter-tunnel-5090.log`。停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.5090`。

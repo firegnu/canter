@@ -93,5 +93,5 @@
   - 建议改的采纳，主控直接改了：`--server` 名字写错、令牌不对、协议版本不同时，`message` 原来一律是 `Could not reach the canter server.`，现在给出原来的说明，`code` 仍是 `serverUnreachable`。先加断言确认失败，再改。
   - 可以不改的两条没动：`base_url` 带 `/v1` 时 `notConfigured` 的说明会误导；`README.md` 和 `docs/remote.md` 的例子没提这条命令。
 - 合并前全套（在改上面那处之前跑的）：`cargo nextest run --all-targets` 2449 项全过，50 项跳过；`cargo test --doc --workspace` 通过。改完后重跑 `canter` 包的测试、clippy、fmt、diff check。
-- 还没做：真查一次 DeepSeek，和网页上的余额对一下，等装好后用户在场时做。
+- 12-26 20:26 Mac 用 `canter upgrade` 升到 `b7fee31`（备份 `a6056eb`）；5090、gcp 没升。20:27 `canter balance --json` 真查一次 DeepSeek 官方接口，查询成功；用户和网页上的余额对过，「余额对上了」。已通知 paddock/main 可以接。
 - 结果：一次过
