@@ -11,6 +11,9 @@ use tokio::{
     task::{JoinHandle, JoinSet},
 };
 
+#[path = "support/transcript.rs"]
+mod transcript;
+
 // Each request waits for explicit SSE chunks: no real provider and no timing sleeps.
 struct ModelServer {
     model: Arc<ChatCompletions>,
@@ -201,6 +204,19 @@ async fn retract_filters_text_and_images_immediately_and_after_reopen() {
     let snapshot = session.snapshot().await.session;
     assert_eq!(snapshot.turns.len(), 1);
     assert!(snapshot.queued_inputs.is_empty());
+    let raw = transcript::read(temp.path().join("sessions/retract"));
+    let [_, withdrawn] = transcript::items(&raw, "userMessage");
+    assert_eq!(withdrawn["type"], "item.completed");
+    assert_eq!(withdrawn["turnId"], turn);
+    assert_eq!(withdrawn["item"]["content"][1]["type"], "localImage");
+    assert!(
+        raw.iter()
+            .any(|e| e["type"] == "turn.retracted" && e["turnId"] == turn)
+    );
+    assert!(
+        !raw.iter()
+            .any(|e| e["type"] == "turn.completed" && e["turn"]["id"] == turn)
+    );
     let stored = store.events_after("retract", 0).unwrap();
     assert!(
         stored

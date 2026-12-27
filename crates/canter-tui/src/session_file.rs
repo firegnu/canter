@@ -74,6 +74,7 @@ impl SessionFile {
                 &mut file,
                 &serde_json::json!({
                     "sessionId": session, "cwd": cwd, "stateDir": self.state_dir,
+                    "transcriptPath": self.state_dir.join("sessions").join(session).join("events.jsonl"),
                 }),
             )?;
             file.write_all(b"\n")?;

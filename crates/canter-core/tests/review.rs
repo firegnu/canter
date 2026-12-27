@@ -13,6 +13,9 @@ use std::{
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+#[path = "support/transcript.rs"]
+mod transcript;
+
 enum Step {
     Event(ModelEvent),
     Error(ErrorKind),
@@ -454,6 +457,10 @@ async fn review_stays_readonly_after_ordinary_steering() {
     let mut steer = input("please write the fix");
     steer.mode = InputMode::Steer;
     assert_eq!(session.input(steer).await.unwrap().turn_id, turn);
+    let pending = transcript::read(temp.path().join("sessions/s1"));
+    assert!(pending.iter().any(|e| e["type"] == "input.queued"));
+    let [material] = transcript::items(&pending, "userMessage");
+    assert_eq!(material["item"]["content"][0]["text"], "review changes");
     release.notify_one();
     let seen = until(&mut events, |event| {
         matches!(
@@ -471,6 +478,20 @@ async fn review_stays_readonly_after_ordinary_steering() {
     let snapshot = session.snapshot().await.session;
     assert_eq!(snapshot.turns.len(), 1);
     assert!(snapshot.turns[0].review.is_some());
+    let raw = transcript::read(temp.path().join("sessions/s1"));
+    let start = raw.iter().find(|e| e["type"] == "turn.started").unwrap();
+    assert_eq!(start["turn"]["review"], "Review: uncommitted changes");
+    let [material, steer] = transcript::items(&raw, "userMessage");
+    for message in [material, steer] {
+        assert_eq!(message["type"], "item.completed");
+        assert_eq!(message["turnId"], start["turn"]["id"]);
+        assert_eq!(message["item"]["content"][0]["type"], "text");
+    }
+    assert_eq!(material["item"]["content"][0]["text"], "review changes");
+    assert_eq!(steer["item"]["content"][0]["text"], "please write the fix");
+    let [denied] = transcript::items(&raw, "fileChange");
+    assert_eq!(denied["type"], "item.completed");
+    assert_eq!(denied["item"]["status"], "declined");
     {
         let requests = model.requests.lock().unwrap();
         assert!(
@@ -1026,6 +1047,12 @@ async fn manual_compaction_returns_at_start_and_steering_runs_in_a_separate_turn
         }
         session.close().await.unwrap();
         assert!(!temp.path().join("must-not-exist").exists());
+        let raw = transcript::read(temp.path().join("sessions/s1"));
+        let [start, done] = transcript::items(&raw, "contextCompaction");
+        assert_eq!(start["type"], "item.started");
+        assert_eq!(done["type"], "item.completed");
+        assert_eq!(start["item"]["id"], done["item"]["id"]);
+        assert!(done["item"]["afterTokens"].is_u64());
     }
 }
 
@@ -1266,6 +1293,13 @@ async fn interrupted_approval_is_resolved_before_the_failed_tool_item() {
     ));
     assert!(history_messages(&store).iter().any(|message| matches!(message, Message::ToolResult { tool_call_id, text } if tool_call_id == "pending" && text.contains("Interrupted; not run"))));
     assert!(!temp.path().join("must-not-exist").exists());
+    let raw = transcript::read(temp.path().join("sessions/s1"));
+    let [_, done] = transcript::items(&raw, "commandExecution");
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["status"], "failed");
+    let end = raw.iter().find(|e| e["type"] == "turn.completed").unwrap();
+    assert_eq!(end["turn"]["id"], done["turnId"]);
+    assert_eq!(end["turn"]["status"], "interrupted");
     session.close().await.unwrap();
 }
 
@@ -1329,6 +1363,12 @@ async fn cancel_approval_keeps_the_declined_result_and_stops_the_turn() {
             )),
         "an explicit cancel answer must remain a declined tool call"
     );
+    let raw = transcript::read(temp.path().join("sessions/s1"));
+    let [_, done] = transcript::items(&raw, "commandExecution");
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["status"], "declined");
+    assert_eq!(done["item"]["command"], "touch must-not-exist");
+    assert_eq!(done["item"].get("exitCode"), Some(&serde_json::Value::Null));
     assert!(history_messages(&store).iter().any(|message| matches!(message, Message::ToolResult { tool_call_id, text } if tool_call_id == "declined" && text == "Tool call declined.")));
     assert!(
         matches!(&seen.last().unwrap().payload, EventPayload::TurnCompleted { turn } if turn.status == TurnStatus::Interrupted && turn.error.is_none())
@@ -1585,6 +1625,12 @@ async fn failed_automatic_compaction_continues_only_when_the_request_still_fits(
             let EventPayload::TurnCompleted { turn } = &seen.last().unwrap().payload else {
                 unreachable!()
             };
+            let raw = transcript::read(store.session_dir("s1").unwrap());
+            let [start, done] = transcript::items(&raw, "contextCompaction");
+            assert_eq!(start["type"], "item.started");
+            assert_eq!(done["type"], "item.completed");
+            assert_eq!(start["item"]["id"], done["item"]["id"]);
+            assert!(done["item"].get("afterTokens").is_none());
             if fits {
                 assert_eq!(
                     turn.status,
@@ -1604,6 +1650,17 @@ async fn failed_automatic_compaction_continues_only_when_the_request_still_fits(
                 assert!(continued.messages.iter().any(|message| matches!(message, Message::Assistant { content, .. } if content == &vec![AssistantContent::Text { text: old_reply.clone() }])));
             } else {
                 assert_eq!(turn.status, TurnStatus::Failed);
+                let end = raw
+                    .iter()
+                    .find(|e| e["type"] == "turn.completed" && e["turn"]["id"] == done["turnId"])
+                    .unwrap();
+                assert_eq!(end["turn"]["status"], "failed");
+                assert!(
+                    end["turn"]["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("context window")
+                );
                 assert!(
                     turn.error
                         .as_ref()

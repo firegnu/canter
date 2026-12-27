@@ -15,6 +15,8 @@ use tokio::{
 const WAIT: Duration = Duration::from_secs(20);
 #[path = "support/process_pid.rs"]
 mod process_pid;
+#[path = "../../canter-core/tests/support/transcript.rs"]
+mod transcript;
 
 #[tokio::test]
 async fn exec_uses_model_default_and_reports_reasoning_reset_when_switching() {
@@ -1155,6 +1157,20 @@ async fn exec_reports_tools_and_retries_on_stderr_and_only_the_final_answer_on_s
     );
     assert!(stderr.contains("shell: printf tool-output"), "{stderr}");
     assert!(stderr.contains("Tool failed"), "{stderr}");
+    let session = world
+        .client()
+        .await
+        .list_sessions()
+        .await
+        .unwrap()
+        .remove(0);
+    let raw = transcript::read(world.root.path().join("state/sessions").join(session.id));
+    let [start, done] = transcript::items(&raw, "commandExecution");
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(start["item"]["id"], done["item"]["id"]);
+    assert_eq!(done["item"]["status"], "failed");
+    assert_eq!(done["item"]["exitCode"], 7);
+    assert_eq!(done["item"]["aggregatedOutput"], "tool-output");
     world.stop().await;
 }
 

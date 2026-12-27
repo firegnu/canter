@@ -14,6 +14,9 @@ use tokio_util::sync::CancellationToken;
 #[path = "support/telemetry.rs"]
 mod telemetry;
 
+#[path = "support/transcript.rs"]
+mod transcript;
+
 #[path = "support/memory.rs"]
 mod memory;
 
@@ -2725,6 +2728,38 @@ async fn one_turn_runs_multiple_real_tools_and_publishes_the_durable_events() {
     );
     let disk = store.events_after("s1", 0).unwrap();
     assert_eq!(&disk[..seen.len()], seen.as_slice());
+    let raw = transcript::read(temp.path().join("sessions/s1"));
+    let [start, done] = transcript::items(&raw, "reasoning");
+    assert_eq!(start["type"], "item.started");
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["id"], start["item"]["id"]);
+    assert!(done["item"]["durationMs"].is_u64());
+    let [read, result] = transcript::items(&raw, "fileRead");
+    assert_eq!(read["type"], "item.started");
+    assert_eq!(result["type"], "item.completed");
+    assert_eq!(read["item"]["id"], result["item"]["id"]);
+    assert_eq!(result["item"]["path"], "file");
+    assert_eq!(result["item"]["startLine"], 1);
+    assert_eq!(result["item"]["status"], "completed");
+    assert_eq!(result["item"]["content"], "1: after\n");
+    let [shell, result] = transcript::items(&raw, "commandExecution");
+    assert_eq!(shell["type"], "item.started");
+    assert_eq!(shell["item"]["status"], "inProgress");
+    assert_eq!(result["type"], "item.completed");
+    assert_eq!(result["turnId"], shell["turnId"]);
+    let command = &result["item"];
+    assert_eq!(command["id"], shell["item"]["id"]);
+    assert_ne!(command["id"], read["item"]["id"]);
+    assert_eq!(command["command"], r#"printf '%s' "$CORE_TEST_VALUE""#);
+    assert_eq!(command["cwd"], cwd.to_str().unwrap());
+    assert!(command.get("source").is_none());
+    assert_eq!(command["status"], "completed");
+    assert_eq!(command["aggregatedOutput"], "isolated");
+    assert_eq!(command["exitCode"], 0);
+    assert!(command["durationMs"].is_u64());
+    let end = raw.iter().find(|e| e["type"] == "turn.completed").unwrap();
+    assert_eq!(end["turn"]["id"], result["turnId"]);
+    assert_eq!(end["turn"]["status"], "completed");
     assert!(seen.windows(2).all(|pair| pair[1].seq == pair[0].seq + 1));
     let requests = model.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 4);
@@ -2945,6 +2980,23 @@ async fn rewind_large_outputs_keeps_small_originals_and_confirms_unknown_changes
     finished(&mut events).await;
     session.close().await.unwrap();
     drop(session);
+    let raw = transcript::read(temp.path().join("state/sessions/large"));
+    let [_, _, _, done] = transcript::items(&raw, "fileChange");
+    assert_eq!(done["type"], "item.completed");
+    let change = &done["item"]["changes"][0];
+    assert_eq!(change["path"], "new.txt");
+    let diff = change["diff"].as_str().unwrap();
+    assert!(diff.len() <= 1024 * 1024);
+    let (head, rest) = diff.split_once("\n[truncated ").unwrap();
+    let (removed, tail) = rest.split_once(" bytes]\n").unwrap();
+    assert!(head.starts_with("--- new.txt\n+++ new.txt\n@@"));
+    let (_, added_head) = head.rsplit_once("\n+").unwrap();
+    let (added_tail, _) = tail.split_once('\n').unwrap();
+    assert!(large.starts_with(added_head) && large.ends_with(added_tail));
+    assert_eq!(
+        removed.parse::<usize>().unwrap(),
+        large.len() - added_head.len() - added_tail.len()
+    );
     let (session, _) = Session::open(
         store,
         "large".into(),

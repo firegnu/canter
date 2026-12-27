@@ -303,10 +303,12 @@ The session picker shows this directory's sessions, most recently updated first.
 `--session-file` writes:
 
 ```json
-{"sessionId":"s-...","cwd":"/absolute/project","stateDir":"/absolute/state"}
+{"sessionId":"s-...","cwd":"/absolute/project","stateDir":"/absolute/state","transcriptPath":"/absolute/state/sessions/s-.../events.jsonl"}
 ```
 
-It is written when a session is created or resumed, and rewritten when the terminal switches session, forks, revisits a handoff source, or reconnects after a server upgrade. It is not written by non-interactive runs.
+`transcriptPath` is the absolute path to the current session's `events.jsonl`, the same file that hooks receive as `transcript_path`.
+
+The terminal writes the identity file when a session is created or resumed, and rewrites it when it switches session, forks, revisits a handoff source, or reconnects after a server upgrade. Non-interactive runs do not write it.
 
 ### Server and service
 
