@@ -1,6 +1,9 @@
 #[path = "../../canter-model/tests/support/mod.rs"]
 mod support;
 
+#[path = "support/transcript.rs"]
+mod transcript;
+
 use canter_core::{CoreOptions, RuntimeContext, Session, Subscription};
 use canter_model::{
     FinishReason, Message, Model, ModelContext, ModelError, ModelEvent, ModelStream, Request,
@@ -366,6 +369,23 @@ async fn responses_custom_patch_has_one_approval_replays_and_rewinds_every_chang
     assert_eq!(approval.tool, "apply_patch");
     assert_eq!(approval.arguments["changes"].as_array().unwrap().len(), 4);
     assert_eq!(finished(&mut events).await, TurnStatus::Completed);
+    let raw = transcript::read(temp.path().join("state/sessions/apply-patch"));
+    let [start, done] = transcript::items(&raw, "fileChange");
+    assert_eq!(start["type"], "item.started");
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["id"], start["item"]["id"]);
+    assert_eq!(done["item"]["status"], "completed");
+    let changes = done["item"]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 4);
+    assert_eq!(changes[0]["path"], "a.txt");
+    assert_eq!(changes[0]["kind"]["type"], "update");
+    let diff = changes[0]["diff"].as_str().unwrap();
+    assert!(diff.starts_with("--- a.txt\n+++ a.txt\n@@"));
+    assert!(diff.contains("\n-old a\n+new a\n"));
+    assert_eq!(changes[1]["kind"]["type"], "add");
+    assert_eq!(changes[2]["kind"]["type"], "delete");
+    assert_eq!(changes[3]["kind"]["type"], "update");
+    assert_eq!(changes[3]["kind"]["movePath"], "renamed.txt");
 
     assert_eq!(
         std::fs::read_to_string(project.join("a.txt")).unwrap(),
@@ -511,6 +531,15 @@ async fn partial_failure_keeps_and_rewinds_only_committed_files() {
     assert!(snapshot.session.turns[0].items.iter().any(|item| {
         matches!(item, Item::FileChange { changes, status: ItemStatus::Failed, .. } if changes.len() == 1 && changes[0].path == "first/a.txt")
     }));
+    let raw = transcript::read(temp.path().join("state/sessions/apply-patch"));
+    let [start, done] = transcript::items(&raw, "fileChange");
+    assert_eq!(start["item"]["changes"].as_array().unwrap().len(), 2);
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["id"], start["item"]["id"]);
+    assert_eq!(done["item"]["status"], "failed");
+    let changes = done["item"]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["path"], "first/a.txt");
 
     std::fs::set_permissions(
         project.join("second"),

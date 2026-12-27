@@ -41,6 +41,8 @@ const WRITE_ENV: &str = r#"printf '%s' "$CANTER_TEST_ENV" > env.txt"#;
 
 #[path = "support/process_pid.rs"]
 mod process_pid;
+#[path = "../../canter-core/tests/support/transcript.rs"]
+mod transcript;
 #[path = "support/yolo.rs"]
 mod yolo;
 
@@ -2244,6 +2246,27 @@ async fn background_shell_controls_work_through_terminal_and_survive_client_exit
     assert_eq!(kill(Pid::from_raw(model_pid), None), Err(Errno::ESRCH));
     cleanup.0.clear();
     world.stop_server(Signal::SIGTERM).await;
+    let raw = transcript::read(world.path(&format!("state/sessions/{id}")));
+    let [_, user, _, model] = transcript::items(&raw, "commandExecution");
+    assert_eq!(user["item"]["source"], "userShell");
+    assert!(model["item"].get("source").is_none());
+    for done in [user, model] {
+        assert_eq!(done["type"], "item.completed");
+        assert_eq!(done["item"]["status"], "completed");
+        assert!(done["item"]["durationMs"].is_u64());
+        let updates: Vec<_> = raw
+            .iter()
+            .filter(|e| e["type"] == "backgroundCommand.updated")
+            .map(|e| &e["command"])
+            .filter(|command| command["itemId"] == done["item"]["id"])
+            .collect();
+        assert!(updates.iter().any(|command| command["running"] == true));
+        let last = updates.last().unwrap();
+        assert_eq!(last["running"], false);
+        assert!(last["startedAt"].is_i64());
+        assert!(last["completedAt"].is_i64());
+        assert_eq!(last.get("exitCode"), Some(&Value::Null));
+    }
 }
 
 #[tokio::test]

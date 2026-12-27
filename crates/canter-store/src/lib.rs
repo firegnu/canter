@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use canter_protocol::{
-    Event, EventPayload, ModelRequestTelemetry, ReduceError, SessionSettings, SessionSnapshot,
-    SessionSummary, apply_event_mut, validate_event,
+    Event, EventPayload, Item, ModelRequestTelemetry, ReduceError, SessionSettings,
+    SessionSnapshot, SessionSummary, apply_event_mut, validate_event,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -794,7 +794,28 @@ impl SessionWriter {
         let mut next = self.snapshot.clone();
         let mut events = Vec::new();
         let mut lines = Vec::new();
-        for (payload, timestamp) in entries {
+        for (mut payload, timestamp) in entries {
+            // The reducer has timed even deltas earlier in this batch. A fork
+            // or import may already carry the original duration.
+            if let EventPayload::ItemCompleted {
+                turn_id,
+                item: Item::Reasoning {
+                    id, duration_ms, ..
+                },
+            } = &mut payload
+                && duration_ms.is_none()
+                && let Some(Item::Reasoning {
+                    duration_ms: elapsed,
+                    ..
+                }) = next
+                    .turns
+                    .iter()
+                    .rev()
+                    .find(|turn| turn.id == *turn_id)
+                    .and_then(|turn| turn.items.iter().find(|item| item.id() == Some(id)))
+            {
+                *duration_ms = *elapsed;
+            }
             let event = Event {
                 seq: next
                     .last_event_seq

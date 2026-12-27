@@ -7,7 +7,10 @@ fn binding(path: &Path) -> Value {
 fn assert_binding(world: &World, path: &Path, id: &str, cwd: &Path) {
     assert_eq!(
         binding(path),
-        json!({"sessionId":id,"cwd":cwd,"stateDir":world.path("state")})
+        json!({
+            "sessionId": id, "cwd": cwd, "stateDir": world.path("state"),
+            "transcriptPath": world.path(&format!("state/sessions/{id}/events.jsonl")),
+        })
     );
     assert_eq!(
         fs::metadata(path).unwrap().permissions().mode() & 0o777,

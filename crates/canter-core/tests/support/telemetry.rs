@@ -85,6 +85,20 @@ async fn request_timing_measures_first_fragment_and_stream_completion() {
         .unwrap();
     assert!(record.first_response_ms.unwrap() >= 25);
     assert!(record.duration_ms >= record.first_response_ms.unwrap() + 35);
+    let raw = transcript::read(temp.path().join("sessions/timed"));
+    let [start, done] = transcript::items(&raw, "reasoning");
+    assert_eq!(start["type"], "item.started");
+    assert_eq!(done["type"], "item.completed");
+    let snapshot = session.snapshot().await.session;
+    let duration = snapshot.turns[0]
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Reasoning { duration_ms, .. } => *duration_ms,
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(done["item"]["durationMs"], duration);
 }
 
 #[tokio::test]

@@ -707,13 +707,79 @@ P2-172（11-01 用户决定）：客户端挂在会话上指有一条订阅该�
 
 ## 会话记录的公开读取约定（P2-281）
 
-钩子 `transcript_path` 指向本会话的 `events.jsonl`，它按顺序只追加 JSON 行，不改写已写的行。以下部分为对外公开、只加不改的约定；读取者逐行解析，跳过不认识的行、项目、字段，正在写入的末尾不完整行留到下次读取。
+交互式 `--session-file` 的 `transcriptPath` 和钩子的 `transcript_path` 都是本会话 `events.jsonl` 的绝对路径。文件按顺序只追加 JSON 行，不改写完整的行。以下部分为对外公开、只加不改的约定。读取者逐行解析，跳过不认识的行、项目、字段，正在写入的末尾不完整行留到下次读取。服务端崩溃后重开会话会截掉末尾没写完的半行，文件可能先变短。
 
-- 每行是事件对象：`type` 是事件类型，`seq` 是本会话递增序号，`sessionId` 是会话 ID，`timestamp` 是 Unix 毫秒。以 `seq` 识别已读事件。
-- 一条完成的用户消息是 `type: "item.completed"` 且 `item.type: "userMessage"` 的行：轮 ID 为 `turnId`，项目 ID 为 `item.id`，文字取 `item.content` 中 `type: "text"` 的 `text` 字段，按片段顺序读取（合并成字符串时以换行分隔）；其它片段跳过。
-- 一条已收尾的模型消息是 `type: "item.completed"` 且 `item.type: "agentMessage"` 的行：轮 ID、项目 ID 同上，文字为 `item.text`。同轮可以有多条；不等同于整轮完成。`item.status` 缺省或为 `completed` 时按正常消息读取；`interrupted` 表示被打断的片段，不当作完整回复；不认识的状态跳过。不要把 `item.started`、`item.delta` 或 `turn.completed` 中的副本重复计为消息。
-- 用 `turn.started` 的 `turn.id` 建立轮的先后顺序。`session.rewound` 且 `rewindConversation: true` 表示去掉 `beforeTurnId` 指定轮及之后的轮；false 不删除对话。事件的 `record.id` 是回退记录轮，接在保留轮后面。`turn.retracted` 的 `turnId` 表示撤去该轮。原消息行仍保留，读取者应用这些后加事件得到当前有效对话，不能仅按文件里出现过的所有消息作摘要。
-- 工具输出、思考、遥测、其它事件及项目、`model-history.jsonl` 私有模型历史都不在此公开约定内，后续可变化。`hookContext` 摘要不含正文，也不算用户消息。
+每行是一个事件对象。`type` 是事件类型，`sessionId` 是会话 ID，`seq` 是本会话递增序号，`timestamp` 是 Unix 毫秒。按会话和 `seq` 识别已读事件。分叉会复制前面已结束的轮及其条目，保留条目 ID 和 `timestamp`，换成新会话的 `sessionId` 并重排 `seq`。`backgroundCommand.updated` 不复制。
+
+P2-343 新增的承诺从带这项改动的版本写的行算起。老会话中同名字段含义相同，可能缺字段，缺了按未知处理。
+
+### 轮和消息
+
+- 按 `turn.started` 的 `turn.id` 建立轮的先后顺序。`turn.completed` 用 `turn.id` 对应，`turn.status` 为 `completed`（完成）、`interrupted`（打断）或 `failed`（失败）。失败原因见 `turn.error.message`。单个工具失败不代表整轮失败。
+- 撤回的轮以 `turn.retracted` 的 `turnId` 收尾，没有 `turn.completed`。`session.rewound` 的 `rewindConversation` 为 true 时，去掉 `beforeTurnId` 指定轮及之后的轮，为 false 时保留对话。`record.id` 是回退记录轮，接在保留轮之后。原来的行仍留在文件里，读取者要应用撤回和回退事件才能得到当前有效对话。
+- 消息只取 `item.completed`，轮 ID 看 `turnId`，条目 ID 看 `item.id`。不要把 `item.started`、`item.delta` 或 `turn.completed` 中的副本重复计为消息。
+- 用户消息的 `item.type` 为 `userMessage`。依次读取 `item.content` 中 `type: "text"` 片段的 `text`，合并时用换行分隔。`type: "localImage"` 的片段每个算一张用户图片，跳过其它片段。
+- `turn.started` 的 `turn.review` 有值表示审查轮，值是一行标题。这一轮第一条 `userMessage` 是审查材料，后面的是用户插话。插话在交给模型时才作为当前轮的一条 `userMessage` 写入，只写一次。排队时的 `input.queued` 不计作消息。
+- 模型消息的 `item.type` 为 `agentMessage`，文字取 `item.text`。同轮可有多条，单条收尾不代表整轮结束。`item.status` 缺省或为 `completed` 时按正常消息读取，`interrupted` 表示被打断的片段，不当作完整回复。跳过不认识的消息状态。
+
+### 步骤的开始、完成和用时
+
+- `item.started` 和 `item.completed` 都用 `turnId` 归入一轮，用 `item.id` 对应同一步。工具条目的 ID 在会话内唯一、不变。完成行带完整条目，以它为准，无需拼接增量。
+- 同一 ID 可以有两行开始，例如自动审查批准的命令。以第二行的条目为准。参数有误、计划模式或审查轮挡下的调用可以只有完成行，此时用时未知。
+- 不保证每个开始都有完成。读到 `turn.completed` 或 `turn.retracted` 时，这一轮仍未完成的条目都算结束，结果未知。
+- 工具用时可用完成行的 `timestamp` 减开始行的 `timestamp`。两行之间等用户批准、跑钩子的时间也算在内。有两行开始时，从第二行算就不含此前的钩子和自动审查。`commandExecution` 有数值型 `item.durationMs` 时优先用它，只算命令执行用时，不含等批准的时间。前台命令转后台时只算到转后台为止。
+- 思考（`reasoning`）有开始和完成行。只用完成行的 `item.durationMs`（毫秒），与终端显示的思考用时一致，未知时省略。完成行要等整段回复收完才写，不能用两行时间相减。
+- 上下文压缩（`contextCompaction`）有开始和完成行。完成行有 `item.afterTokens` 表示成功，没有则表示压缩未成功，原上下文保留。
+
+### 工具、对象和状态
+
+| `item.type` | `item` 中表示操作对象的字段 |
+| --- | --- |
+| `commandExecution` | `command`、`cwd`。用户的 `!` 命令带 `source: "userShell"`，没有 `source` 的是 agent 跑的 |
+| `fileRead` | `path`、`startLine`（从 1 起） |
+| `fileChange` | `changes[].path` |
+| `webSearch` | `query` |
+| `webFetch` | `url` |
+| `mcpToolCall` | `server`、`tool`、`arguments` |
+| `collabAgentToolCall` | `tool`、`prompt`（有任务或消息时）、`agents` |
+
+`path` 保留模型在参数或补丁里给出的路径，相对路径以会话工作目录为准。参数有误时，对象字段可能为空。`plan`、`planProposal`、`userInput`、`backgroundCommandAction`、`mcpToolSearch`、`astGrep` 除公共标识外只承诺类型名和 `status`。
+
+| `item.status` | 读法 |
+| --- | --- |
+| `inProgress` | 正在处理，只出现在开始行 |
+| `completed` | 工具做成了。转后台的命令还要看后台更新 |
+| `failed` | 没做成，包括命令退出码非零、超时、参数有误。普通工具和命令被打断也记为 `failed`，要结合所属轮的 `turn.status` 是否为 `interrupted` 判断 |
+| `declined` | 未执行，例如用户拒绝、规则或钩子拦截、审查轮只读、没人能批准。钩子挡下的 `collabAgentToolCall` 记为 `failed`。计划审批取消或选择继续规划也记为 `declined` |
+| `blocked` | 未执行，计划模式的限制挡下了调用。只读子 agent 也用这套限制，未开计划模式就提交计划也会被挡下 |
+| `interrupted` | 被打断的条目或未完成的片段，只用于 `collabAgentToolCall`、`agentMessage`、`reasoning` |
+| 不认识的工具状态 | 已结束，结果未知 |
+
+### 工具输出和文件改动
+
+读完成行的 `item`。下表的限额按输出文本的字节数算，和 JSON 转义后的行长无关。除读文件和后台命令外，下表中超限的文本保留头尾，中间插入截断标记。
+
+| 工具 | 输出和限额 |
+| --- | --- |
+| `commandExecution` | `aggregatedOutput` 和 `exitCode`（无退出码时为 null）。前台输出最多 1 MiB。转后台时只带当时输出的末尾，最多 32 KiB，没有中间标记 |
+| `fileRead` | `content`。从指定行起读带行号的文本，最多 2,000 行，正文上限 64 KiB。还有内容时在末尾另加带 `startLine` 的续读提示。PDF 的页数和 OCR 提示也另计 |
+| `webFetch` | `result`，抓取成功的正文最多 1 MiB |
+| `mcpToolCall` | `result`，工具返回的文本最多 1 MiB |
+| `webSearch` | `results[]` 最多 20 条，每条有 `title`、`url`、`summary`，可有 `date`。每个字段的上限为 1 MiB 除以实际条数再除以 4，向下取整。搜索失败可带 `error`，搜索服务返回的错误最多 32 KiB |
+
+`fileRead` 和 `fileChange` 的失败原因不写入条目。`fileChange.changes[]` 每项含 `path`、`kind` 和 `diff`。`kind.type` 为 `add`、`delete` 或 `update`，改名时 `update` 的 `kind.movePath` 给出新路径，未改名时可为 null。准备调用时就失败或被挡下，有时只知道路径，这时 `kind.type` 为 `unknown`，`diff` 为空。
+
+`diff` 是统一格式的差异，前两行分别以 `---`、`+++` 开头。内容没变（例如只改名）时为空。每项最多 1 MiB，超限时保留头尾，中间换成单独一行 `[truncated N bytes]`，N 是去掉的字节数。这一行的写法属于公开约定，行首没有 diff 的空格、`+` 或 `-`。相邻的前后两行都可能只剩半行，数出的增删行数可能偏少。
+
+- `completed` 表示列出的操作都已完成。`declined`、`blocked` 表示都没改，`changes` 列的是打算改的，也可能为空。
+- `failed` 时，`apply_patch` 执行到一半失败只列实际动过的操作，改名可能只写了新文件、没删掉旧文件。`write`、`edit` 失败时列的是打算改的。记录无法区分这些调用，**不能据此断定文件已经改了，也不能断定一定没改**。
+
+### 后台命令和通知
+
+- `backgroundCommand.updated` 的 `command.itemId` 指回原来的 `commandExecution`。更新和原条目的完成行先后不定，也可能出现在轮外。看 `command.running` 判断是否还在跑，`command.startedAt`、`command.completedAt` 为 Unix 毫秒。运行时完成时间和 `command.exitCode` 为 null，结束后退出码为 null 表示没有拿到退出码，例如被信号停掉或服务端重启。
+- `backgroundEvent` 的 `item.text` 是通知正文，有 `item.agent` 时是子 agent 的完成消息，没有则是其它后台通知。它可以出现在所属轮的 `turn.completed` 之后。回退后，同一个通知 ID 可能在后面的轮里再次出现。
+
+遥测、`item.delta`、思考正文、`modelRetry`、未列出的事件和条目、`model-history.jsonl` 私有模型历史都不在此公开约定内，后续可变化。`hookContext` 摘要不含正文，也不算用户消息。
 
 ## 子 agent 的子会话（P2-177）
 
@@ -790,9 +856,9 @@ P2-255（11-08）：列表每个子 agent 那一行加两列。类型后面是�
 
 ## 接 corral、paddock、pony（P2-83，2026-11-03 用户定）
 
-P2-191（11-03）：用户在「终端写一个文件 / 服务端登记每个客户端」中选择「终端写一个文件」。交互式 `canter --session-file <path>` 发布 JSON `{"sessionId":"s-…","cwd":"/absolute/project","stateDir":"/absolute/state"}`，字段名 camelCase，后续只兼容新增；不带选项时不写。会话创建或恢复成功时首次写入；`/new`、`/resume`、分叉、交接及返回时更新，服务端升级重连后同 ID 也重写。进子会话一屏只是查看，保留进入前的会话身份；从子会话回主界面同样不切换身份。每次在目标同目录写临时文件、设 0600、整份改名替换，退出保留；没有会话时不发布文件。启动预检目标能否写入，首次发布失败报英文错误退出；后续失败显示英文错误并继续，下次切换或重连重试。
+P2-191（11-03）：用户在「终端写一个文件 / 服务端登记每个客户端」中选择「终端写一个文件」。交互式 `canter --session-file <path>` 发布 JSON `{"sessionId":"s-…","cwd":"/absolute/project","stateDir":"/absolute/state","transcriptPath":"/absolute/state/sessions/s-…/events.jsonl"}`，字段名 camelCase，后续只兼容新增；不带选项时不写。会话创建或恢复成功时首次写入；`/new`、`/resume`、分叉、交接及返回时更新，服务端升级重连后同 ID 也重写。进子会话一屏只是查看，保留进入前的会话身份；从子会话回主界面同样不切换身份。每次在目标同目录写临时文件、设 0600、整份改名替换，退出保留；没有会话时不发布文件。启动预检目标能否写入，首次发布失败报英文错误退出；后续失败显示英文错误并继续，下次切换或重连重试。
 
-`stateDir` 是本终端使用的绝对状态目录（`CANTER_HOME`，未设置时为 `$HOME/.canter`），避免读取方必须继承相同环境。公开发现约定：读取 `<stateDir>/server.json` 的 `socketPath`、`protocolVersion`、`version`、`instance`，通过该 Unix socket 请求 `GET /v1/info` 并核对协议和服务端版本；登记文件本身不证明服务端存活。断线后重读登记、重连，不缓存旧进程身份。会话文件仅含 ID、工作目录和状态目录，不含环境、令牌或 API key。
+`stateDir` 是本终端使用的绝对状态目录（`CANTER_HOME`，未设置时为 `$HOME/.canter`），避免读取方必须继承相同环境。公开发现约定：读取 `<stateDir>/server.json` 的 `socketPath`、`protocolVersion`、`version`、`instance`，通过该 Unix socket 请求 `GET /v1/info` 并核对协议和服务端版本；登记文件本身不证明服务端存活。断线后重读登记、重连，不缓存旧进程身份。`transcriptPath`（P2-343）是当前会话记录的绝对路径，和钩子的 `transcript_path` 指向同一文件。会话身份文件不含环境、令牌或 API key。
 
 `GET /v1/events?session=<id>&observe=true` 是可选的只看订阅：与普通订阅共用事件、`after` / `Last-Event-ID` 补发、心跳和关闭会话处理，只跳过 `attach_client`，不计入 P2-172 客户端数，不延迟 `SessionEnd(client_exit)`、不触发 `SessionStart(resume)`。缺省或 `observe=false` 保持原行为，终端自己的订阅仍计数。这是 canter HTTP/SSE 的可选扩展，不增加客户端登记或改变核心会话模型。
 

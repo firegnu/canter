@@ -2,6 +2,9 @@
 #[path = "../../canter-model/tests/support/mod.rs"]
 mod support;
 
+#[path = "support/transcript.rs"]
+mod transcript;
+
 use axum::{
     Json, Router,
     http::StatusCode,
@@ -320,6 +323,16 @@ async fn auto_review_approves_ordinary_shell_without_request_persists_on_reopen_
     let snapshot = wait_idle(&session).await;
 
     assert!(work.join("approved-marker.txt").is_file());
+
+    let raw = transcript::read(root.path().join("state/sessions/s-approve"));
+    let [first, second, done] = transcript::items(&raw, "commandExecution");
+    for start in [first, second] {
+        assert_eq!(start["type"], "item.started");
+        assert_eq!(start["item"]["id"], done["item"]["id"]);
+        assert_eq!(start["item"]["status"], "inProgress");
+    }
+    assert_eq!(done["type"], "item.completed");
+    assert_eq!(done["item"]["status"], "completed");
 
     let events = store.events_after("s-approve", 0).unwrap();
     assert!(
