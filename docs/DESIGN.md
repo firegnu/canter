@@ -713,6 +713,10 @@ P2-172（11-01 用户决定）：客户端挂在会话上指有一条订阅该�
 
 P2-343 新增的承诺从带这项改动的版本写的行算起。老会话中同名字段含义相同，可能缺字段，缺了按未知处理。
 
+### 当前模型和思考档位
+
+`session.updated` 的 `settings` 是写下时完整的公开设置，不是增量，其中 `model` 是模型名，`reasoningEffort` 是思考档位。建会话时写在文件第一行，以后每次修改设置各写一条，包括服务端自动换档。改名、换权限档等也写这种行，模型和档位可能没变。以文件里最后一条为准，`session.rewound`（回退）和 `turn.retracted`（撤回）不影响它。分叉出来的会话第一行是自己的设置，取自原会话当时的设置，不复制原会话的 `session.updated`。这一行的 `timestamp` 沿用原会话第一行的，先后只看行序。老会话的行可能缺 `reasoningEffort`，缺了或值不认识时按未知处理。
+
 ### 轮和消息
 
 - 按 `turn.started` 的 `turn.id` 建立轮的先后顺序。`turn.completed` 用 `turn.id` 对应，`turn.status` 为 `completed`（完成）、`interrupted`（打断）或 `failed`（失败）。失败原因见 `turn.error.message`。单个工具失败不代表整轮失败。
