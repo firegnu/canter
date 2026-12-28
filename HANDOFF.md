@@ -4,7 +4,7 @@
 
 ## 装的哪一版、怎么退回
 
-Mac 12-27 起是 `998b8eb`（P2-343 会话记录里的步骤写进公开约定，`--session-file` 加 `transcriptPath`），上一版 `b7fee31`（P2-341 `canter balance`）；5090、gcp 12-23 起还是 `a6056eb`（P2-339 定时任务存盘、P2-340 `/retry`）。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
+Mac 12-27 起是 `998b8eb`（P2-343 会话记录里的步骤写进公开约定，`--session-file` 加 `transcriptPath`），上一版 `b7fee31`（P2-341 `canter balance`）；5090、gcp 12-28 起是 `4029925`（程序和 Mac 的 `998b8eb` 一样，后面只改了文档），上一版 `a6056eb`（P2-339 定时任务存盘、P2-340 `/retry`）。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
 
 - Mac：在本仓库里 `canter upgrade`。服务端由 `canter service install` 装的登录服务起。12-10 有一次装好程序后卡在替换服务端半小时，没查出在等什么，停掉后 `canter upgrade --now` 换上。
   - 远程 `5090` → `http://127.0.0.1:8791/`，隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.5090.plist`（经中转机，登录自起、断了重连），日志 `~/Library/Logs/canter-tunnel-5090.log`。停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.5090`。
@@ -13,7 +13,7 @@ Mac 12-27 起是 `998b8eb`（P2-343 会话记录里的步骤写进公开约定�
   - 服务端归 systemd 用户服务 `canter-server.service` 管，去中转机的隧道是 `canter-relay-tunnel.service`（断了 10 秒重连），linger 开着。停用：`systemctl --user disable --now canter-relay-tunnel canter-server`。
   - `config.json` 有 `"remote": {"listen": ["127.0.0.1:8790"]}`，令牌 `mac` 一个；模型只有 deepseek 一家，含 key（用户同意）。
   - 评测留下的东西还在：测试 HOME `~/canter-linux/accept-home`（里面另有一份同样的 key）、`~/canter-linux/p2-274-*`、89 个题目镜像。P2-274 已关，删不删要问用户。
-- gcp-canter-dev（GCP 上跑 canter 的开发机，不是中转机 `gcp-relay`；2 核 4 GB）：源码 `~/src/canter`，程序 `~/.cargo/bin/canter`，服务端同样归 `canter-server.service` 管。升级：先 `export PATH=$HOME/.cargo/bin:$PATH`（非交互 SSH 没有 cargo，否则报 `cannot inspect the canter repository`），`git pull` 再 `canter upgrade`；编译约 25 分钟，放后台等它完，别设几分钟的限时，先 `cargo build` 预编没省多少。
+- gcp-canter-dev（GCP 上跑 canter 的开发机，不是中转机 `gcp-relay`；2 核 4 GB）：源码 `~/src/canter`，程序 `~/.cargo/bin/canter`，服务端同样归 `canter-server.service` 管。升级：先 `export PATH=$HOME/.cargo/bin:$PATH`（非交互 SSH 没有 cargo，否则报 `cannot inspect the canter repository`），`git pull` 再 `canter upgrade`；编译约 25 到 30 分钟，放后台等它完，别设几分钟的限时，先 `cargo build` 预编没省多少。
 - 5090 和 GCP 升级完都要交回 systemd（P2-304 做完前）：按升级输出里「Server ready (pid …)」的 PID 停掉升级起的服务端，再 `systemctl --user start canter-server`。PID 取错、旧的没停掉会触发重启频率保护，`systemctl --user reset-failed canter-server` 后再起。
 - 升级卡在「Waiting for running turns to finish」：有会话的一轮没结束（比如开着后台 `http.server`）。能打断时先 `systemctl --user stop canter-server` 再 `canter upgrade`。
 - 退回到老版本前注意：退到 `07545fd` 之前，先删掉只跑一次的定时任务（旧版读不出含 once 的任务文件）；退到 P2-330、P2-332 之前，聊天和 Work 会话会变成普通写代码会话，回到新版种类还在。
