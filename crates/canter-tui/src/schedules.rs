@@ -9,9 +9,9 @@ use crate::{
 };
 use canter_protocol::{
     OnceTime, PermissionMode, ReasoningEffort, Schedule, ScheduleCreateParams, ScheduleInput,
-    ScheduleListResponse, ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus, ScheduleSpec,
-    ScheduleTrigger, ScheduleUpdateParams, SessionSnapshot, Weekday, parse_duration_ms,
-    parse_once_time, parse_time_hhmm,
+    ScheduleKind, ScheduleListResponse, ScheduleRun, ScheduleRunListResponse, ScheduleRunStatus,
+    ScheduleSpec, ScheduleTrigger, ScheduleUpdateParams, SessionKind, SessionSnapshot, Weekday,
+    parse_duration_ms, parse_once_time, parse_time_hhmm,
 };
 use chrono::{DateTime, FixedOffset, Local, Utc};
 use croner::{
@@ -124,7 +124,8 @@ impl FormField {
 pub(crate) struct Form {
     pub editing_id: Option<String>,
     pub return_to_list: bool,
-    pub cwd: String,
+    /// Chat schedules have no directory, even when the session has one.
+    cwd: Option<String>,
     pub model: Option<String>,
     pub effort: Option<ReasoningEffort>,
     pub repeat: Repeat,
@@ -160,7 +161,7 @@ impl Form {
         Self {
             editing_id: None,
             return_to_list: false,
-            cwd: snapshot.settings.cwd.clone(),
+            cwd: (snapshot.kind() != SessionKind::Chat).then(|| snapshot.settings.cwd.clone()),
             model,
             effort,
             repeat: Repeat::Once,
@@ -195,7 +196,7 @@ impl Form {
         let mut form = Self {
             editing_id: Some(schedule.id.clone()),
             return_to_list: true,
-            cwd: schedule_directory_label(schedule).to_owned(),
+            cwd: schedule.kind.is_code().then(|| schedule.cwd.clone()),
             model: schedule.model.clone(),
             effort: schedule.reasoning_effort,
             repeat: Repeat::Once,
@@ -682,10 +683,14 @@ impl Form {
                 return_to_list: self.return_to_list,
             }))
         } else {
+            let (kind, cwd) = match &self.cwd {
+                Some(cwd) => (ScheduleKind::Code, cwd.clone()),
+                None => (ScheduleKind::Chat, String::new()),
+            };
             let params = ScheduleCreateParams {
                 name,
-                kind: Default::default(),
-                cwd: self.cwd.clone(),
+                kind,
+                cwd,
                 prompt: self.prompt.trim().to_string(),
                 schedule: schedule.expect("new schedule requires a schedule spec"),
                 model: self.model.clone(),
@@ -714,7 +719,7 @@ impl Form {
         } else {
             "New schedule"
         };
-        let cwd_shown = shorten_home(&self.cwd, home);
+        let cwd_shown = shorten_home(self.cwd.as_deref().unwrap_or("chat"), home);
         let model_shown = self.model.as_deref().unwrap_or("server default");
         let effort_shown = self.effort.map(|e| e.as_str()).unwrap_or("model default");
         let mut body = vec![

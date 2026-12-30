@@ -944,8 +944,7 @@ impl App {
 
     pub fn set_server_info(&mut self, info: &canter_protocol::InfoResponse) {
         let features = info.features.as_deref().unwrap_or_default();
-        self.schedule_inbox_supported = self.snapshot.kind() != canter_protocol::SessionKind::Chat
-            && features.iter().any(|f| f == "schedulesInbox");
+        self.schedule_inbox_supported = features.iter().any(|f| f == "schedulesInbox");
         let supported = features.iter().any(|feature| feature == "sessionFiles");
         self.file_upload =
             supported.then(|| info.limits.as_ref().map(|limits| limits.upload_max_bytes));
@@ -2324,8 +2323,6 @@ impl App {
                     | "ps"
                     | "review"
                     | "roles"
-                    | "schedule"
-                    | "schedules"
                     | "skills"
                     | "stop"
             )

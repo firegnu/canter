@@ -41,6 +41,8 @@ const WRITE_ENV: &str = r#"printf '%s' "$CANTER_TEST_ENV" > env.txt"#;
 
 #[path = "support/process_pid.rs"]
 mod process_pid;
+#[path = "tui/schedules.rs"]
+mod schedules;
 #[path = "../../canter-core/tests/support/transcript.rs"]
 mod transcript;
 #[path = "support/yolo.rs"]
@@ -1032,6 +1034,10 @@ impl Terminal {
         if trusted {
             launch.connected.client.trust_folder(&cwd).await.unwrap();
         }
+        Self::launch(launch)
+    }
+
+    fn launch(launch: canter_tui::Launch<impl canter_tui::Connector>) -> Self {
         let (keys, input) = canter_tui::input();
         let frames = Frames::default();
         let terminal = ratatui::Terminal::new(Screen {

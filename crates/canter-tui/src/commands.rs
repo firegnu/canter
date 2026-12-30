@@ -323,7 +323,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "schedule",
-        about: "Create a scheduled task for this directory and model",
+        about: "Create a scheduled task with this session's settings",
         takes_args: true,
         run: |_, args| Ok(Some(Action::OpenScheduleForm(args.to_owned()))),
     },
