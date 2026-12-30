@@ -4,7 +4,7 @@
 
 ## 装的哪一版、怎么退回
 
-Mac 12-27 起是 `998b8eb`（P2-343 会话记录里的步骤写进公开约定，`--session-file` 加 `transcriptPath`），上一版 `b7fee31`（P2-341 `canter balance`）；5090、gcp 12-28 起是 `4029925`（程序和 Mac 的 `998b8eb` 一样，后面只改了文档），上一版 `a6056eb`（P2-339 定时任务存盘、P2-340 `/retry`）。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
+Mac、5090、gcp 12-30 起都是 `4f2031a`（P2-346 定时任务可以开成聊天，能力名 `scheduleChat`；P2-347 终端聊天里也能建和管理定时任务），上一版都是 `93f2349`（只有 P2-346）；再往前 Mac 是 `998b8eb`，5090、gcp 是 `4029925`（程序和 `998b8eb` 一样）。升级用 `canter upgrade`，退回用 `canter rollback`；备份在各机器的 `~/.canter/backups/`，留最近 5 份。不要用 `cargo install` 代替升级（不留备份）。
 
 - Mac：在本仓库里 `canter upgrade`。服务端由 `canter service install` 装的登录服务起。12-10 有一次装好程序后卡在替换服务端半小时，没查出在等什么，停掉后 `canter upgrade --now` 换上。
   - 远程 `5090` → `http://127.0.0.1:8791/`，隧道是 launchd 用户代理 `~/Library/LaunchAgents/local.canter-tunnel.5090.plist`（经中转机，登录自起、断了重连），日志 `~/Library/Logs/canter-tunnel-5090.log`。停用：`launchctl bootout gui/$(id -u)/local.canter-tunnel.5090`。
