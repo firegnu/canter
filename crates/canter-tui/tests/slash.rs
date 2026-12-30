@@ -566,7 +566,7 @@ const COMMANDS: [(&str, &str); 42] = [
     ),
     (
         "/schedule",
-        "Create a scheduled task for this directory and model",
+        "Create a scheduled task with this session's settings",
     ),
     (
         "/schedules",

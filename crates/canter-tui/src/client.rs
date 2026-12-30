@@ -1426,21 +1426,14 @@ impl Client {
     }
 
     pub async fn ensure_schedules_feature(&self) -> Result<(), ClientError> {
-        let info = self.info().await?;
-        if !info
-            .features
-            .unwrap_or_default()
-            .iter()
-            .any(|feature| feature == "schedules")
-        {
-            return Err(ClientError::Protocol(self.upgrade_hint(
-                "This server does not support schedules; run canter serve --replace and retry",
-            )));
-        }
-        Ok(())
+        self.ensure_schedule_features(false, false).await
     }
 
     pub async fn ensure_schedule_once_feature(&self) -> Result<(), ClientError> {
+        self.ensure_schedule_features(false, true).await
+    }
+
+    async fn ensure_schedule_features(&self, chat: bool, once: bool) -> Result<(), ClientError> {
         let info = self.info().await?;
         let features = info.features.unwrap_or_default();
         if !features.iter().any(|feature| feature == "schedules") {
@@ -1448,7 +1441,12 @@ impl Client {
                 "This server does not support schedules; run canter serve --replace and retry",
             )));
         }
-        if !features.iter().any(|feature| feature == "scheduleOnce") {
+        if chat && !features.iter().any(|feature| feature == "scheduleChat") {
+            return Err(ClientError::Protocol(self.upgrade_hint(
+                "This server does not support scheduled chats; run canter serve --replace and retry",
+            )));
+        }
+        if once && !features.iter().any(|feature| feature == "scheduleOnce") {
             return Err(ClientError::Protocol(self.upgrade_hint(
                 "This server does not support one-shot schedules; run canter serve --replace and retry",
             )));
@@ -1487,11 +1485,11 @@ impl Client {
         &self,
         params: &canter_protocol::ScheduleCreateParams,
     ) -> Result<canter_protocol::ScheduleResponse, ClientError> {
-        if matches!(params.schedule, canter_protocol::ScheduleSpec::Once { .. }) {
-            self.ensure_schedule_once_feature().await?;
-        } else {
-            self.ensure_schedules_feature().await?;
-        }
+        self.ensure_schedule_features(
+            params.kind == canter_protocol::ScheduleKind::Chat,
+            matches!(params.schedule, canter_protocol::ScheduleSpec::Once { .. }),
+        )
+        .await?;
         decode(
             self.http
                 .post(self.url(routes::SCHEDULES, &[]))
