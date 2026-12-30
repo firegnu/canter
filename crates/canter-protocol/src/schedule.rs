@@ -600,11 +600,42 @@ pub struct SessionSchedule {
     pub trigger: ScheduleTrigger,
 }
 
+/// Session kind for each run. Missing and unfamiliar values on read mean code.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum ScheduleKind {
+    Chat,
+    #[default]
+    #[serde(other)]
+    Code,
+}
+
+impl ScheduleKind {
+    pub fn is_code(&self) -> bool {
+        *self == Self::Code
+    }
+}
+
+// Never apply the read fallback to a request that could grant coding tools.
+fn create_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ScheduleKind, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "code" => Ok(ScheduleKind::Code),
+        "chat" => Ok(ScheduleKind::Chat),
+        other => Err(serde::de::Error::unknown_variant(other, &["code", "chat"])),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Schedule {
     pub id: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "ScheduleKind::is_code")]
+    #[ts(optional = nullable)]
+    pub kind: ScheduleKind,
+    /// Always present. Empty for chat.
     pub cwd: String,
     pub prompt: String,
     pub schedule: ScheduleSpec,
@@ -688,6 +719,17 @@ pub struct ScheduleCreateParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub name: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "create_kind",
+        skip_serializing_if = "ScheduleKind::is_code"
+    )]
+    #[schemars(with = "ScheduleKind")]
+    #[ts(optional = nullable)]
+    pub kind: ScheduleKind,
+    /// Required for code (the default). Omit for chat.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[ts(optional = nullable)]
     pub cwd: String,
     pub prompt: String,
     pub schedule: ScheduleSpec,

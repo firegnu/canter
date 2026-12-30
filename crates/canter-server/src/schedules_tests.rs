@@ -491,6 +491,218 @@ async fn crud_pause_resume_and_persistence_across_restart() {
     fixture.close().await;
 }
 
+async fn response_json(request: reqwest::RequestBuilder) -> Value {
+    request
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
+}
+
+fn assert_chat_tools(request: &Value) {
+    let tools: Vec<_> = request["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(tools.contains(&"web_fetch"));
+    for tool in tools {
+        assert!(
+            matches!(
+                tool,
+                "read" | "write" | "edit" | "web_fetch" | "web_search" | "ask_user"
+            ),
+            "unexpected chat tool: {tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn schedule_chat_runs_in_fresh_chats_and_keeps_tool_limits_after_restart() {
+    let start = local_ms(2026, 12, 10, 7, 59, 30);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+    let created = response_json(fixture.client.post("http://localhost/v1/schedules").json(
+        &json!({
+            "kind": "chat", "prompt": "Morning news",
+            "schedule": {"kind": "daily", "hour": 8, "minute": 0}
+        }),
+    ))
+    .await;
+    let task = &created["schedule"];
+    assert_eq!(task["kind"], "chat");
+    assert_eq!(task["cwd"], "");
+    let id = task["id"].as_str().unwrap();
+    let info = response_json(fixture.client.get("http://localhost/v1/info")).await;
+    assert!(
+        info["features"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("scheduleChat"))
+    );
+
+    fixture.respond(vec![
+        reply("Today's news", 10, 5),
+        reply("More news", 10, 5),
+    ]);
+    let now = start + 30_000;
+    fixture.clock.set(now);
+    fixture.app.schedules.tick(&fixture.app).await;
+    let mut sessions = Vec::new();
+    for trigger in [ScheduleTrigger::Scheduled, ScheduleTrigger::Manual] {
+        if trigger == ScheduleTrigger::Manual {
+            response_json(
+                fixture
+                    .client
+                    .post(format!("http://localhost/v1/schedules/{id}/run")),
+            )
+            .await;
+        }
+        let run = fixture
+            .wait_for_run(id, |r| {
+                r.trigger == trigger && r.status == ScheduleRunStatus::Completed
+            })
+            .await;
+        let sid = run.session_id.unwrap();
+        let url = format!("http://localhost/v1/sessions/{sid}");
+        let read = response_json(fixture.client.get(&url)).await;
+        let session = &read["session"];
+        assert_eq!(session["kind"], "chat");
+        assert_eq!(session["schedule"]["scheduleId"], id);
+        assert_eq!(session["schedule"]["runId"], run.id);
+        assert_eq!(
+            session["settings"]["cwd"],
+            json!(fixture.root.path().join("state-chats").join(&sid))
+        );
+        assert_chat_tools(&fixture.requests.lock().unwrap()[sessions.len()]);
+        // Unattended sessions are closed when the run completes.
+        assert!(fixture.app.opened_session(&sid).await.is_none());
+        sessions.push((url, session.clone()));
+    }
+    assert_ne!(sessions[0].0, sessions[1].0);
+    assert_ne!(
+        sessions[0].1["settings"]["cwd"],
+        sessions[1].1["settings"]["cwd"]
+    );
+
+    let fixture = fixture.restart(now).await;
+    for (index, (url, original)) in sessions.into_iter().enumerate() {
+        let resumed = response_json(
+            fixture
+                .client
+                .post(format!("{url}/resume"))
+                .json(&json!({})),
+        )
+        .await;
+        let session = &resumed["session"];
+        assert_eq!(session["kind"], "chat");
+        assert_eq!(session["schedule"], original["schedule"]);
+        assert_eq!(session["settings"]["cwd"], original["settings"]["cwd"]);
+        fixture.respond(vec![reply("Update", 10, 5)]);
+        response_json(fixture.client.post(format!("{url}/input")).json(&json!({
+            "input": [{"type": "text", "text": "Any updates?"}],
+            "mode": "queue", "clientName": "test"
+        })))
+        .await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fixture.requests.lock().unwrap().len() <= index {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_chat_tools(&fixture.requests.lock().unwrap()[index]);
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn schedule_chat_rejects_invalid_creation_and_immutable_fields() {
+    let fixture = ScheduleFixture::new(json!({}), local_ms(2026, 12, 10, 7, 0, 0)).await;
+    let url = "http://localhost/v1/schedules";
+    let invalid = async |request: reqwest::RequestBuilder| {
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<ErrorResponse>().await.unwrap().code,
+            ErrorCode::InvalidRequest
+        );
+    };
+    let mut params = json!({
+        "prompt": "Morning news", "schedule": {"kind": "daily", "hour": 8, "minute": 0}
+    });
+    invalid(fixture.client.post(url).json(&params)).await;
+    params["kind"] = json!("code");
+    invalid(fixture.client.post(url).json(&params)).await;
+    params["cwd"] = json!(fixture.project());
+    for kind in ["work", "future"] {
+        params["kind"] = json!(kind);
+        invalid(fixture.client.post(url).json(&params)).await;
+    }
+    params["kind"] = json!("chat");
+    let created = response_json(fixture.client.post(url).json(&params)).await;
+    let task = &created["schedule"];
+    assert_eq!(task["cwd"], "");
+    let path = format!("{url}/{}", task["id"].as_str().unwrap());
+    for patch in [
+        json!({"kind": "code", "prompt": "Changed"}),
+        json!({"kind": "chat"}),
+        json!({"kind": null}),
+        json!({"cwd": fixture.project(), "prompt": "Changed"}),
+    ] {
+        invalid(fixture.client.patch(&path).json(&patch)).await;
+    }
+    assert_eq!(
+        response_json(fixture.client.get(url)).await["data"],
+        json!([task])
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn schedule_chat_persists_beside_legacy_code_without_changing_its_fields() {
+    let start = local_ms(2026, 12, 10, 7, 0, 0);
+    let fixture = ScheduleFixture::new(json!({}), start).await;
+    let url = "http://localhost/v1/schedules";
+    let mut params = json!({
+        "cwd": fixture.project(), "prompt": "Check",
+        "schedule": {"kind": "daily", "hour": 8, "minute": 0}
+    });
+    let created = response_json(fixture.client.post(url).json(&params)).await;
+    let code = &created["schedule"];
+    assert!(code.get("kind").is_none());
+    let file = fixture.app.home.join("schedules.json");
+    let stored = || serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let legacy = stored()["schedules"][0].clone();
+    assert!(legacy.get("kind").is_none());
+    let fixture = fixture.restart(start).await;
+    assert_eq!(
+        response_json(fixture.client.get(url)).await["data"],
+        json!([code])
+    );
+    params["kind"] = json!("chat");
+    response_json(fixture.client.post(url).json(&params)).await;
+    let saved = stored();
+    assert_eq!(saved["schedules"][0], legacy);
+    assert_eq!(saved["schedules"][1]["kind"], "chat");
+    assert_eq!(saved["schedules"][1]["cwd"], "");
+    let fixture = fixture.restart(start).await;
+    let listed = response_json(fixture.client.get(url)).await;
+    assert!(listed["data"].as_array().unwrap().contains(code));
+    assert!(
+        listed["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["kind"] == "chat" && s["cwd"] == "")
+    );
+    fixture.close().await;
+}
+
 #[tokio::test]
 async fn rejects_untrusted_missing_or_file_directories() {
     let fixture = ScheduleFixture::new(json!({}), local_ms(2026, 12, 10, 8, 0, 0)).await;

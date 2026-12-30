@@ -1396,7 +1396,9 @@ impl Session {
         };
         let writer = tokio::task::spawn_blocking(move || match (parent, schedule) {
             (Some(parent), _) => owned_store.create_child(&id, settings, parent, now()),
-            (None, Some(schedule)) => owned_store.create_scheduled(&id, settings, schedule, now()),
+            (None, Some(schedule)) => {
+                owned_store.create_scheduled(&id, settings, kind, schedule, now())
+            }
             (None, None) => owned_store.create_for_kind(&id, settings, kind, now()),
         })
         .await

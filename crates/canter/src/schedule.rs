@@ -7,7 +7,7 @@ use canter_protocol::{
 };
 use canter_tui::schedules::{
     format_schedule_spec, format_timestamp_in, format_timestamp_with_tz, is_once_done,
-    resolve_schedule_input, timezone_label,
+    resolve_schedule_input, schedule_directory_label, timezone_label,
 };
 use chrono::Utc;
 use std::path::Path;
@@ -562,6 +562,7 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
             let response = client
                 .create_schedule(&ScheduleCreateParams {
                     name: args.name,
+                    kind: Default::default(),
                     cwd,
                     prompt: args.prompt,
                     schedule,
@@ -629,7 +630,7 @@ pub async fn run(command: Command, context: crate::Context) -> Result<String, St
                     ),
                     format_next_run(s, &response.timezone),
                     format_mode(s.approval_policy),
-                    s.cwd,
+                    schedule_directory_label(s),
                 ));
             }
             Ok(out)
@@ -885,6 +886,7 @@ mod tests {
         let mut schedule = Schedule {
             id: "sched-1".into(),
             name: "Morning check".into(),
+            kind: Default::default(),
             cwd: "/work".into(),
             prompt: "Check".into(),
             schedule: ScheduleSpec::Daily { hour: 9, minute: 0 },
@@ -1058,6 +1060,7 @@ mod tests {
         let done = Schedule {
             id: "sched-once".into(),
             name: "One-shot".into(),
+            kind: Default::default(),
             cwd: "/work".into(),
             prompt: "Run once".into(),
             schedule: ScheduleSpec::Once { at: at_ms },

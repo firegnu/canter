@@ -9464,8 +9464,12 @@
         "name": {
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/ScheduleKind"
+        },
         "cwd": {
-          "type": "string"
+          "type": "string",
+          "description": "Always present. Empty for chat."
         },
         "prompt": {
           "type": "string"
@@ -9533,6 +9537,14 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ScheduleKind": {
+      "type": "string",
+      "enum": [
+        "chat",
+        "code"
+      ],
+      "description": "Session kind for each run. Missing and unfamiliar values on read mean code."
     },
     "ScheduleSpec": {
       "oneOf": [
@@ -9780,8 +9792,12 @@
             "null"
           ]
         },
+        "kind": {
+          "$ref": "#/$defs/ScheduleKind"
+        },
         "cwd": {
-          "type": "string"
+          "type": "string",
+          "description": "Required for code (the default). Omit for chat."
         },
         "prompt": {
           "type": "string"
@@ -9821,7 +9837,6 @@
         }
       },
       "required": [
-        "cwd",
         "prompt",
         "schedule"
       ]
