@@ -16,7 +16,7 @@ Mac 12-27 起是 `998b8eb`（P2-343 会话记录里的步骤写进公开约定�
 - gcp-canter-dev（GCP 上跑 canter 的开发机，不是中转机 `gcp-relay`；2 核 4 GB）：源码 `~/src/canter`，程序 `~/.cargo/bin/canter`，服务端同样归 `canter-server.service` 管。升级：先 `export PATH=$HOME/.cargo/bin:$PATH`（非交互 SSH 没有 cargo，否则报 `cannot inspect the canter repository`），`git pull` 再 `canter upgrade`；编译约 25 到 30 分钟，放后台等它完，别设几分钟的限时，先 `cargo build` 预编没省多少。
 - 5090 和 GCP 升级完都要交回 systemd（P2-304 做完前）：按升级输出里「Server ready (pid …)」的 PID 停掉升级起的服务端，再 `systemctl --user start canter-server`。PID 取错、旧的没停掉会触发重启频率保护，`systemctl --user reset-failed canter-server` 后再起。
 - 升级卡在「Waiting for running turns to finish」：有会话的一轮没结束（比如开着后台 `http.server`）。能打断时先 `systemctl --user stop canter-server` 再 `canter upgrade`。
-- 退回到老版本前注意：退到 `07545fd` 之前，先删掉只跑一次的定时任务（旧版读不出含 once 的任务文件）；退到 P2-330、P2-332 之前，聊天和 Work 会话会变成普通写代码会话，回到新版种类还在。
+- 退回到老版本前注意：退到 `07545fd` 之前，先删掉只跑一次的定时任务（旧版读不出含 once 的任务文件）；退到 P2-330、P2-332 之前，聊天和 Work 会话会变成普通写代码会话，回到新版种类还在。退到 P2-346 之前，定时聊天任务每次运行都会因目录为空失败；旧版重写任务文件会丢掉种类，回到新版要删了重建。
 
 ## 机器和环境
 
@@ -95,6 +95,10 @@ MCP 和钩子：
 - `config.json`、`rules.json` 是软链接时，`mcp add/remove`、一键放行、`/permissions` 删除会把链接换成普通文件。
 - 钩子里用 `&` 放后台的子进程会随钩子退出被杀掉。
 - 配了 UserPromptSubmit 钩子时，`corral send` 给空闲的 canter 送话会报 `not_delivered`，其实送到了；问题在 ranch 的 corral。
+
+定时任务：
+
+- 在写代码的终端里从 `/schedules` 打开一次定时聊天（P2-346）后，这个终端就成了聊天：`/schedules` 打不开，`/resume` 只列聊天，`/new` 开的也是聊天，要退出重开。读代码得出，没实测；要修，让 `/schedules` 在聊天里也能打开就够。
 
 启动：
 
