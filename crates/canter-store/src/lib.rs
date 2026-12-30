@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use canter_protocol::{
-    Event, EventPayload, Item, ModelRequestTelemetry, ReduceError, SessionSettings,
+    Event, EventPayload, Item, ModelRequestTelemetry, ReduceError, SessionKind, SessionSettings,
     SessionSnapshot, SessionSummary, apply_event_mut, validate_event,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -149,7 +149,7 @@ impl Store {
         settings: SessionSettings,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_for_kind(id, settings, canter_protocol::SessionKind::Chat, timestamp)
+        self.create_for_kind(id, settings, SessionKind::Chat, timestamp)
     }
 
     /// Publish the immutable session kind with the initial settings.
@@ -157,19 +157,12 @@ impl Store {
         &self,
         id: &str,
         settings: SessionSettings,
-        kind: canter_protocol::SessionKind,
+        kind: SessionKind,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
-        if kind == canter_protocol::SessionKind::Code {
-            return self.create(id, settings, timestamp);
-        }
-        self.create_inner(
-            id,
-            settings,
-            Some(EventPayload::SessionKind { kind }),
-            timestamp,
-            |path| File::open(path)?.sync_all(),
-        )
+        self.create_inner(id, settings, kind, None, timestamp, |path| {
+            File::open(path)?.sync_all()
+        })
     }
 
     /// Publish the parent marker together with the initial settings, so a child
@@ -184,23 +177,26 @@ impl Store {
         self.create_inner(
             id,
             settings,
+            SessionKind::Code,
             Some(EventPayload::SessionParent { parent }),
             timestamp,
             |path| File::open(path)?.sync_all(),
         )
     }
 
-    /// Publish the schedule origin marker together with initial settings.
+    /// Publish the session kind and schedule origin together with initial settings.
     pub fn create_scheduled(
         &self,
         id: &str,
         settings: SessionSettings,
+        kind: SessionKind,
         schedule: canter_protocol::SessionSchedule,
         timestamp: i64,
     ) -> Result<SessionWriter, StoreError> {
         self.create_inner(
             id,
             settings,
+            kind,
             Some(EventPayload::SessionScheduled { schedule }),
             timestamp,
             |path| File::open(path)?.sync_all(),
@@ -214,13 +210,14 @@ impl Store {
         timestamp: i64,
         sync: impl FnMut(&std::path::Path) -> io::Result<()>,
     ) -> Result<SessionWriter, StoreError> {
-        self.create_inner(id, settings, None, timestamp, sync)
+        self.create_inner(id, settings, SessionKind::Code, None, timestamp, sync)
     }
 
     fn create_inner(
         &self,
         id: &str,
         settings: SessionSettings,
+        kind: SessionKind,
         marker: Option<EventPayload>,
         timestamp: i64,
         mut sync: impl FnMut(&std::path::Path) -> io::Result<()>,
@@ -259,6 +256,9 @@ impl Store {
             write_failed: false,
         };
         writer.append(EventPayload::SessionUpdated { settings }, timestamp)?;
+        if kind != SessionKind::Code {
+            writer.append(EventPayload::SessionKind { kind }, timestamp)?;
+        }
         if let Some(marker) = marker {
             writer.append(marker, timestamp)?;
         }

@@ -195,7 +195,7 @@ impl Form {
         let mut form = Self {
             editing_id: Some(schedule.id.clone()),
             return_to_list: true,
-            cwd: schedule.cwd.clone(),
+            cwd: schedule_directory_label(schedule).to_owned(),
             model: schedule.model.clone(),
             effort: schedule.reasoning_effort,
             repeat: Repeat::Once,
@@ -684,6 +684,7 @@ impl Form {
         } else {
             let params = ScheduleCreateParams {
                 name,
+                kind: Default::default(),
                 cwd: self.cwd.clone(),
                 prompt: self.prompt.trim().to_string(),
                 schedule: schedule.expect("new schedule requires a schedule spec"),
@@ -1319,6 +1320,14 @@ fn run_offset_for_once(schedule: &Schedule, runs: &[ScheduleRun]) -> Option<i32>
                 && run.scheduled_at == at
         })
         .and_then(|run| run.utc_offset_seconds)
+}
+
+pub fn schedule_directory_label(schedule: &Schedule) -> &str {
+    if schedule.kind.is_code() {
+        &schedule.cwd
+    } else {
+        "chat"
+    }
 }
 
 /// Formats a `ScheduleSpec` for list display, rendering `Once` as `once MM-DD HH:MM`

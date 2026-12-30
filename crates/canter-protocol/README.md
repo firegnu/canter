@@ -1195,13 +1195,27 @@ HOME 的直接子目录为第 1 层，最多找 5 层。隐藏目录、`node_mod
 | `GET /v1/scheduleRuns?scheduleId=...&limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[], unreadCount, waitingApprovalCount }` |
 | `GET /v1/schedules/{id}/runs?limit=...` | `ScheduleRunsParams` | `ScheduleRunListResponse { timezone, data: ScheduleRun[], unreadCount, waitingApprovalCount }` |
 
-- **任务结构（`Schedule`）**：`id`、`name`（创建时省略或留空由服务端从提示词首行截取）、`cwd`（服务端机器上的绝对路径）、`prompt`（非空）、`schedule`（`ScheduleSpec`：`daily { hour, minute }`、`weekly { days, hour, minute }`、`cron { expression }`，其中 `cron` 为标准 5 段表达式，按服务端系统时区库计算）、可选 `model`（省略时运行时取服务端默认；`PATCH` 传空串清空回默认）、可选 `reasoningEffort`（省略时取模型默认；`PATCH` 传 `clearReasoningEffort: true` 清空）、`approvalPolicy`（默认 `autoReview`，`allowAll` 须显式指定）、`paused`、`nextRunAt`（Unix 毫秒，暂停时为 null）、可选 `nextRunUtcOffsetSeconds`（服务端系统时区在 `nextRunAt` 该时刻相对 UTC 的秒偏移，客户端直接按该偏移显示而不重算时区规则）、`createdAt`、`updatedAt`。响应同时给出 `timezone`（服务端机器的 IANA 时区名，未知时回退为目标时刻的固定偏移）。
-- **目录与信任**：创建、修改目录及每次开跑前都检查 `cwd` 为绝对路径、存在、是目录且已被 `trusted_folders.json` 信任；不满足时拒绝创建/修改，也不会在未信任目录中运行。持久化在 `<CANTER_HOME>/schedules.json`（权限 0600，同目录临时文件同步后原子替换）。
-- **到点开轮与会话来源**：服务端常驻墙上时间计时器定期核对（抗睡眠与改钟），到点新建普通顶层会话（名取任务名、目录/模型/思考档位/权限档按任务设置、环境用服务端默认会话环境、按服务端配置套沙箱），以 `session.scheduled { schedule: { scheduleId, scheduleName, runId, trigger } }` 写入会话来源并体现在 `SessionSnapshot.schedule` 与 `SessionSummary.schedule`（均为可选，旧客户端忽略并视为普通会话），再以普通交互轮（`nonInteractive: false`）把提示词作为第一条用户消息发出。客户端未连接也照跑；手动触发 `POST /v1/schedules/{id}/run` 立即开一轮（暂停中的任务也可手动触发），`trigger` 记为 `manual`。
+- **任务结构（`Schedule`）**：`id`、`name`（创建时省略或留空由服务端从提示词首行截取）、可选 `kind`（会话种类，缺省 `code`）、`cwd`（写代码任务为服务端机器上的绝对路径，聊天任务为空串）、`prompt`（非空）、`schedule`（`ScheduleSpec`：`daily { hour, minute }`、`weekly { days, hour, minute }`、`cron { expression }`，其中 `cron` 为标准 5 段表达式，按服务端系统时区库计算）、可选 `model`（省略时运行时取服务端默认；`PATCH` 传空串清空回默认）、可选 `reasoningEffort`（省略时取模型默认；`PATCH` 传 `clearReasoningEffort: true` 清空）、`approvalPolicy`（默认 `autoReview`，`allowAll` 须显式指定）、`paused`、`nextRunAt`（Unix 毫秒，暂停时为 null）、可选 `nextRunUtcOffsetSeconds`（服务端系统时区在 `nextRunAt` 该时刻相对 UTC 的秒偏移，客户端直接按该偏移显示而不重算时区规则）、`createdAt`、`updatedAt`。响应同时给出 `timezone`（服务端机器的 IANA 时区名，未知时回退为目标时刻的固定偏移）。
+- **目录与信任**：写代码任务在创建、修改目录及每次开跑前都检查 `cwd` 为绝对路径、存在、是目录且已被 `trusted_folders.json` 信任；不满足时拒绝创建/修改，也不会在未信任目录中运行。持久化在 `<CANTER_HOME>/schedules.json`（权限 0600，同目录临时文件同步后原子替换）。
+- **到点开轮与会话来源**：服务端常驻墙上时间计时器定期核对（抗睡眠与改钟），到点新建普通顶层会话（名取任务名、目录按任务种类确定、模型/思考档位/权限档按任务设置、环境用服务端默认会话环境、按服务端配置套沙箱），以 `session.scheduled { schedule: { scheduleId, scheduleName, runId, trigger } }` 写入会话来源并体现在 `SessionSnapshot.schedule` 与 `SessionSummary.schedule`（均为可选，旧客户端忽略并视为普通会话），再以普通交互轮（`nonInteractive: false`）把提示词作为第一条用户消息发出。客户端未连接也照跑；手动触发 `POST /v1/schedules/{id}/run` 立即开一轮（暂停中的任务也可手动触发），`trigger` 记为 `manual`。
 - **批准与升级**：定时开的轮按会话权限档走，不新增自动放行路径。`autoReview` 照 P2-323 审查并把任务提示词当作用户原话；转人或强制要人批的请求照常打开批准框，停着等任意客户端批，运行记录状态更新为 `waitingApproval`。定时开的轮照普通轮进入 `GET /v1/runningTurns`，`canter upgrade` 照现有规则等待。
 - **重叠、错过与中断**：同一任务上一轮仍在 `running` 或 `waitingApproval` 时又到点，本次不启动，记 `skipped`；服务端未运行或机器睡眠期间错过的触发不补跑，按任务合并为一条 `missed`（含首个错过时间 `scheduledAt`、末次错过时间 `missedUntil`、合并次数 `missedCount` 和英文说明 `reason`），重启后从当前时间计算下一次；服务端停机或崩溃时仍在跑的记录标为 `interrupted`（不自动续跑）。
 - **运行记录（`ScheduleRun`）与删除策略**：`id`、`scheduleId`、`scheduleName`、`trigger`（`scheduled` / `manual`）、`status`（`running` / `waitingApproval` / `completed` / `failed` / `interrupted` / `skipped` / `missed`）、`scheduledAt`、可选 `startedAt` / `utcOffsetSeconds`（服务端系统时区在 `startedAt ?? scheduledAt` 该时刻相对 UTC 的秒偏移）/ `completedAt` / `missedUntil` / `missedCount` / `sessionId` / `reason` / `cost`（`UsageCost`，取自本轮及本轮引起的附加请求如自动审查、提示建议的用量，未定价标 `unknown: true`）。`DELETE /v1/schedules/{id}` 仅删除任务定义、**保留既有运行记录**（每条记录保留 `scheduleName` 快照，已结束记录在文件中滚动保留最近 500 条，`running`/`waitingApproval` 活跃记录一直保留到结束），以便后续查看历史结果、花费并打开对应会话。找不到任务时返回 HTTP 404、`ErrorCode::ScheduleNotFound`（`"schedule_not_found"`）。
 - **模型工具**：不向模型提供增、改、删定时任务的工具；任务仅由用户在 CLI、TUI 或其他客户端显式创建和管理。
+
+#### 聊天任务（P2-346，`scheduleChat`）
+
+客户端仅在 `GET /v1/info` 的 `features` 包含 `scheduleChat` 时提供创建聊天任务的入口。协议版本仍为 1。**建聊天任务时不要带 `cwd`**。旧服务端会忽略 `kind`，如果带了受信任的目录，就会建成有 shell 等工具的写代码任务。每天早上 8 点开一个聊天的 `POST /v1/schedules` 请求如下。
+
+```json
+{"kind":"chat","prompt":"给我最新的新闻","schedule":{"kind":"daily","hour":8,"minute":0}}
+```
+
+- `ScheduleCreateParams` 和 `Schedule` 的顶层 `kind` 指会话种类，`schedule.kind` 仍指时间规则。创建时省略顶层 `kind` 或传 `"code"` 必须给 `cwd`，照旧检查目录和信任。传 `"chat"` 时可省略 `cwd`，传了也忽略。传 `"work"` 或未知种类返回 HTTP 400 `invalid_request`。
+- 种类创建后固定。`PATCH /v1/schedules/{id}` 带 `kind`，或为聊天任务传 `cwd`，都返回 HTTP 400 `invalid_request`。提示词等其他字段照常修改。
+- 到点、手动运行和只跑一次都各开一个新聊天。服务端不检查任务目录和信任，按普通聊天准备独立目录和上传范围，使用相同的工具限制、系统提示和可读写的全局记忆。会话同时记录 `kind` 和定时来源，实际目录只在当次会话的 `settings.cwd` 中。四档批准规则、默认 `autoReview`、转人等待和后续触发的处理都与同一时间规则的写代码任务一致。
+- 任务响应和 `schedules.json` 都为聊天任务写 `"kind":"chat"` 和必有的 `"cwd":""`，让旧客户端和旧服务端仍能读取。写代码任务省略 `kind`。读取旧文件或响应时，缺少或不认识的种类按 `code` 处理。
+- 退回旧版后，聊天任务每次运行都会因目录为空而失败。旧版重写 `schedules.json` 会丢掉种类，再升级后需重建这些聊天任务。
 
 #### 只跑一次（P2-327，`scheduleOnce`）
 

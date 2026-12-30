@@ -83,6 +83,8 @@ impl Default for StoredState {
 struct StoredSchedule {
     id: String,
     name: String,
+    #[serde(default, skip_serializing_if = "ScheduleKind::is_code")]
+    kind: ScheduleKind,
     cwd: String,
     prompt: String,
     schedule: ScheduleSpec,
@@ -98,6 +100,13 @@ struct StoredSchedule {
 }
 
 impl StoredSchedule {
+    async fn validate_run_cwd(&self, home: &Path) -> Result<(), ApiError> {
+        if self.kind.is_code() {
+            validate_schedule_cwd(home, &self.cwd).await?;
+        }
+        Ok(())
+    }
+
     fn to_public(&self, now_ms: i64, tz: &ServerTimezone) -> Schedule {
         let next_run_at = if self.paused {
             None
@@ -108,6 +117,7 @@ impl StoredSchedule {
         Schedule {
             id: self.id.clone(),
             name: self.name.clone(),
+            kind: self.kind,
             cwd: self.cwd.clone(),
             prompt: self.prompt.clone(),
             schedule: self.schedule.clone(),
@@ -1025,7 +1035,7 @@ async fn start_session_for_schedule(
     if *app.draining.read().await {
         return Err(ApiError::new(ErrorCode::Conflict, "server is stopping"));
     }
-    validate_schedule_cwd(&app.home, &schedule.cwd).await?;
+    schedule.validate_run_cwd(&app.home).await?;
     let config = app.configuration().await?;
     let (model, default_effort) = match &schedule.model {
         Some(model) => {
@@ -1052,6 +1062,14 @@ async fn start_session_for_schedule(
 
     let session_id = crate::new_id();
     let operation = app.session_locks.lock(&session_id).await;
+    let mut runtime = app.runtime(None, &config, false, false);
+    let cwd = match schedule.kind {
+        ScheduleKind::Code => schedule.cwd.clone(),
+        ScheduleKind::Chat => app
+            .prepare_session_files(&session_id, SessionKind::Chat, &mut runtime)
+            .await?
+            .ok_or_else(ApiError::internal)?,
+    };
     let settings = SessionSettings {
         tags: Default::default(),
         additional_directories: Vec::new(),
@@ -1060,7 +1078,7 @@ async fn start_session_for_schedule(
         plan_enabled: None,
         sandbox_enabled: None,
         restricted_mode: None,
-        cwd: schedule.cwd.clone(),
+        cwd,
         name: Some(schedule.name.clone()),
         model,
         reasoning_effort,
@@ -1077,7 +1095,7 @@ async fn start_session_for_schedule(
         session_id.clone(),
         settings,
         origin,
-        app.runtime(None, &config, false, false),
+        runtime,
         config.model.clone(),
         config.options.clone(),
     )
@@ -1692,7 +1710,13 @@ pub(super) async fn create(
         .map(|m| m.trim().to_string())
         .filter(|m| !m.is_empty());
     validate_model_and_effort(&app, model.as_deref(), params.reasoning_effort).await?;
-    validate_schedule_cwd(&app.home, &params.cwd).await?;
+    let cwd = match params.kind {
+        ScheduleKind::Code => {
+            validate_schedule_cwd(&app.home, &params.cwd).await?;
+            params.cwd
+        }
+        ScheduleKind::Chat => String::new(),
+    };
 
     let now = app.schedules.now_ms();
     if let ScheduleSpec::Once { at } = spec
@@ -1707,7 +1731,8 @@ pub(super) async fn create(
     let stored = StoredSchedule {
         id: new_schedule_id(),
         name: derive_name(params.name.as_deref(), &params.prompt),
-        cwd: params.cwd,
+        kind: params.kind,
+        cwd,
         prompt: params.prompt,
         schedule: spec,
         model,
@@ -1734,9 +1759,19 @@ pub(super) async fn create(
 pub(super) async fn update(
     State(app): State<Arc<App>>,
     ApiPath(id): ApiPath<String>,
-    params: Result<Json<ScheduleUpdateParams>, JsonRejection>,
+    params: Result<Json<serde_json::Value>, JsonRejection>,
 ) -> Result<Json<ScheduleResponse>, ApiError> {
-    let params = body(params)?;
+    let patch = body(params)?;
+    // Check presence before decoding: unknown fields and explicit null would otherwise be ignored.
+    if patch.get("kind").is_some() {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "schedule kind cannot be changed",
+        ));
+    }
+    let has_cwd = patch.get("cwd").is_some();
+    let params: ScheduleUpdateParams =
+        serde_json::from_value(patch).map_err(|_| ApiError::invalid())?;
     app.schedules.ensure_loaded(&app.home).await?;
 
     let existing = {
@@ -1750,6 +1785,12 @@ pub(super) async fn update(
             .ok_or_else(|| ApiError::new(ErrorCode::ScheduleNotFound, "schedule not found"))?
     };
 
+    if existing.kind == ScheduleKind::Chat && has_cwd {
+        return Err(ApiError::new(
+            ErrorCode::InvalidRequest,
+            "chat schedules have no directory",
+        ));
+    }
     let mut next = existing.clone();
     if let Some(prompt) = params.prompt {
         if prompt.trim().is_empty() {
@@ -1975,7 +2016,7 @@ pub(super) async fn run_now(
             schedule
         };
         // Validate directory trust before reserving a run so an untrusted directory fails cleanly.
-        validate_schedule_cwd(&app.home, &schedule.cwd).await?;
+        schedule.validate_run_cwd(&app.home).await?;
         let now = app.schedules.now_ms();
         let tz = app.schedules.timezone();
         let run = ScheduleRun {

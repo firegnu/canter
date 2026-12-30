@@ -744,6 +744,7 @@ async fn info(State(app): State<Arc<App>>) -> Result<Json<InfoResponse>, ApiErro
             "sessionMoveCode".into(),
             "sessionMoveWork".into(),
             "schedules".into(),
+            "scheduleChat".into(),
             "scheduleOnce".into(),
             "schedulesInbox".into(),
             "autoReview".into(),

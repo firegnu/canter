@@ -588,6 +588,75 @@ async fn schedule_cli_reports_clear_upgrade_hint_when_server_lacks_feature() {
 }
 
 #[tokio::test]
+async fn schedule_chat_displays_in_cli_and_saves_prompt_in_tui() {
+    use canter_protocol::SessionSnapshot;
+    use canter_tui::{Action, App, Ui, client::Client};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::backend::TestBackend;
+
+    let model = FakeModel::start().await;
+    let server = TestServer::start(&model.url).await;
+    let state = server.root.path().join("state");
+    let client = Client::new(&state.join("server.sock")).unwrap();
+    let params = serde_json::from_value(json!({
+        "kind": "chat", "prompt": "Morning news", "paused": true,
+        "schedule": {"kind": "daily", "hour": 8, "minute": 0}
+    }))
+    .unwrap();
+    client.create_schedule(&params).await.unwrap();
+    let list = server
+        .run_cli(&["schedule", "list"], &state, server.root.path(), None)
+        .await;
+    assert!(list.status.success(), "{}", stderr_str(&list));
+    assert!(
+        stdout_str(&list).contains("cwd: chat"),
+        "{}",
+        stdout_str(&list)
+    );
+
+    let mut ui = Ui::new(
+        TestBackend::new(110, 35),
+        App::new(SessionSnapshot::empty("s1"), None, 0),
+    )
+    .unwrap();
+    ui.app_mut().show_schedules(
+        Ok((
+            client.list_schedules().await.unwrap(),
+            client.schedule_runs(None, None).await.unwrap(),
+        )),
+        None,
+    );
+    ui.draw(1000).unwrap();
+    let key = |ui: &mut Ui<TestBackend>, code| {
+        ui.app_mut()
+            .handle_key(KeyEvent::new(code, KeyModifiers::NONE), 1000)
+    };
+    key(&mut ui, KeyCode::Char('e'));
+    ui.draw(1000).unwrap();
+    let screen: String = ui
+        .backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(screen.contains("Directory: chat"), "{screen}");
+    key(&mut ui, KeyCode::Tab);
+    key(&mut ui, KeyCode::Tab);
+    key(&mut ui, KeyCode::Char('!'));
+    let Some(Action::UpdateSchedule { id, params, .. }) = key(&mut ui, KeyCode::Enter) else {
+        panic!("expected schedule update");
+    };
+    client.update_schedule(&id, &params).await.unwrap();
+    assert_eq!(
+        client.get_schedule(&id).await.unwrap().schedule.prompt,
+        "Morning news!"
+    );
+    server.stop().await;
+    model.stop().await;
+}
+
+#[tokio::test]
 async fn tui_schedule_form_and_manager_end_to_end() {
     use canter_tui::{
         ANSWER_GUARD_MS, Connected, Launch, Open, SocketConnector, client::Client, run_on,

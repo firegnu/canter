@@ -40,6 +40,7 @@ fn sample_schedules() -> ScheduleListResponse {
             Schedule {
                 id: "sched-1".into(),
                 name: "Morning check".into(),
+                kind: Default::default(),
                 cwd: "/work/repo".into(),
                 prompt: "Summarize git log".into(),
                 schedule: ScheduleSpec::Daily { hour: 9, minute: 0 },
@@ -55,6 +56,7 @@ fn sample_schedules() -> ScheduleListResponse {
             Schedule {
                 id: "sched-2".into(),
                 name: "Weekly audit".into(),
+                kind: Default::default(),
                 cwd: "/work/repo".into(),
                 prompt: "Audit deps".into(),
                 schedule: ScheduleSpec::Weekly {
@@ -181,6 +183,7 @@ fn schedule_slash_command_opens_form_prefills_prompt_and_submits() {
         action,
         Some(Action::CreateSchedule(ScheduleCreateParams {
             name: Some("CI check".into()),
+            kind: Default::default(),
             cwd: "/work/repo".into(),
             prompt: "Check CI status".into(),
             schedule: ScheduleSpec::Weekly {
@@ -470,6 +473,7 @@ fn schedule_form_supports_in_and_once_with_server_timezone() {
         action,
         Some(Action::CreateSchedule(ScheduleCreateParams {
             name: None,
+            kind: Default::default(),
             cwd: "/work/repo".into(),
             prompt: "Ping CI".into(),
             schedule: ScheduleSpec::Once {
@@ -861,6 +865,7 @@ fn schedules_list_shows_once_done_unknown_and_resume_error() {
             Schedule {
                 id: "sched-once-active".into(),
                 name: "Upcoming once".into(),
+                kind: Default::default(),
                 cwd: "/work/repo".into(),
                 prompt: "Run tomorrow".into(),
                 schedule: ScheduleSpec::Once { at: upcoming_at },
@@ -876,6 +881,7 @@ fn schedules_list_shows_once_done_unknown_and_resume_error() {
             Schedule {
                 id: "sched-once-done".into(),
                 name: "Finished once".into(),
+                kind: Default::default(),
                 cwd: "/work/repo".into(),
                 prompt: "Already ran".into(),
                 schedule: ScheduleSpec::Once { at: done_at },
@@ -891,6 +897,7 @@ fn schedules_list_shows_once_done_unknown_and_resume_error() {
             Schedule {
                 id: "sched-unknown".into(),
                 name: "Future type".into(),
+                kind: Default::default(),
                 cwd: "/work/repo".into(),
                 prompt: "Keep schedule intact".into(),
                 schedule: ScheduleSpec::Unknown,
